@@ -134,7 +134,18 @@ export async function discoverBuffer(apiKey, fetchImpl = fetch) {
 export async function xhsQuery(c, path, body, fetchImpl = fetch) {
   requireThat(/^http:\/\/127\.0\.0\.1:\d+$/.test(c.baseUrl || ''), '小红书后台须使用独立 loopback 地址');
   const d = await requestJson(c.baseUrl + '/api/v1' + path, { token: c.token, method: body ? 'POST' : 'GET', body, timeout: 120000, fetchImpl });
-  if (!d.success) throw new ProviderError('小红书后台未确认操作结果'); return d.data;
+  if (!d.success) throw new ProviderError('小红书后台未确认操作结果');
+  if (path === '/user/me') {
+    const profile = d.data?.data ?? d.data;
+    if (profile?.feeds !== null && !Array.isArray(profile?.feeds)) throw new ProviderError('小红书没有返回可核对的本人笔记列表');
+    return { ...profile, feeds: profile.feeds ?? [] };
+  }
+  if (path === '/feeds/detail') {
+    const detail = d.data?.data ?? d.data;
+    if (!detail?.note) throw new ProviderError('小红书没有返回笔记详情');
+    return detail;
+  }
+  return d.data;
 }
 const POST_FIELDS = 'id text status externalLink sentAt dueAt';
 const norm = s => (s || '').replace(/\s+/g, ' ').trim();

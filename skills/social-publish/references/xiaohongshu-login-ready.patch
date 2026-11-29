@@ -6,7 +6,7 @@ diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
 +
 +const accountVisible = `() => {
 +	const state = window.__INITIAL_STATE__?.user?.userInfo;
-+	const info = state?.value ?? state;
++	const info = state?.value ?? state?._value ?? state;
 +	return (location.hostname === 'www.xiaohongshu.com' || location.hostname === 'www.rednote.com')
 +		&& (!!document.querySelector('.main-container .user .link-wrapper .channel')
 +			|| !!(info && !info.guest && (info.userId || info.user_id)));
@@ -47,7 +47,52 @@ diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
 -
 -	return true, nil
 +	return result.Value.Bool(), nil
-@@ -75,8 +90,2 @@
+@@ -45,2 +60,10 @@
+-// CurrentUser 从当前页面的 __INITIAL_STATE__ 读取登录用户信息。
+-// 需在 CheckLoginStatus 之后调用：复用已加载的 explore 页，不做额外导航。
++// CurrentUser reads the account after the signed-in page has hydrated its user state.
++const currentUserJSON = `() => {
++	if (!['www.xiaohongshu.com', 'www.rednote.com'].includes(location.hostname)) return "";
++	const state = window.__INITIAL_STATE__?.user?.userInfo;
++	const info = state?.value ?? state?._value ?? state;
++	const userId = info?.userId || info?.user_id;
++	if (!info || info.guest || !userId) return "";
++	return JSON.stringify({nickname: info.nickname, userId});
++}`
++
+@@ -49,7 +72,4 @@
+-
+-	res, err := pp.Eval(`() => {
+-		const u = window.__INITIAL_STATE__ && window.__INITIAL_STATE__.user;
+-		const info = u && u.userInfo && u.userInfo.value !== undefined ? u.userInfo.value : (u && u.userInfo);
+-		if (!info || info.guest) return "";
+-		return JSON.stringify({nickname: info.nickname, userId: info.userId || info.user_id});
+-	}`)
++	if err := pp.Wait(rod.Eval(`() => !!(` + currentUserJSON + `)()`)); err != nil {
++		return nil, errors.Wrap(err, "wait for signed-in user state")
++	}
++	res, err := pp.Eval(currentUserJSON)
+@@ -57 +77 @@
+-		return nil, errors.Wrap(err, "read current user state failed")
++		return nil, errors.Wrap(err, "read current user state")
+@@ -59,4 +79,3 @@
+-
+-	raw := res.Value.String()
+-	if raw == "" {
+-		return nil, errors.New("current user not found in page state")
++	var user CurrentUser
++	if err := json.Unmarshal([]byte(res.Value.String()), &user); err != nil {
++		return nil, errors.Wrap(err, "unmarshal current user")
+@@ -64,4 +83,2 @@
+-
+-	var user CurrentUser
+-	if err := json.Unmarshal([]byte(raw), &user); err != nil {
+-		return nil, errors.Wrap(err, "unmarshal current user failed")
++	if user.UserID == "" {
++		return nil, errors.New("current user ID is missing")
+@@ -69 +85,0 @@
+-
+@@ -75,8 +91,2 @@
 -
 -	// 导航到小红书首页，这会触发二维码弹窗
 -	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
@@ -58,13 +103,13 @@ diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
 -		return nil
 +	if err := a.waitForLoginPage(pp); err != nil {
 +		return err
-@@ -84,4 +93 @@
+@@ -84,4 +94 @@
 -
 -	pp.MustElement(".main-container .user .link-wrapper .channel")
 -
 -	return nil
 +	return pp.Wait(rod.Eval(accountVisible))
-@@ -91,8 +97,9 @@
+@@ -91,8 +98,9 @@
 -	pp := a.page.Context(ctx)
 -
 -	// 导航到小红书首页，这会触发二维码弹窗
@@ -82,23 +127,23 @@ diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
 +		return "", false, errors.Wrap(err, "check login status")
 +	}
 +	if result.Value.Bool() {
-@@ -101,2 +108 @@
+@@ -101,2 +109 @@
 -
 -	src, err := pp.MustElement(".login-container .qrcode-img").Attribute("src")
 +	result, err = pp.Eval(`() => document.querySelector('.qrcode .qrcode-img, .login-container .qrcode-img')?.src || ''`)
-@@ -104 +110 @@
+@@ -104 +111 @@
 -		return "", false, errors.Wrap(err, "get qrcode src failed")
 +		return "", false, errors.Wrap(err, "get qrcode source")
-@@ -106,2 +112,2 @@
+@@ -106,2 +113,2 @@
 -	if src == nil || len(*src) == 0 {
 -		return "", false, errors.New("qrcode src is empty")
 +	if result.Value.Str() == "" {
 +		return "", false, errors.New("qrcode source is empty")
-@@ -109,2 +115 @@
+@@ -109,2 +116 @@
 -
 -	return *src, false, nil
 +	return result.Value.Str(), false, nil
-@@ -114,15 +119 @@
+@@ -114,15 +120 @@
 -	pp := a.page.Context(ctx)
 -	ticker := time.NewTicker(500 * time.Millisecond)
 -	defer ticker.Stop()
@@ -115,3 +160,185 @@ diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
 -		}
 -	}
 +	return a.page.Context(ctx).Wait(rod.Eval(accountVisible)) == nil
+diff --git a/xiaohongshu/navigate.go b/xiaohongshu/navigate.go
+--- a/xiaohongshu/navigate.go
++++ b/xiaohongshu/navigate.go
+@@ -4,0 +5,2 @@
++	"fmt"
++	"net/url"
+@@ -8 +9,0 @@
+-	"github.com/xpzouying/xiaohongshu-mcp/humanize"
+@@ -30,4 +31,3 @@
+-	page := n.page.Context(ctx).Timeout(60 * time.Second) // 加超时保护，避免 MustNavigate/MustWaitStable 无限挂
+-
+-	// First navigate to explore page
+-	if err := n.ToExplorePage(ctx); err != nil {
++	login := NewLogin(n.page)
++	loggedIn, err := login.CheckLoginStatus(ctx)
++	if err != nil {
+@@ -36,7 +36,5 @@
+-
+-	page.MustWaitStable()
+-
+-	// Find and click the "我" channel link in sidebar
+-	profileLink := page.MustElement(`div.main-container li.user.side-bar-component a.link-wrapper span.channel`)
+-	humanize.Delay(ctx, humanize.BeforeClick)
+-	if err := humanize.Click(profileLink); err != nil {
++	if !loggedIn {
++		return fmt.Errorf("小红书登录已失效，请重新扫码")
++	}
++	user, err := login.CurrentUser(ctx)
++	if err != nil {
+@@ -45,5 +43 @@
+-
+-	// Wait for navigation to complete
+-	page.MustWaitLoad()
+-
+-	return nil
++	return n.page.Navigate("https://www.xiaohongshu.com/user/profile/" + url.PathEscape(user.UserID))
+diff --git a/xiaohongshu/user_profile.go b/xiaohongshu/user_profile.go
+--- a/xiaohongshu/user_profile.go
++++ b/xiaohongshu/user_profile.go
+@@ -72 +72 @@
+-			const data = userPageData.value !== undefined ? userPageData.value : userPageData._value;
++			const data = userPageData.value ?? userPageData._value ?? userPageData;
+@@ -88 +88 @@
+-		const unwrap = (o) => (o && o.value !== undefined) ? o.value : (o && o._value);
++		const unwrap = (o) => o?.value ?? o?._value ?? o;
+@@ -148 +148 @@
+-func (u *UserProfileAction) GetMyProfileViaSidebar(ctx context.Context, tab ProfileTab) (*UserProfileResponse, error) {
++func (u *UserProfileAction) GetMyProfile(ctx context.Context, tab ProfileTab) (*UserProfileResponse, error) {
+@@ -151,6 +151,2 @@
+-	// 创建导航动作
+-	navigate := NewNavigate(page)
+-
+-	// 通过侧边栏导航到个人主页
+-	if err := navigate.ToProfilePage(ctx); err != nil {
+-		return nil, fmt.Errorf("failed to navigate to profile page via sidebar: %w", err)
++	if err := NewNavigate(page).ToProfilePage(ctx); err != nil {
++		return nil, fmt.Errorf("open signed-in account profile: %w", err)
+@@ -158,3 +154,10 @@
+-
+-	// 等待页面加载完成并获取 __INITIAL_STATE__
+-	page.MustWaitStable()
++	if err := page.Wait(rod.Eval(`() => {
++		const state = window.__INITIAL_STATE__?.user;
++		const unwrap = ref => ref?.value ?? ref?._value ?? ref;
++		const profile = unwrap(state?.userPageData);
++		const notes = unwrap(state?.notes)?.[0];
++		return !!profile?.basicInfo && Array.isArray(notes)
++			&& (notes.length > 0 || (profile.posted === 0 && unwrap(state?.firstFetchNote) === false));
++	}`)); err != nil {
++		return nil, fmt.Errorf("wait for signed-in account profile: %w", err)
++	}
+diff --git a/xiaohongshu/creator_session.go b/xiaohongshu/creator_session.go
+--- a/xiaohongshu/creator_session.go
++++ b/xiaohongshu/creator_session.go
+@@ -8 +7,0 @@
+-	"github.com/xpzouying/xiaohongshu-mcp/humanize"
+@@ -11,11 +10,4 @@
+-const (
+-	urlOfCreatorHome = `https://creator.xiaohongshu.com/?source=official`
+-
+-	creatorSessionCookie  = "galaxy_creator_session_id"
+-	creatorSessionTimeout = 15 * time.Second
+-)
+-
+-// ensureCreatorSession 浏览器里没有创作者中心会话时，先打开创作者中心首页，等会话建立
+-func ensureCreatorSession(page *rod.Page) error {
+-	if hasCreatorSession(page) {
+-		return nil
++func openCreatorEditor(page *rod.Page) error {
++	p := page.Timeout(40 * time.Second)
++	if err := p.Navigate(urlOfPublic); err != nil {
++		return errors.Wrap(err, "打开小红书创作中心失败")
+@@ -23,3 +15,5 @@
+-
+-	if err := page.Navigate(urlOfCreatorHome); err != nil {
+-		return errors.Wrap(err, "打开创作者中心失败")
++	// The creator can reuse the web login without setting the older creator cookie.
++	ready := `() => location.hostname === 'creator.xiaohongshu.com' &&
++		(location.pathname.startsWith('/login') || !!(document.querySelector('.upload-content') && document.querySelector('.creator-tab')))`
++	if err := p.Wait(rod.Eval(ready)); err != nil {
++		return errors.Wrap(err, "等待小红书发布编辑器失败")
+@@ -27,8 +21,4 @@
+-
+-	deadline := time.Now().Add(creatorSessionTimeout)
+-	for time.Now().Before(deadline) {
+-		time.Sleep(500 * time.Millisecond)
+-		if hasCreatorSession(page) {
+-			humanize.Delay(page.GetContext(), humanize.AfterNavigate)
+-			return nil
+-		}
++	if login, err := p.Eval(`() => location.pathname.startsWith('/login')`); err != nil {
++		return err
++	} else if login.Value.Bool() {
++		return errors.New("小红书创作中心需要登录，请重新扫码")
+@@ -36 +26 @@
+-	return errors.New("创作者中心登录失效，请重新扫码登录")
++	return nil
+@@ -38,13 +27,0 @@
+-
+-func hasCreatorSession(page *rod.Page) bool {
+-	cks, err := page.Browser().GetCookies()
+-	if err != nil {
+-		return false
+-	}
+-	for _, c := range cks {
+-		if c.Name == creatorSessionCookie {
+-			return true
+-		}
+-	}
+-	return false
+-}
+diff --git a/xiaohongshu/publish.go b/xiaohongshu/publish.go
+--- a/xiaohongshu/publish.go
++++ b/xiaohongshu/publish.go
+@@ -47 +47 @@
+-	if err := ensureCreatorSession(pp); err != nil {
++	if err := openCreatorEditor(pp); err != nil {
+@@ -50,14 +49,0 @@
+-
+-	if err := pp.Navigate(urlOfPublic); err != nil {
+-		return nil, errors.Wrap(err, "导航到发布页面失败")
+-	}
+-
+-	if err := pp.WaitLoad(); err != nil {
+-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(2 * time.Second)
+-
+-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
+-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(1 * time.Second)
+diff --git a/xiaohongshu/publish_video.go b/xiaohongshu/publish_video.go
+--- a/xiaohongshu/publish_video.go
++++ b/xiaohongshu/publish_video.go
+@@ -11 +10,0 @@
+-	"github.com/sirupsen/logrus"
+@@ -30 +29 @@
+-	if err := ensureCreatorSession(pp); err != nil {
++	if err := openCreatorEditor(pp); err != nil {
+@@ -33,15 +31,0 @@
+-
+-	if err := pp.Navigate(urlOfPublic); err != nil {
+-		return nil, errors.Wrap(err, "导航到发布页面失败")
+-	}
+-
+-	// 使用 WaitLoad 代替 WaitIdle（更宽松）
+-	if err := pp.WaitLoad(); err != nil {
+-		logrus.Warnf("等待页面加载出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(2 * time.Second)
+-
+-	if err := pp.WaitDOMStable(time.Second, 0.1); err != nil {
+-		logrus.Warnf("等待 DOM 稳定出现问题: %v，继续尝试", err)
+-	}
+-	time.Sleep(1 * time.Second)
+diff --git a/service.go b/service.go
+--- a/service.go
++++ b/service.go
+@@ -664 +664 @@
+-		result, err = action.GetMyProfileViaSidebar(ctx, parsed)
++		result, err = action.GetMyProfile(ctx, parsed)

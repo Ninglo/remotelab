@@ -33,9 +33,9 @@ async function fixture(t) {
     const path = new URL(url).pathname;
     if (path.endsWith('/login/status')) return response({ success: true, data: { is_logged_in: true, user_id: state.accountId, username: 'test-xhs' } });
     if (path.endsWith('/login/qrcode')) return response({ success: true, data: { is_logged_in: false, img: 'data:image/png;base64,AA==', timeout: '4m0s' } });
-    if (path.endsWith('/user/me')) return response({ success: true, data: { feeds: [{ id: 'old-note', noteCard: { displayTitle: '本地测试' } }, ...(counts.xhs && state.xhsVisible ? [{ id: 'new-note', xsecToken: 'test-token', noteCard: { displayTitle: m.platforms.xiaohongshu.title } }] : [])] } });
+    if (path.endsWith('/user/me')) return response({ success: true, data: { data: { feeds: [{ id: 'old-note', noteCard: { displayTitle: '本地测试' } }, ...(counts.xhs && state.xhsVisible ? [{ id: 'new-note', xsecToken: 'test-token', noteCard: { displayTitle: m.platforms.xiaohongshu.title } }] : [])] } } });
     if (path.endsWith('/publish')) { counts.xhs++; if (state.rejectXhs) return { ok: false, status: 400 }; if (state.loseXhs) throw new Error('socket disconnected after submit'); return response({ success: true, data: { status: '发布完成' } }); }
-    if (path.endsWith('/feeds/detail')) return response({ success: true, data: { note: { title: m.platforms.xiaohongshu.title, desc: m.platforms.xiaohongshu.content + (state.xhsWrong ? '额外的不同内容' : ''), user: { userId: 'xhs-account' }, time: Date.now() } } });
+    if (path.endsWith('/feeds/detail')) return response({ success: true, data: { feed_id: 'new-note', data: { note: { title: m.platforms.xiaohongshu.title, desc: m.platforms.xiaohongshu.content + (state.xhsWrong ? '额外的不同内容' : ''), user: { userId: 'xhs-account' }, time: Date.now() } } } });
     throw new Error('Unexpected mock request ' + url);
   };
   return { root, image, m, counts, state, fetchImpl };

@@ -26,15 +26,15 @@ Buffer 支持 X，支持列表没有小红书或知乎，所以它不能独自�
 
 [上游](https://github.com/xpzouying/xiaohongshu-mcp)，锁定 v2.5.5（a5c8f7799980ba1fdd501999843eb2d17e4c9a9f）。linux-amd64 release 二进制实测 SHA256：`a4e99322156e7a169466e793045dadc3306c0792db3eade603e030cc0c1c2e3a`。首次安装还下载其自带 Chromium，并按上游 SHA256SUMS 校验。它是社区网页自动化工具，不是小红书官方发布 API。
 
-从新加坡访问推荐页时，匿名浏览器可能跳转到 RedNote，旧版会一直等待国内推荐页的二维码。配套 [xiaohongshu-login-ready.patch](xiaohongshu-login-ready.patch) 使用小红书专用登录页，等待二维码图片加载或已登录账号出现。在 v2.5.5 源码上 `git apply --unidiff-zero <patch绝对路径>`，按当前 Go toolchain 编译 `go build -ldflags '-X main.version=v2.5.5-remotelab-binding-login' -o <独立后台二进制路径> .`。二进制、浏览器依赖和私有配置独立于共享源码。换上游版本后重新核对是否仍需要该补丁。
+从新加坡访问推荐页时，匿名浏览器可能跳转到 RedNote，旧版会一直等待国内推荐页的二维码。配套 [xiaohongshu-login-ready.patch](xiaohongshu-login-ready.patch) 使用小红书专用登录页，等待二维码图片和账号数据各自就绪。笔记回读按当前账号 ID 打开自己的主页，等笔记列表加载后再读取，发布入口根据创作中心编辑器是否就绪判断登录。在 v2.5.5 源码上 `git apply --unidiff-zero <patch绝对路径>`，按当前 Go toolchain 编译 `go build -ldflags '-X main.version=v2.5.5-remotelab-publish-preflight' -o <独立后台二进制路径> .`。二进制、浏览器依赖和私有配置独立于共享源码。换上游版本后重新核对是否仍需要该补丁。
 
 每人一个私有工作目录和独立端口。环境文件权限 600，`COOKIES_PATH` 指向该人自己的目录，配置 `AUTH_TOKEN`；例如通过 `-port 127.0.0.1:18061` 保持 loopback。其他机器运行前查二进制 `--help`。实际端口、身份和密钥保存在本机私有 settings，不进入共享方法正文。
 
 - GET `/api/v1/login/qrcode`：`data.img` 是 data URL；后台在二维码有效期内观察扫码并保存 Cookie。
 - GET `/api/v1/login/status`：`data.is_logged_in`、`data.user_id`、`data.username`。绑定以稳定 user_id 为准，不只比较昵称。
-- GET `/api/v1/user/me`：本人资料和 `feeds`，发布前记录旧 ID，发布后查新 ID。
+- GET `/api/v1/user/me`：本人资料和 `feeds`，发布前记录旧 ID，发布后查新 ID。读取服务的 `data.data.feeds`，允许 Go 把空列表编码为 `null`，缺少列表时停止校验。
 - POST `/api/v1/publish`：`title,content,images,tags,visibility`，可选 `schedule_at`。v2.5.5 的成功响应没有 note ID，因此还必须回读本人列表与详情，不能直接说公开成功。
-- POST `/api/v1/feeds/detail`：`feed_id,xsec_token`，返回 `data.note {noteId,title,desc,user,...}`。只核对目标笔记，不加载评论。
+- POST `/api/v1/feeds/detail`：`feed_id,xsec_token`，返回 `data.data.note {noteId,title,desc,user,...}`。只核对目标笔记，不加载评论。
 
 页面变化、验证码、Cookie 失效可能中断发布。保留待发内容与已有结果；需要本人身份验证时在绑定页处理，不在群里索要密码。二维码获取失败先记录具体错误，核对网络和浏览器依赖，不把“HTTP 200 发布完成”替代公开笔记验收。
 
