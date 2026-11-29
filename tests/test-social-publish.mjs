@@ -48,6 +48,15 @@ test('Chinese and URLs split without losing text; multiline cards preserve all c
   assert.throws(() => prepare({ personId: '../other', source, platforms: { x: { text: 'x' } } }));
   assert.throws(() => prepare({ personId: person, source, platforms: { zhihu: { text: 'x' } } }), /知乎/);
 });
+test('mixed Xiaohongshu titles use the same width limit as the provider', () => {
+  const title = '中'.repeat(16) + 'real2Sim';
+  const input = { personId: person, source, platforms: { xiaohongshu: { title, content: '正文' } } };
+  assert.equal(prepare(input).platforms.xiaohongshu.title, title);
+  input.platforms.xiaohongshu.title += 'x';
+  assert.throws(() => prepare(input), /小红书标题/);
+  input.platforms.xiaohongshu.title = '中'.repeat(19) + '👀';
+  assert.throws(() => prepare(input), /小红书标题/);
+});
 test('explicit authorization and all required bindings are checked before any write', async t => {
   const f = await fixture(t); const draft = structuredClone(f.m); delete draft.authorization;
   await assert.rejects(publish(draft, f), /发布授权/);

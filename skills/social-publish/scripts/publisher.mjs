@@ -60,6 +60,12 @@ export function splitX(text) {
   if (part) parts.push(part);
   return parts;
 }
+function xhsTitleLength(title) {
+  // Match the provider: ASCII uses one unit, other UTF-16 code units use two.
+  let units = 0;
+  for (let i = 0; i < title.length; i++) units += title.charCodeAt(i) < 128 ? 1 : 2;
+  return Math.ceil(units / 2);
+}
 function validateManifest(m) {
   personDir(m.personId);
   requireThat(m.source?.sessionId && (m.source?.messageId || m.source?.requestId), '缺少原请求引用');
@@ -76,7 +82,7 @@ function validateManifest(m) {
   }
   if (m.platforms.xiaohongshu) {
     const p = m.platforms.xiaohongshu;
-    requireThat(typeof p.title === 'string' && p.title.trim() && Array.from(p.title).length <= 20, '小红书标题需为 1–20 字');
+    requireThat(typeof p.title === 'string' && p.title.trim() && xhsTitleLength(p.title) <= 20, '小红书标题按平台规则计数须为 1–20 字');
     requireThat(typeof p.content === 'string' && p.content.trim(), '小红书正文为空');
     requireThat(Array.isArray(p.tags) && p.tags.every(t => typeof t === 'string' && t && !/[#\s]/.test(t)), '标签应是不带井号的文字');
     requireThat(Array.from(p.content + p.tags.map(t => ` #${t}`).join('')).length <= 1000, '小红书正文与标签超过 1000 字，需要适配');
