@@ -17,7 +17,29 @@
 </main><script nonce="{{NONCE}}">
 const el=id=>document.getElementById(id);let channels=[],xhsIdentity;
 const show=(id,text,error=false)=>{el(id).textContent=text;el(id).className='message '+(error?'error':'ok')};
-async function api(path,body){const response=await fetch('api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name=csrf]').content}:{},body:body?JSON.stringify(body):undefined});const d=await response.json();if(!response.ok)throw Error(d.error||'操作失败');return d}
+async function api(path,body){
+  const deadline=Date.now()+125000;
+  let delay=250;
+  const request=async(path,body)=>{
+    const response=await fetch('api/'+path,{
+      method:body?'POST':'GET',
+      headers:body?{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name=csrf]').content}:{},
+      body:body?JSON.stringify(body):undefined,
+      signal:AbortSignal.timeout(Math.max(1,deadline-Date.now())),
+    });
+    const data=await response.json().catch(()=>null);
+    if(!response.ok||!data) throw Error(data?.error||'绑定服务暂未响应（HTTP '+response.status+'），请刷新后重试');
+    return {status:response.status,data};
+  };
+  let result=await request(path,body);
+  while(result.status===202){
+    if(Date.now()>=deadline) throw Error('操作仍在处理中，请稍后刷新状态');
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    delay=Math.min(delay*2,2000);
+    result=await request('xhs/result?id='+encodeURIComponent(result.data.operationId));
+  }
+  return result.data;
+}
 async function refresh(){try{const d=await api('status');show('status','小红书：'+(d.xiaohongshu.bound?('已绑定 '+d.xiaohongshu.name+(d.xiaohongshu.matchesBinding?'，登录有效':'，需要核对登录')):'待绑定')+'\nX：'+(d.x.bound?'已绑定 '+d.x.name:'待绑定')+(d.xiaohongshu.error?'\n小红书连接：'+d.xiaohongshu.error:''))}catch(e){show('status',e.message,true)}}
 function action(id,statusId,fn){el(id).onclick=async()=>{el(id).disabled=true;try{await fn()}catch(e){show(statusId,e.message,true)}finally{el(id).disabled=false}}}
 action('make-qr','xhs-info',async()=>{show('xhs-info','正在读取二维码。');const d=await api('xhs/qr',{});if(d.is_logged_in){show('xhs-info','已登录，请点击“读取账号”。');return}el('qr').src=d.img;el('qr').hidden=false;show('xhs-info','请在二维码有效期内用小红书 App 扫码，再点击“读取账号”。')});

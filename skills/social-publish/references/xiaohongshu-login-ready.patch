@@ -1,16 +1,117 @@
 diff --git a/xiaohongshu/login.go b/xiaohongshu/login.go
-index 67e002d..4569f9e 100644
 --- a/xiaohongshu/login.go
 +++ b/xiaohongshu/login.go
-@@ -23 +23,2 @@ func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
+@@ -19,0 +20,22 @@
++const loginURL = "https://www.xiaohongshu.com/login"
++
++const accountVisible = `() => {
++	const state = window.__INITIAL_STATE__?.user?.userInfo;
++	const info = state?.value ?? state;
++	return (location.hostname === 'www.xiaohongshu.com' || location.hostname === 'www.rednote.com')
++		&& (!!document.querySelector('.main-container .user .link-wrapper .channel')
++			|| !!(info && !info.guest && (info.userId || info.user_id)));
++}`
++
++const loginPageReady = `() => {
++	const qr = document.querySelector('.qrcode .qrcode-img, .login-container .qrcode-img');
++	return (` + accountVisible + `)() || !!(qr?.complete && qr.naturalWidth && qr.src.startsWith('data:image/'));
++}`
++
++func (a *LoginAction) waitForLoginPage(p *rod.Page) error {
++	if err := p.Navigate(loginURL); err != nil {
++		return errors.Wrap(err, "open Xiaohongshu login page")
++	}
++	return errors.Wrap(p.Wait(rod.Eval(loginPageReady)), "wait for Xiaohongshu login page")
++}
++
+@@ -21 +42,0 @@
+-	// 加超时保护：只是查登录态的快速检查，不应无限挂（登录扫码的等待在 Login/WaitForLogin 里）
+@@ -23,5 +44,4 @@
 -	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
-+	pp.MustNavigate("https://www.xiaohongshu.com/explore")
-+	pp.MustWait(`() => document.querySelector(".main-container .user .link-wrapper .channel") !== null || document.querySelector(".login-container .qrcode-img") !== null`)
-@@ -25 +25,0 @@ func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
+-
 -	time.Sleep(1 * time.Second)
-@@ -94 +94,2 @@ func (a *LoginAction) FetchQrcodeImage(ctx context.Context) (string, bool, error
+-
+-	exists, _, err := pp.Has(`.main-container .user .link-wrapper .channel`)
++	if err := a.waitForLoginPage(pp); err != nil {
++		return false, err
++	}
++	result, err := pp.Eval(accountVisible)
+@@ -29 +49 @@
+-		return false, errors.Wrap(err, "check login status failed")
++		return false, errors.Wrap(err, "check login status")
+@@ -31,6 +51 @@
+-
+-	if !exists {
+-		return false, errors.Wrap(err, "login status element not found")
+-	}
+-
+-	return true, nil
++	return result.Value.Bool(), nil
+@@ -75,8 +90,2 @@
+-
+-	// 导航到小红书首页，这会触发二维码弹窗
 -	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
-+	pp.MustNavigate("https://www.xiaohongshu.com/explore")
-+	pp.MustWait(`() => document.querySelector(".main-container .user .link-wrapper .channel") !== null || document.querySelector(".login-container .qrcode-img") !== null`)
-@@ -96 +96,0 @@ func (a *LoginAction) FetchQrcodeImage(ctx context.Context) (string, bool, error
+-
 -	time.Sleep(2 * time.Second)
+-
+-	if exists, _, _ := pp.Has(".main-container .user .link-wrapper .channel"); exists {
+-		return nil
++	if err := a.waitForLoginPage(pp); err != nil {
++		return err
+@@ -84,4 +93 @@
+-
+-	pp.MustElement(".main-container .user .link-wrapper .channel")
+-
+-	return nil
++	return pp.Wait(rod.Eval(accountVisible))
+@@ -91,8 +97,9 @@
+-	pp := a.page.Context(ctx)
+-
+-	// 导航到小红书首页，这会触发二维码弹窗
+-	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
+-
+-	time.Sleep(2 * time.Second)
+-
+-	if exists, _, _ := pp.Has(".main-container .user .link-wrapper .channel"); exists {
++	pp := a.page.Context(ctx).Timeout(30 * time.Second)
++	if err := a.waitForLoginPage(pp); err != nil {
++		return "", false, err
++	}
++	result, err := pp.Eval(accountVisible)
++	if err != nil {
++		return "", false, errors.Wrap(err, "check login status")
++	}
++	if result.Value.Bool() {
+@@ -101,2 +108 @@
+-
+-	src, err := pp.MustElement(".login-container .qrcode-img").Attribute("src")
++	result, err = pp.Eval(`() => document.querySelector('.qrcode .qrcode-img, .login-container .qrcode-img')?.src || ''`)
+@@ -104 +110 @@
+-		return "", false, errors.Wrap(err, "get qrcode src failed")
++		return "", false, errors.Wrap(err, "get qrcode source")
+@@ -106,2 +112,2 @@
+-	if src == nil || len(*src) == 0 {
+-		return "", false, errors.New("qrcode src is empty")
++	if result.Value.Str() == "" {
++		return "", false, errors.New("qrcode source is empty")
+@@ -109,2 +115 @@
+-
+-	return *src, false, nil
++	return result.Value.Str(), false, nil
+@@ -114,15 +119 @@
+-	pp := a.page.Context(ctx)
+-	ticker := time.NewTicker(500 * time.Millisecond)
+-	defer ticker.Stop()
+-
+-	for {
+-		select {
+-		case <-ctx.Done():
+-			return false
+-		case <-ticker.C:
+-			el, err := pp.Element(".main-container .user .link-wrapper .channel")
+-			if err == nil && el != nil {
+-				return true
+-			}
+-		}
+-	}
++	return a.page.Context(ctx).Wait(rod.Eval(accountVisible)) == nil

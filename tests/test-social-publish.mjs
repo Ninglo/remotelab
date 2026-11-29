@@ -111,7 +111,14 @@ test('binding page authenticates its owner, rejects CSRF and validates channel b
   const f = await fixture(t), salt = Buffer.from('test-salt');
   const passwordHash = 'scrypt$16384$8$1$' + salt.toString('hex') + '$' + (await promisify(scrypt)('owner-password', salt, 32)).toString('hex');
   const authFile = join(f.root, 'auth.json'); await writeJson(authFile, { people: [{ id: person, credentials: [{ type: 'password', username: 'owner', passwordHash }] }, { id: 'person_other', credentials: [{ type: 'password', username: 'other', passwordHash }] }] });
-  const server = await createBindingServer({ person, authFile, root: f.root, fetchImpl: f.fetchImpl }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  let finishQr;
+  const qrReady = new Promise(resolve => { finishQr = resolve; });
+  let qrStarts = 0;
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/login/qrcode')) { qrStarts++; await qrReady; }
+    return f.fetchImpl(url, options);
+  };
+  const server = await createBindingServer({ person, authFile, root: f.root, fetchImpl }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const url = `http://127.0.0.1:${server.address().port}`, auth = 'Basic ' + Buffer.from('owner:owner-password').toString('base64');
   assert.equal((await fetch(url)).status, 401);
@@ -124,4 +131,21 @@ test('binding page authenticates its owner, rejects CSRF and validates channel b
   assert.equal(r.status, 200); assert.ok(!(await r.text()).includes('mock-private-buffer-key'));
   assert.equal((await settings(person, f.root)).x.channelId, 'x-channel');
   assert.equal((await stat(join(personDir(person, f.root), 'settings.json'))).mode & 0o777, 0o600);
+
+  const csrfHeader = { 'X-CSRF-Token': csrf };
+  assert.equal((await post('xhs/qr', {})).status, 403);
+  const qr = await post('xhs/qr', {}, csrfHeader);
+  assert.equal(qr.status, 202);
+  const { operationId } = await qr.json();
+  const resultUrl = url + '/api/xhs/result?id=' + operationId;
+  const getResult = () => fetch(resultUrl, { headers: { Authorization: auth } });
+  assert.equal((await fetch(resultUrl)).status, 401);
+  assert.equal((await getResult()).status, 202);
+  const repeated = await post('xhs/qr', {}, csrfHeader);
+  assert.deepEqual(await repeated.json(), { operationId });
+  finishQr();
+  const result = await getResult();
+  assert.equal(result.status, 200);
+  assert.match((await result.json()).img, /^data:image\/png;base64,/);
+  assert.equal(qrStarts, 1);
 });
