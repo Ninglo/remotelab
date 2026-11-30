@@ -30,6 +30,10 @@ Web 首屏只拉未归档会话；打开归档视图才加载归档条目。`wit
 
 外部引用属于同一份目录的独立命名空间，不注册成可执行的原生 Session。写入者以已验证绑定确定来源键，仅接收原会话 ID、来源、标题、更新时间和归档标识；原文和路径不入目录。写入使用现有锁、内容哈希、比较并替换以及原子提交；垃圾清理保留两种记录。存储 API 是服务内部原语，不是鉴权入口。未部署来源和读者身份绑定时，不允许向外部客户端开放原始目录文件或提供写入凭据。
 
+### SG Codex 引用的可见性（仅本人）
+
+`sg-codex:<绑定>:<thread id>` 引用只给绑定的本人看。绑定来自 root 所有、不可被他人改写的 `/var/lib/sg-codex-directory/bindings.json`（可用 `REMOTELAB_SG_CODEX_BINDINGS` 覆盖），键名规则与同步脚本一致。本人在飞书私聊（`scope=private-chat`，私聊的创建人即本人；运行时须带同一私聊的 `X-RemoteLab-Source-Session-Id`）或个人上下文（`personal-context`）检索时，结果里的 `codexReferences` 只列标题、时间、账号和 `codex resume <id>`，正文回 SG 原会话读。管理员、服务凭据、群聊及全局检索（`scope=all`）一律不返回他人的 Codex 条目；这一点和原生 Session 的“管理员可看全部”不同，只对这类引用生效。HR 受限运行时和 HR 守卫命中的标题不返回。未绑定账号的引用对所有人隐藏。撤销绑定后立即不再返回。回归为 `tests/test-sg-codex-references.mjs`。
+
 ## 验证
 
 `tests/test-session-catalog.mjs` 覆盖完整迁移、独立记录读取、多进程累加无丢失、写入进程终止后锁释放、不可变读取快照、批量删除更新、旧格式导出和垃圾回收。`tests/test-work-awareness.mjs --indexed` 验证真实工作目录业务的并发更新及快照共享；普通模式继续覆盖未迁移实例。测试使用隔离临时目录，不向真实群投递。

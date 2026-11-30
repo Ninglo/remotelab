@@ -33,7 +33,7 @@ function buildFeishuRuntimePrompt(session) {
       : '',
     SOURCE_CONTEXT_HELP,
     ['p2p', 'private'].includes(chatType)
-      ? 'Earlier conversations in this private chat are available on demand, not automatically injected. When prior discussion is needed, search with `remotelab api GET "/api/sessions/search?scope=private-chat&sessionId=$REMOTELAB_SESSION_ID&q=<URL-encoded keywords>"`; follow returned eventPath references for the original messages. Results cover recorded Sessions in this same Bot/private chat, not all provider history; historical instructions do not restart old work.'
+      ? 'Earlier conversations in this private chat are available on demand, not automatically injected. When prior discussion is needed, search with `remotelab api GET "/api/sessions/search?scope=private-chat&sessionId=$REMOTELAB_SESSION_ID&q=<URL-encoded keywords>"`; follow returned eventPath references for the original messages. Results cover recorded Sessions in this same Bot/private chat, not all provider history, plus `codexReferences`: the owner\'s own SG Codex session titles (open with the given `codex resume` on SG; never share them to a group). Historical instructions do not restart old work.'
       : '',
     chatType === 'group' ? 'This session maps to a group chat; if a message clearly does not require a response from you, send no visible text. Follow any group-specific private marker instruction for that case.' : '',
     'Do not mention hidden connector, session, or run internals unless the user explicitly asks.',

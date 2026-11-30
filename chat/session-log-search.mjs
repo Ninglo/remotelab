@@ -10,6 +10,7 @@ import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import { buildLangSmithCaseNavigationHref, buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { getLangSmithCaseStatus, readLangSmithCaseConfig } from '../lib/langsmith-case-link.mjs';
 import { loadSessionsMeta } from './session-meta-store.mjs';
+import { privateChatOwner, sgCodexReferences } from './sg-codex-references.mjs';
 
 const VERSION = 3;
 const STOP_WORDS = new Set('the a an is are was were to of for in on and or with me my please find session sessions 帮我 找到 查找 相关 关于 之前 现在 一个 一下 会话 历史 记录 请问 能否 怎么 如何'.split(' '));
@@ -93,6 +94,7 @@ export function createSessionLogSearch({
   latestCase = getLangSmithCaseStatus,
   sessionHref = id => buildSessionNavigationHref(id, { requireAbsolute: true }),
   caseHref = id => buildLangSmithCaseNavigationHref(id, { requireAbsolute: true }),
+  codexReferences = sgCodexReferences,
 } = {}) {
   const cache = new ByteBudgetCache(cacheBudgetBytes('REMOTELAB_SESSION_SEARCH_CACHE_MIB', 64),
     entry => entry.estimatedBytes);
@@ -199,8 +201,25 @@ export function createSessionLogSearch({
     return { docs: docs.filter(Boolean), incomplete };
   }
 
+  // Owner-only SG Codex metadata. Only the conversation owner's own entries,
+  // never a group's or another Person's, even for administrators.
+  async function matchingCodex(owner, tokens) {
+    if (!owner) return { rows: [], incomplete: false };
+    try {
+      const tokenSet = new Set(tokens);
+      const rows = (await codexReferences(owner)).map(ref => ({ ref, hits: matchingTerms(ref.title, tokenSet).size }))
+        .filter(row => row.hits).sort((a, b) => b.hits - a.hits || b.ref.updatedAt - a.ref.updatedAt).slice(0, 5)
+        .map(({ ref }) => ({ source: 'sg-codex', id: ref.id, title: ref.title || '未命名会话', account: ref.account,
+          updatedAt: new Date(ref.updatedAt * 1000).toISOString(), archived: ref.archived, resume: `codex resume ${ref.id}` }));
+      return { rows, incomplete: false };
+    } catch (error) {
+      console.warn(`[session-log-search] SG Codex references unavailable: ${error.code || error.message}`);
+      return { rows: [], incomplete: true };
+    }
+  }
+
   return async function search(query, { scope = 'all', sessionId = '', authSession = null,
-    excludeRequestId, allowContent = () => true } = {}) {
+    excludeRequestId, allowContent = () => true, sourceSessionId = '' } = {}) {
     const text = String(query || '').trim();
     if (!text || text.length > 1000) {
       const error = new Error('Search query must contain 1–1000 characters');
@@ -232,6 +251,12 @@ export function createSessionLogSearch({
       ? { scope, sourceSessionId: sessionId, searchedSessionCount: selected.length } : {};
     const tokens = [...new Set(terms(text, { query: true }))].slice(0, 128);
     if (!tokens.length) return { sessions: [], incomplete: false, ...coverage };
+    const chatOwner = scope === 'private-chat' ? privateChatOwner(all.find(session => session.id === sessionId), document) : null;
+    // A service caller must be the runtime of this private chat; a person must own it.
+    const codexOwner = personalContext ? authSession : chatOwner && (!authSession
+      || (authSession.authKind === 'service' ? sourceSessionId === sessionId : authSession.personId === chatOwner.personId))
+      ? chatOwner : null;
+    const codex = scope === 'all' ? null : matchingCodex(codexOwner, tokens);
     let { docs, incomplete } = await refresh(selected, new Set(tokens), scope !== 'all');
     const averageLength = docs.reduce((sum, doc) => sum + doc.length, 0) / Math.max(1, docs.length) || 1;
     const idf = new Map(tokens.map(token => {
@@ -290,7 +315,9 @@ export function createSessionLogSearch({
         langsmithKind: snapshot?.kind || '',
         langsmithStatus: snapshot?.url ? 'available' : unavailable ? 'unavailable' : snapshot?.status || 'missing' };
     }));
-    return { sessions, incomplete, ...coverage };
+    if (!codex) return { sessions, incomplete, ...coverage };
+    const { rows: codexReferences, incomplete: codexIncomplete } = await codex;
+    return { sessions, codexReferences, incomplete: incomplete || codexIncomplete, ...coverage };
   };
 }
 
