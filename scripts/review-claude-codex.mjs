@@ -15,19 +15,29 @@ const beijingDate = time => new Date(time + 8 * 3600000).toISOString().slice(0, 
 const runKey = value => /^run_[a-f0-9]{24}$/.test(value);
 const terminal = state => ['completed', 'failed', 'cancelled'].includes(state);
 
-async function* records(path) {
+async function* records(path, gaps, source) {
   const input = createReadStream(path, { encoding: 'utf8' });
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
-    for await (const line of lines) if (line.trim()) yield JSON.parse(line);
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); }
+      catch {
+        gaps.set(source, (gaps.get(source) || 0) + 1);
+        continue;
+      }
+      if (record && typeof record === 'object') yield record;
+      else gaps.set(source, (gaps.get(source) || 0) + 1);
+    }
   } finally { lines.close(); input.destroy(); }
 }
 
-async function claudeActivity(directory) {
+async function claudeActivity(directory, gaps, runId) {
   const calls = new Map();
   let started = false;
   try {
-    for await (const record of records(join(directory, 'spool.jsonl'))) {
+    for await (const record of records(join(directory, 'spool.jsonl'), gaps, runId)) {
       const msg = record.json;
       if (msg?.parent_tool_use_id) continue;
       if (msg?.type === 'system' && msg.subtype === 'init') started = true;
@@ -48,7 +58,7 @@ export async function reviewClaudeCodex({ directory = CONFIG_DIR, days = 7, runI
   const runs = join(directory, 'chat-runs');
   const state = id => readRunState(join(runs, id));
   let from = Date.parse(beijingDate(now) + 'T00:00:00+08:00') - (days - 1) * DAY;
-  const parents = new Set(), links = new Map();
+  const parents = new Set(), links = new Map(), gaps = new Map();
   if (runId) {
     const parent = await state(runId);
     if (parent?.claudeCodexWorkflow !== CLAUDE_CODEX_WORKFLOW) throw new Error('Run is outside the Claude/Codex workflow');
@@ -60,7 +70,7 @@ export async function reviewClaudeCodex({ directory = CONFIG_DIR, days = 7, runI
   const lastDay = new Date(now).toISOString().slice(0, 10);
   for (const file of (await readdir(events)).sort()) {
     if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file) || file < firstDay || file > lastDay + '.jsonl') continue;
-    for await (const e of records(join(events, file))) {
+    for await (const e of records(join(events, file), gaps, file)) {
       if (!runKey(e.runId)) continue;
       if (e.event === 'run_state' && e.kind === CLAUDE_CODEX_WORKFLOW && (!runId || e.runId === runId)) parents.add(e.runId);
       if (e.event === 'session_linked' && e.operation === 'delegate' && runKey(e.parentRunId) && (!runId || e.parentRunId === runId)) {
@@ -75,7 +85,7 @@ export async function reviewClaudeCodex({ directory = CONFIG_DIR, days = 7, runI
     if (parent && Date.parse(parent.createdAt) < from) continue;
     const path = join(runs, id);
     const manifest = await readRecord(join(path, 'manifest.json'));
-    const activity = await claudeActivity(path);
+    const activity = await claudeActivity(path, gaps, id);
     const children = [];
     for (const link of links.get(id)?.values() || []) {
       if (link.parentSessionId !== parent?.sessionId) continue;
@@ -108,7 +118,7 @@ export async function reviewClaudeCodex({ directory = CONFIG_DIR, days = 7, runI
     group.outcomes[outcome] = (group.outcomes[outcome] || 0) + 1;
   }
   return { from: new Date(from).toISOString(), asOf: new Date(now).toISOString(),
-    byPersonDay: [...daily.values()], rows };
+    malformedRecords: Object.fromEntries(gaps), byPersonDay: [...daily.values()], rows };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -41,11 +41,12 @@ try {
   const events = [run(1), run(1), run(2), run(3), link(4, 3), link(5, 1), link(5, 1)];
   const observation = join(directory, 'usage-events');
   await mkdir(observation);
-  await writeFile(join(observation, '2026-11-29.jsonl'), events.map(e => JSON.stringify(e)).join('\n'));
+  await writeFile(join(observation, '2026-11-29.jsonl'), ['{incomplete', ...events.map(e => JSON.stringify(e))].join('\n'));
   const activity = { json: { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'one', name: 'Write' }] } } };
   await writeFile(join(directory, 'chat-runs', id(2), 'spool.jsonl'),
     [activity, activity].map(e => JSON.stringify(e)).join('\n'));
   const report = await reviewClaudeCodex({ directory, days: 7, now: Date.parse(next) });
+  assert.deepEqual(report.malformedRecords, { '2026-11-29.jsonl': 1 });
   assert.deepEqual(report.rows.map(row => row.outcome), ['codex_completed', 'no_codex_evidence', 'codex_incomplete']);
   assert.equal(report.rows[0].children.length, 1);
   assert(report.rows[0].children[0].finishedAfterParent);
