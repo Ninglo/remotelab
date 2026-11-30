@@ -1427,3 +1427,7 @@ use the [existing authenticated feedback store](project-feedback.md#named-case-r
 legacy four-dimension records and employee read-only access are preserved.
 The separately managed collector and existing daily case review own data updates;
 HTTP reads do not generate assessments or invoke a model.
+
+## Claude 调 Codex 的试验复查
+
+在实例环境运行 `node scripts/review-claude-codex.mjs --days 7` 可按北京时间和发起人查看试用记录。`--run <父 Run ID>` 可单独复查一轮。父 Run 的工作流版本及 Claude 工具计数，与服务端记录的父子 Run、Codex 原生线程和终态可以交叉核对。完成状态只证明子运行结束；任务交给了谁、交付是否采用结果，需回看对应会话。[配置及统计范围](feishu-bot-setup.md#harness-and-model-commands)

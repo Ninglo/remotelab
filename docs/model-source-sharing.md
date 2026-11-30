@@ -64,6 +64,8 @@ can have an operator-maintained Group policy (`ownerPersonId: null`, verified
 assign the verified credential owner for that migrated record. An existing token
 and its runtime configuration need not move.
 
+The optional [Claude-to-Codex task workflow](feishu-bot-setup.md#harness-and-model-commands) runs after source admission. Its tool setting grants no access to either source. The delegate endpoint resolves the child creator from the invoking Run.
+
 The policy controls the RemoteLab product surface, not arbitrary shell access
 on the trusted runtime host. Operators must separately protect the credential
 adapter and its environment; do not treat this feature as OS-level containment

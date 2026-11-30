@@ -512,6 +512,28 @@ credentials and native sessions remain separate from the built-in Claude Code
 login. Without `claudeShortcutHarness`, `/claude` uses the built-in tool and
 `/claude-x` reports that no provider is configured.
 
+For the Claude-to-Codex task experiment, set `claudeCodexTaskHandoff: true`
+in the selected Claude provider's private `tools.json` entry. Both pinned
+models receive the same appended system instructions on each foreground launch,
+including resumed Sessions. A rich post can place images before its Claude
+shortcut. Claude scopes real work, calls an internal Codex child through
+`session-spawn --tool codex --internal --wait --json`, reviews the evidence,
+and answers in the original conversation. Simple clarifications and receipt
+lookups can be handled directly. Scheduled operations and delegated children
+are outside the experiment. Remove the flag to disable it on new Runs.
+
+Operators can run `node scripts/review-claude-codex.mjs --days 7` in the
+instance environment or add `--run <parent-run-id>` for one Run. The local
+report groups enrolled Runs by launch date in Beijing and verified initiating
+Person. A native follow-up in the same Run shares that row. The report joins
+server-recorded delegation links to child runtime state and native thread IDs.
+A completed child establishes a Codex execution. Check the parent and child
+traces to judge the work assigned, its outcome and Claude's review. Parent tool
+counts include coordination. Missing links, direct CLI invocations and missing
+telemetry cannot establish a qualifying handoff. The report uses workflow-tagged
+runtime events, contains IDs and tool counts, and excludes prompt and reply
+text. Trial thresholds, participants and provider billing are managed separately.
+
 Claude Code and Codex in the same RemoteLab instance share one memory: the
 RemoteLab memory directory, reached through `~/AGENTS.md` and the shared memory
 pointers (bootstrap, projects, tasks and system memory) plus the verified

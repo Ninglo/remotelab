@@ -391,6 +391,17 @@ try {
       else assert.equal(sotaPlan.operations.length, 0);
     }
   }
+  for (const [command, model] of [['claude', 'claude-opus-5-5'], ['claude-x', 'claude-fable-5-2']]) {
+    const images = [{ tag: 'img', image_key: 'img_a' }, { tag: 'img', image_key: 'img_b' }];
+    const caption = '/' + command + ' 检查这两张图';
+    await handleMessage(runtime, { ...summary, messageId: 'image-' + command, messageType: 'post',
+      messageText: '[image]\n[image]\n' + caption, rawContent: JSON.stringify({ zh_cn: { content: [
+        ...images.map(img => [img]), [{ tag: 'text', text: caption }],
+      ] } }), imageKeys: images.map(img => img.image_key) }, 'test', sotaHelpers);
+    assert.deepEqual(sotaSummary.runtimeSelectionOverride, externalSelection(model));
+    assert.deepEqual(sotaSummary.imageKeys, ['img_a', 'img_b']);
+    assert.equal(sotaSummary.messageText, '检查这两张图');
+  }
   const beforeDeniedProvider = structuredClone(session);
   const beforeDeniedSubmissions = sotaSubmissions;
   denyProvider = true;

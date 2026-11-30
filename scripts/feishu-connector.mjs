@@ -84,6 +84,8 @@ import {
   buildMessageSourceContext,
   buildRemoteLabMessage,
   buildRequestId,
+  extractPostMessageText,
+  parseMessageContent,
   buildSessionDescription,
   buildSessionSourceContext,
   compileFeishuReplyText,
@@ -1848,7 +1850,11 @@ function extractLocalCommand(summary) {
   const chatType = trimString(summary?.chatType).toLowerCase();
   if (!['group', 'topic', 'p2p', 'private'].includes(chatType)) return null;
   const rawText = summary?.messageText || summary?.textPreview || summary?.rawContent;
-  const commandText = stripLeadingMentionTokens(rawText);
+  let commandText = stripLeadingMentionTokens(rawText);
+  if (summary.messageType === 'post' && commandText.trimStart().startsWith('[image]')) {
+    const caption = stripLeadingMentionTokens(extractPostMessageText(parseMessageContent(summary.rawContent), { skipLeadingImages: true }));
+    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/claude(?:-x)?(?=\s|$)/i.test(caption)) commandText = caption;
+  }
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'
     : privateChat && ['我的设置', '个人设置', '使用说明', 'My settings', 'How to use'].includes(commandText.trim()) ? '/settings' : commandText;

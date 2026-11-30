@@ -83,7 +83,7 @@ export function normalizeUsageEvent(input, { personId = '', verifiedPersonHash =
   if (!client && identifier(input.sourceRouteId)) event.sourceRouteId = input.sourceRouteId;
   if (!client && ['expanded', 'collapsed', 'messages', 'card', 'default'].includes(input.mode)) event.mode = input.mode;
   if (!client && Number.isFinite(input.readAt) && input.readAt >= 0 && input.readAt <= now + 60_000) event.readAt = input.readAt;
-  for (const key of ['sessionId', 'requestId', 'runId', 'visitId', 'parentSessionId', 'objectId', 'originObjectId', 'automationId', 'questionId', 'toolCallId', 'operationId', 'attemptId']) {
+  for (const key of ['sessionId', 'requestId', 'runId', 'visitId', 'parentSessionId', 'parentRunId', 'objectId', 'originObjectId', 'automationId', 'questionId', 'toolCallId', 'operationId', 'attemptId']) {
     const value = identifier(input[key]); if (value) event[key] = value;
   }
   for (const key of ['page', 'action', 'feature', 'state', 'kind', 'tool', 'origin', 'entry', 'conversationKey', 'operation']) {

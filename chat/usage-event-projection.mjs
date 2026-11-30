@@ -55,7 +55,7 @@ export function observeRunUsage(run) {
   if (!run) return;
   record({ eventId: usageKey(`run:${run.id}:${run.state}`), event: 'run_state', state: run.state,
     sessionId: run.sessionId, requestId: run.requestId, runId: run.id, actorKind: 'agent', surface: 'runtime',
-    timestamp: Date.parse(run.completedAt || run.startedAt || run.createdAt), tool: run.tool });
+    kind: run.claudeCodexWorkflow, timestamp: Date.parse(run.completedAt || run.startedAt || run.createdAt), tool: run.tool });
 }
 export function observeHistoryUsage(sessionId, event) {
   const base = { sessionId, requestId: event.requestId, runId: event.runId || event.resultRunId, historySeq: event.seq,

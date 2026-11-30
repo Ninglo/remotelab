@@ -1,3 +1,4 @@
+import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity, personalAntigravityEnabled } from './personal-antigravity.mjs';
 import { refreshRuntimeHrPolicy, runtimeHrPolicy, resolveHrActor, hrActorNotice } from '../lib/hr-policy.mjs';
@@ -4088,9 +4089,12 @@ async function prepareRequestRunOnce(record) {
   const quickPrompt = options.executionProfile === QUICK_SESSION_PROFILE || autoQuick
     ? getQuickSessionDeveloperInstructions((await getJevRoutingSettings()).quickPrompt)
     : '';
-  const requestedDeveloperInstructions = quickPrompt
-    ? [quickPrompt, typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : ''].filter(Boolean).join('\n\n')
-    : (typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : '');
+  const claudeCodexWorkflow = usesClaudeCodexWorkflow(effectiveToolDefinition, session, options);
+  const requestedDeveloperInstructions = [
+    quickPrompt,
+    typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : '',
+    claudeCodexWorkflow ? CLAUDE_CODEX_INSTRUCTIONS : '',
+  ].filter(Boolean).join('\n\n');
   const developerInstructions = effectiveRuntimeFamily === 'codex-json'
     ? resolveCodexDeveloperInstructions(
       quickPrompt
@@ -4125,6 +4129,7 @@ async function prepareRequestRunOnce(record) {
       model: options.model || null,
       effort: options.effort || null,
       thinking: options.thinking === true,
+      ...(claudeCodexWorkflow ? { claudeCodexWorkflow: CLAUDE_CODEX_WORKFLOW } : {}),
       claudeSessionId: persistedClaudeSessionId,
       codexThreadId: persistedCodexThreadId,
       antigravityConversationId: persistedAntigravityConversationId,
@@ -4509,7 +4514,7 @@ export async function delegateSession(sessionId, payload = {}) {
   });
 
   observeUsage({ eventId: usageKey(`delegate:${source.id}:${child.id}`), event: 'session_linked',
-    sessionId: child.id, parentSessionId: source.id, runId: outcome.run?.id,
+    sessionId: child.id, parentSessionId: source.id, parentRunId: payload.sourceRunId, runId: outcome.run?.id,
     actorKind: 'agent', surface: 'agent', operation: 'delegate' });
 
   let noticeDelivery = null;

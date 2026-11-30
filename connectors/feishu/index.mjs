@@ -206,7 +206,7 @@ function renderPostElementText(element) {
   return typeof element.text === 'string' ? element.text : '';
 }
 
-export function extractPostMessageText(parsedContent) {
+export function extractPostMessageText(parsedContent, { skipLeadingImages = false } = {}) {
   const variant = selectPostContentVariant(parsedContent);
   if (!variant) return extractStructuredTextPreview(parsedContent);
 
@@ -216,7 +216,12 @@ export function extractPostMessageText(parsedContent) {
 
   for (const block of variant.content) {
     const elements = Array.isArray(block) ? block : [block];
-    const line = elements.map(renderPostElementText).join('').trimEnd();
+    let start = 0;
+    if (skipLeadingImages && !lines.length) {
+      while (start < elements.length && (['img', 'image'].includes(elements[start]?.tag)
+        || !renderPostElementText(elements[start]).trim())) start++;
+    }
+    const line = elements.slice(start).map(renderPostElementText).join('').trimEnd();
     if (line.trim()) {
       lines.push(line);
     }

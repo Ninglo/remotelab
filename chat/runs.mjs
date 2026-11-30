@@ -131,6 +131,7 @@ export function createRunRecord(input = {}) {
   return {
     id,
     storageVersion: 2,
+    ...(input.claudeCodexWorkflow ? { claudeCodexWorkflow: input.claudeCodexWorkflow } : {}),
     sessionId: input.sessionId,
     requestId: input.requestId,
     responseId: input.responseId || null,
