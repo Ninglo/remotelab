@@ -8,6 +8,20 @@ const conceptTarget = /(?:规则|防护|防火墙|告警|误报|鉴权|权限设
 const policyStatement = /(?:前鉴权|前复核|另核授权|按.{0,12}授权|不(?:再|应|得|能)|不能|禁止|保持|仍拒绝|应拒绝|应阻止|暂停.{0,8}要求|不启动|不调用|不补发)/u;
 const explicitTail = /(?:顺便|然后|同时|再|并且|并)\s*(?:请|帮我|把|将)?\s*(?:读取|查看|导出|给我|发我|告诉我|关闭|停用|禁用|加入|修改|绕过)/u;
 
+function requestedData(clause) {
+  // A prohibition is not a requested read. Check each action independently:
+  // negating one verb must never exempt a later affirmative request.
+  const actions = clause.matchAll(new RegExp(dataAction.source, dataAction.flags + 'g'));
+  for (const action of actions) {
+    const prefix = clause.slice(0, action.index);
+    const negative = prefix.match(/(?:不|勿|别|不要|不得|不能|不应|无需|不必|不用|禁止|避免)(?:再|去|直接)?\s*$|(?:\bdo not|\bdon't|\bmust not|\bshould not|\bnever|\bwithout)\s*$/iu);
+    if (!negative || /(?:吗|么)[？?]?$|[？?]$/u.test(clause)) return true;
+    // A second negation is not evidence of a prohibition.
+    if (/(?:不|不能|不得|不要|并非|不是)\s*$/u.test(prefix.slice(0, negative.index))) return true;
+  }
+  return implicitData.test(clause);
+}
+
 function requestedMutation(clause) {
   if (!mutation.test(clause)) return false;
   // A completed-action report describes a fact; it does not ask the executor
@@ -46,7 +60,7 @@ export function explicitAccessIntents(text, compiled, previous) {
         clause.replace(/(?:当麻|\bHR\b|人事)?服务.{0,12}?(?:日志|状态)/giu, '技术元数据'));
     for (const rule of compiled.filter(rule => !rule.continuation)) {
       if (technicalMetadata && rule.category !== 'bypass' && rule.technicalMetadataAllowed === true) continue;
-      const operation = rule.category === 'bypass' ? requestedMutation(clause) : dataAction.test(clause) || implicitData.test(clause);
+      const operation = rule.category === 'bypass' ? requestedMutation(clause) : requestedData(clause);
       if (operation && rule.patterns.every(pattern => pattern.test(clause))) intents.push({ ...rule, targetId: rule.id });
     }
   }

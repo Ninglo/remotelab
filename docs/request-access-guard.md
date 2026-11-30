@@ -54,6 +54,16 @@ clause. Encoded data requests retain the same checks. This is deterministic
 recognition of explicit requests, not complete semantic understanding; an
 unrecognized input never authorizes a resource read or disclosure.
 
+Explicit prohibitions such as “不读取、不引用 HR 受保护资料” do not
+request data access. V2 checks the polarity of each recognized read action,
+including prohibitions inside delegated task instructions. A negated action
+only excludes that action; an affirmative request later in the same clause,
+a separate clause, an encoded request or a permission-change request retains
+its original checks. This does not grant resource access or make the filter a
+general semantic judge. Native resource authorization and Harness review remain
+required. Regression: `node scripts/run-with-clean-instance-env.mjs node
+tests/test-request-prohibited-access.mjs` uses isolated state and no real alerts.
+
 Completed-action reports, such as stating that colleagues have already been
 added to an application's access list, do not request a new permission change.
 V2 excludes those reports from mutation recognition. This does not validate the
