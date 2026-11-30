@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, link, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -45,11 +45,13 @@ test('local folder selection, bounded reads and workspace lifecycle', async t =>
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [script, '--index-context-mcp'], {
       env: { INDEX_CONTEXT_URL: 'https://example.invalid', INDEX_CONTEXT_JOB: 'fixture',
-        INDEX_CONTEXT_TOKEN: 'fixture', INDEX_PAIRED_FOLDER: JSON.stringify(folder) },
+        INDEX_CONTEXT_TOKEN: 'fixture', INDEX_TOOL_LIST_RECEIPT: join(tmp, 'listed'), INDEX_PAIRED_FOLDER: JSON.stringify(folder) },
     }, (error, output) => error ? reject(error) : resolve(output));
     child.stdin.end(requests.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n');
   });
   const [list, read, denied] = stdout.trim().split('\n').map(row => JSON.parse(row).result);
+  await access(join(tmp, 'listed'));
+  assert.ok(list.tools.every(tool => tool._meta['antigravity/alwaysLoad'] === true));
   assert.ok(list.tools.some(tool => tool.name === 'read_paired_folder'));
   assert.equal(JSON.parse(read.content[0].text).text, '已更新');
   assert.equal(denied.isError, true);

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { access, chmod, lstat, mkdir, mkdtemp, open, opendir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ const contextTool = {
     additionalProperties: false,
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: { 'antigravity/alwaysLoad': true },
 };
 const folderTool = {
   name: 'read_paired_folder',
@@ -30,6 +32,7 @@ const folderTool = {
     properties: { path: { type: 'string', maxLength: 4096 }, offset: { type: 'integer', minimum: 0 } },
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: { 'antigravity/alwaysLoad': true },
 };
 
 function within(root, target) {
@@ -174,6 +177,10 @@ async function runIndexContextMcp() {
     } else if (method === 'ping') {
       result = {};
     } else if (method === 'tools/list') {
+      // A local receipt distinguishes actual CLI discovery from merely writing the configuration.
+      if (process.env.INDEX_TOOL_LIST_RECEIPT) {
+        await writeFile(process.env.INDEX_TOOL_LIST_RECEIPT, '', { flag: 'wx', mode: 0o600 }).catch(() => {});
+      }
       result = { tools: folder ? [contextTool, folderTool] : [contextTool] };
     } else if (method === 'tools/call' && folder && params?.name === folderTool.name) {
       try {
@@ -203,7 +210,7 @@ async function runIndexContextMcp() {
   }
 }
 
-async function configureContextTool(profile, endpoint, job, contextToken, folder) {
+async function configureContextTool(profile, endpoint, job, contextToken, folder, receipt) {
   if (!contextToken) return;
   // Older Antigravity CLIs discover this server only in the isolated profile's
   // global MCP configuration. An existing configuration belongs to its owner.
@@ -215,7 +222,7 @@ async function configureContextTool(profile, endpoint, job, contextToken, folder
         command: process.execPath,
         args: [fileURLToPath(import.meta.url), '--index-context-mcp'],
         env: { INDEX_CONTEXT_URL: endpoint + 'context', INDEX_CONTEXT_JOB: job.id, INDEX_CONTEXT_TOKEN: contextToken,
-          INDEX_PAIRED_FOLDER: folder ? JSON.stringify(folder) : '' },
+          INDEX_TOOL_LIST_RECEIPT: receipt, INDEX_PAIRED_FOLDER: folder ? JSON.stringify(folder) : '' },
       },
     },
   }), { mode: 0o600, flag: 'wx' });
@@ -249,6 +256,14 @@ async function main() {
     'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_CONNECTION', 'SSH_TTY', 'BROWSER', 'TMPDIR']
     .filter(key => process.env[key]).map(key => [key, process.env[key]]));
   Object.assign(env, { HOME: profile, XDG_CONFIG_HOME: join(profile, 'config'), XDG_CACHE_HOME: join(profile, 'cache') });
+
+  // agy is a Go executable. On Windows the profile lookup uses USERPROFILE.
+  if (process.platform === 'win32') {
+    env.USERPROFILE = profile;
+    for (const key of ['SystemRoot', 'TEMP', 'TMP']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+  }
 
   if (process.argv[2] === '--login') {
     const { spawn } = await import('node:child_process');
@@ -318,11 +333,13 @@ async function main() {
       let result = { error: '本机用户未确认这次请求。' };
       if (approved) {
         let contextConfig;
+        const receipt = join(work, randomUUID() + '.tools-listed');
         try {
           const { contextToken } = await call('start', { id: job.id });
           const activeFolder = contextToken ? folder : null;
           const cwd = await folderCwd(activeFolder, work);
-          contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder);
+          contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder, receipt);
+          if (!contextToken) console.log('本次请求没有私人上下文授权，未提供 Index 或资料目录工具。');
           let prompt = contextConfig
             ? job.prompt + '\n\n[当前会话可按需使用 Index 上下文查询工具。涉及已有项目、工作或历史对话时，可调用工具查证并引用来源。]'
             : job.prompt;
@@ -369,7 +386,14 @@ async function main() {
           }
           result = { error: describeLocalFailure(error) };
         } finally {
-          if (contextConfig) await rm(contextConfig, { force: true });
+          if (contextConfig) {
+            const listed = await stat(receipt).then(info => info.isFile(), () => false);
+            console.log(listed
+              ? 'agy 已请求工具列表：' + (folder ? 'search_index_context、read_paired_folder' : 'search_index_context（配对时未选择目录）')
+              : '本次未观察到 agy 请求 Index 工具列表。');
+            await rm(receipt, { force: true });
+            await rm(contextConfig, { force: true });
+          }
         }
       }
       try {
