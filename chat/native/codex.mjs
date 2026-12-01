@@ -81,6 +81,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
   let operationTail = Promise.resolve(), inputsInFlight = 0, asyncQuestionsPending = 0, lastTerminal = null, settledTerminalId = '';
   const pending = new Map(), completedTurns = new Set(), startedTurns = new Set(), items = new Map();
   const reasoningParts = new Map();
+  const unfinishedItems = new Set();
   const announcedThreads = new Set();
   const asyncQuestions = new Set();
   const finalAnswerTurns = new Set();
@@ -307,7 +308,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
           }
           pendingFinals.delete(turn.id);
           completedTurns.add(turn.id);
-          if (activeTurnId === turn.id) activeTurnId = '';
+          if (activeTurnId === turn.id) { activeTurnId = ''; unfinishedItems.clear(); }
           const terminal = { status: turn.status, turnId: turn.id,
             ...(finalAnswerTurns.has(turn.id) ? { finalAnswerCompleted: true } : {}),
             ...(turn.error ? { error: codexErrorMessage(turn.error, 'Codex turn failed'), providerError: turn.error } : {}) };
@@ -320,6 +321,13 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
         }
         case 'item/started':
         case 'item/completed': {
+          const { id, type } = params.item || {};
+          // Do not interrupt a tool, including new provider item types that this
+          // client cannot render yet. Only model-only items are safe to stop.
+          if (id && !['agentMessage', 'reasoning', 'plan', 'userMessage'].includes(type)) {
+            if (message.method === 'item/started') unfinishedItems.add(id);
+            else unfinishedItems.delete(id);
+          }
           if (params.item?.type === 'agentMessage' && params.item.delivery === 'async' && params.item.questions?.length) {
             if (message.method === 'item/completed') askAsync(params.item);
             break;
@@ -422,6 +430,15 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
           throw error;
         }
       });
+    },
+    canHandoff() {
+      return !closed && Boolean(activeTurnId) && !inputsInFlight && !asyncQuestionsPending
+        && !unfinishedItems.size && !finalAnswerTurns.has(activeTurnId);
+    },
+    requestHandoff() {
+      if (!this.canHandoff()) return null;
+      const turnId = activeTurnId;
+      return { turnId, acknowledgement: request('turn/interrupt', { threadId, turnId }) };
     },
     async interrupt() {
       if (initialization) await initialization;

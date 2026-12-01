@@ -310,6 +310,56 @@ try {
     await context.close();
   }
   console.log('PASS: all-member enrollment, newly admitted member binding/UI/routing, service rejection and shared-admin isolation');
+
+  const historyPath = join(config, 'personal-invocations.jsonl');
+  const invocations = async () => (await readFile(historyPath, 'utf8')).trim().split('\n').map(JSON.parse);
+  const sharedFixture = join(codexHome, 'fixture.json');
+  await writeFile(sharedFixture, JSON.stringify({ id: 'shared', remaining: 0 }));
+  await pool.refresh('default', join(bin, 'codex'));
+  await writeFile(join(c.home, 'fixture.json'), JSON.stringify({ id: 'c', remaining: 100, hold: true, holdTool: true }));
+  const countBefore = (await invocations()).length;
+  const active = await submit('c', cSession);
+  await waitFor(async () => (await invocations()).length > countBefore, 'personal attempt started');
+  for (let i = 0; i < 2; i++) {
+    const { codexAuth } = await call('c', '/api/personal-codex/logout', {});
+    assert.deepEqual([codexAuth.bound, codexAuth.loggedIn, codexAuth.unbindPending], [false, false, true]);
+  }
+  assert.equal((await pool.executionPolicy('person_c')).personalAccountId, null);
+  // Available replacement alone must not interrupt an in-flight tool.
+  await writeFile(sharedFixture, JSON.stringify({ id: 'shared', remaining: 100 }));
+  await pool.refresh('default', join(bin, 'codex'));
+  await new Promise(resolve => setTimeout(resolve, 2300));
+  assert.equal((await invocations()).length, countBefore + 1);
+  // Once the tool finishes, exhausted quota must still prevent interruption.
+  await writeFile(sharedFixture, JSON.stringify({ id: 'shared', remaining: 0 }));
+  await pool.refresh('default', join(bin, 'codex'));
+  await writeFile(join(c.home, 'finish-tool'), 'complete once');
+  await waitFor(() => readFile(join(config, 'personal-action-count'), 'utf8').catch(() => ''), 'fixture tool completed');
+  await new Promise(resolve => setTimeout(resolve, 2300));
+  assert.equal((await invocations()).length, countBefore + 1);
+  assert.equal((await getRun(active)).state, 'running');
+  await stop(); await start('*');
+  assert.equal((await call('c', '/api/personal-codex/status')).codexAuth.unbindPending, true);
+  await writeFile(sharedFixture, JSON.stringify({ id: 'shared', remaining: 100 }));
+  await pool.refresh('default', join(bin, 'codex'));
+  const handedOff = await finished(active);
+  assert.equal(handedOff.codexAccount.id, 'default');
+  assert.equal(handedOff.codexAccount.assignmentReason, 'personal_unbind_handoff');
+  assert.equal(handedOff.codexThreadId, cRun.codexThreadId);
+  assert.equal(handedOff.codexFailover.attempts[0].reason, 'personal_unbound');
+  const replay = (await invocations()).slice(countBefore);
+  assert.deepEqual(replay.map(i => [i.account, i.threadId]), [['c', cRun.codexThreadId], ['shared', cRun.codexThreadId]]);
+  assert.match(replay[1].prompt, /Do not repeat completed actions/);
+  assert.equal(await readFile(join(config, 'personal-action-count'), 'utf8'), 'written\n');
+  await idle(cSession);
+  const next = await finished(await submit('c', cSession));
+  assert.equal(next.codexAccount.id, 'default');
+  // Reconciliation is driven by the same monitor at startup and after drain.
+  await stop(); await start('*');
+  await waitFor(async () => !(await call('c', '/api/personal-codex/status')).codexAuth.unbindPending, 'old authorization cleanup');
+  await assert.rejects(readFile(join(c.home, 'auth.json')), { code: 'ENOENT' });
+  assert.equal((await call('c', '/api/personal-codex/status?refresh=1')).codexAuth.bound, false);
+  console.log('PASS: durable immediate unbind, no interrupt during a tool or without available quota, one same-thread handoff, cleanup and new routing');
 } finally {
   await browser?.close();
   if (server?.exitCode === null && !server.signalCode) {

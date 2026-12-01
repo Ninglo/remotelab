@@ -21,6 +21,7 @@
     byId("Status").textContent = !state ? copy("正在读取…", "Loading…")
       : state.loggedIn ? (group ? copy("已绑定 · 小组", "Bound · group") : copy("已绑定 · 个人", "Bound · personal"))
         : active ? copy("等待你在 OpenAI 完成授权", "Waiting for OpenAI authorization")
+          : state.unbindPending ? copy("已解绑 · 旧授权清理中", "Unbound · cleaning up old authorization")
           : state.phase === "failed" ? copy("需要重新授权", "Authorization needed")
             : copy("未绑定", "Not bound");
     byId("Refresh").textContent = copy("刷新状态", "Refresh status");
@@ -28,7 +29,7 @@
     byId("Bind").textContent = busy ? copy("正在处理…", "Working…")
       : state?.loggedIn ? copy("重新授权", "Reauthorize") : copy("绑定我的账号", "Bind my account");
     byId("Bind").hidden = Boolean(active);
-    byId("Bind").disabled = busy || state?.available === false;
+    byId("Bind").disabled = busy || state?.unbindPending || state?.available === false;
     byId("Unbind").textContent = copy("解绑", "Unbind");
     byId("Unbind").hidden = !state?.loggedIn && !state?.bound;
     byId("Unbind").disabled = busy;
@@ -76,7 +77,12 @@
   }
   function schedule() {
     stopPolling();
-    if (!visible() || !state?.deviceLoginActive) return;
+    if (!visible()) return;
+    if (state?.unbindPending) {
+      timer = setTimeout(() => void refresh(false), 5000);
+      return;
+    }
+    if (!state?.deviceLoginActive) return;
     pollingDeadline ||= Date.parse(state.expiresAt) || Date.now() + 15 * 60_000;
     if (Date.now() >= pollingDeadline) {
       state = { ...state, deviceLoginActive: false, phase: "failed", error: copy("验证码已过期，请重新绑定。", "Code expired. Start again.") };
@@ -102,8 +108,8 @@
   async function mutate(action) {
     if (!initialized || busy) return;
     if (action === "logout" && !window.confirm(copy(
-      "解绑后，新请求使用公共池。确认解绑你的个人 Codex 账号？",
-      "New requests will use the shared pool. Unbind your personal Codex account?"))) return;
+      "解绑后，新请求不会再使用这个账号。正在运行的任务会在可以安全切换且公共池有额度时接续，否则保留原任务。确认解绑？",
+      "New requests will stop using this account. Active work will continue on the shared pool when it is safe to switch and quota is available; otherwise the current task is preserved. Unbind?"))) return;
     busy = true; stopPolling();
     // Finish an older read before writing, so it cannot overwrite the result.
     if (refreshPromise) await refreshPromise;
@@ -111,7 +117,7 @@
     try {
       state = await request(action, action === "device-login" ? { restart: true } : {});
       delay = 250; pollingDeadline = 0;
-      if (action === "logout") feedback = copy("已解绑。后续请求使用公共池。", "Unbound. Future requests use the shared pool.");
+      if (action === "logout") feedback = copy("已解绑。后续请求不再使用这个账号。", "Unbound. Future requests will not use this account.");
     } catch (failure) {
       error = failure.message || copy("操作失败，请重试。", "Operation failed. Retry.");
     } finally { busy = false; render(); schedule(); }

@@ -19,6 +19,7 @@ if (process.argv[2] === 'login') {
   fs.rmSync(path.join(home, 'auth.json'), { force: true }); process.exit(0);
 } else {
   let threadId;
+  let heldTurn, interrupted = false;
   const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
   require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
     const request = JSON.parse(line), fixture = read('fixture.json'), loggedIn = Boolean(read('auth.json').tokens);
@@ -32,9 +33,21 @@ if (process.argv[2] === 'login') {
     }
     if (request.method === 'turn/start') {
       const turnId = randomUUID(); result = { turn: { id: turnId, status: 'inProgress' } };
-      fs.appendFileSync(path.join(config, 'personal-invocations.jsonl'), JSON.stringify({ account: fixture.id, threadId, turnId }) + '\n');
+      fs.appendFileSync(path.join(config, 'personal-invocations.jsonl'), JSON.stringify({ account: fixture.id, threadId, turnId,
+        prompt: request.params.input[0]?.text }) + '\n');
       emit({ id: request.id, result }); emit({ method: 'turn/started', params: { threadId, turn: result.turn } });
-      if (fixture.hold) await waitFor('release');
+      if (fixture.holdTool) {
+        const item = { id: randomUUID(), type: 'commandExecution', command: 'fixture-write-once', status: 'inProgress' };
+        emit({ method: 'item/started', params: { threadId, turnId, item } });
+        await waitFor('finish-tool');
+        fs.appendFileSync(path.join(config, 'personal-action-count'), 'written\n');
+        emit({ method: 'item/completed', params: { threadId, turnId, item: { ...item, status: 'completed', exitCode: 0 } } });
+      }
+      if (fixture.hold) {
+        heldTurn = turnId;
+        await waitFor('release');
+        if (interrupted) return;
+      }
       if (fixture.fail?.includes('usage_limit_reached')) fs.writeFileSync(path.join(home, 'fixture.json'), JSON.stringify({ ...fixture, remaining: 0 }));
       if (!fixture.fail) emit({ method: 'item/completed', params: { threadId, turnId, item: {
         id: randomUUID(), type: 'agentMessage', phase: 'final_answer', text: 'PERSONAL_OK ' + fixture.id,
@@ -43,7 +56,13 @@ if (process.argv[2] === 'login') {
         status: fixture.fail ? 'failed' : 'completed', ...(fixture.fail ? { error: { message: fixture.fail } } : {}) } } });
       return;
     }
-    if (request.method === 'turn/interrupt') process.exit(0);
+    if (request.method === 'turn/interrupt') {
+      if (heldTurn !== request.params.turnId) return emit({ id: request.id, error: { message: 'not interruptible' } });
+      interrupted = true;
+      emit({ id: request.id, result: {} });
+      emit({ method: 'turn/completed', params: { threadId, turn: { id: heldTurn, status: 'interrupted' } } });
+      return;
+    }
     emit({ id: request.id, result });
   });
 }

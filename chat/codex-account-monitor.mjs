@@ -2,7 +2,8 @@ import { codexAccounts } from '../lib/codex-accounts.mjs';
 import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
 
 export async function pollCodexAccounts({ pool = codexAccounts,
-  resolveCommand = () => resolveToolCommandPathAsync('codex') } = {}) {
+  resolveCommand = () => resolveToolCommandPathAsync('codex'), reconcileUnbinds = async () => {} } = {}) {
+  await reconcileUnbinds();
   const data = await pool.read();
   if (!data.accounts.some(account => account.account?.type === 'chatgpt')) return;
   const command = await resolveCommand();

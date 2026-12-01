@@ -106,7 +106,9 @@ recurringSchedules.startRecurringScheduleScheduler({
 });
 sessionAutoArchive.startSessionAutoArchive();
 groupFeedReview.startGroupFeedReview();
-const stopCodexAccountMonitor = codexAccountMonitor.startCodexAccountMonitor();
+const stopCodexAccountMonitor = codexAccountMonitor.startCodexAccountMonitor({
+  reconcileUnbinds: personalCodexAuth.personalCodexAuthManager.reconcileUnbinds,
+});
 
 const mailWorker = await embeddedMailWorker.startEmbeddedMailWorker({
   createSession: sessionManager.createSession,

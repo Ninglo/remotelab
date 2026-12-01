@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -12,14 +12,16 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const binary = process.env.REMOTELAB_NATIVE_CODEX_BIN;
 const originalPath = process.env.PATH;
-test('installed Codex: steering and metadata-only resume preserve native conversation input', {
+test('installed Codex: steering, resume and interrupted handoff preserve conversation input', {
   skip: !binary, timeout: 45_000,
 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'remotelab-native-installed-codex-'));
   setIsolatedTestHome(home);
   const { runNativeHost } = await import('../chat/native-host.mjs');
   const { submitNativeInput, readNativeInputReceipt } = await import('../chat/native-input-transport.mjs');
-  let releaseFirst, signalStarted;
+  let releaseFirst, signalStarted, releasePaused, signalPaused;
+  const paused = new Promise(resolve => { signalPaused = resolve; });
+  const pausedRelease = new Promise(resolve => { releasePaused = resolve; });
   const released = new Promise(resolve => { releaseFirst = resolve; });
   const started = new Promise(resolve => { signalStarted = resolve; });
   const bodies = [], paths = [], events = [], stderr = [];
@@ -34,6 +36,7 @@ test('installed Codex: steering and metadata-only resume preserve native convers
     bodies.push(body);
     const number = bodies.length;
     if (number === 1) { signalStarted(); await released; }
+    if (number === 4) { signalPaused(); await pausedRelease; }
     const text = `local Codex fixture answer ${number}`;
     const item = { id: `msg_${number}`, type: 'message', role: 'assistant', phase: 'final_answer', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
     const result = { id: `resp_${number}`, object: 'response', created_at: 1, status: 'completed', output: [item], model: body.model,
@@ -99,8 +102,37 @@ test('installed Codex: steering and metadata-only resume preserve native convers
     assert.deepEqual(bodies[2].reasoning, bodies[1].reasoning);
     assert.equal(bodies[2].instructions, bodies[1].instructions);
     assert.ok(resumedEvents.some(event => event.type === 'item.completed' && event.item?.text === 'local Codex fixture answer 3'));
+
+    let control;
+    const pausedTurn = runNativeHost({ directory: resumedDirectory, command: binary, runtimeFamily: 'codex-json',
+      options: { model: 'gpt-5.4', effort: 'low', disableApps: true, codexThreadId: threadId },
+      prompt: 'Keep this unfinished input across the account handoff.', cwd: home, env,
+      onStdout: line => resumedEvents.push(JSON.parse(line)), onStderr: line => stderr.push(line),
+      onProcess: proc => { child = proc; }, onControl: value => { control = value; } });
+    await Promise.race([paused, pausedTurn.then(result => { throw new Error(`Codex exited before pause: ${result.error?.message}`); })]);
+    for (let i = 0; i < 100 && !control?.canHandoff(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(control?.requestHandoff(), true);
+    const interrupted = await pausedTurn;
+    assert.equal(interrupted.handoffInterrupted, true, `${interrupted.error?.message || ''}\n${stderr.join('\n')}`);
+    releasePaused();
+
+    const replacementHome = join(home, 'replacement-home');
+    await mkdir(replacementHome);
+    for (const name of ['config.toml', 'sessions', 'thread-writer-locks']) {
+      await symlink(join(codexHome, name), join(replacementHome, name));
+    }
+    const handedOff = await runNativeHost({ directory: resumedDirectory, command: binary, runtimeFamily: 'codex-json',
+      options: { model: 'gpt-5.4', effort: 'low', disableApps: true, codexThreadId: threadId },
+      prompt: 'Continue after the account handoff.', cwd: home,
+      env: { ...env, CODEX_HOME: replacementHome, CODEX_SQLITE_HOME: codexHome },
+      onStdout: line => resumedEvents.push(JSON.parse(line)), onStderr: line => stderr.push(line),
+      onProcess: proc => { child = proc; } });
+    assert.equal(handedOff.code, 0, `${handedOff.error?.message || ''}\n${stderr.join('\n')}`);
+    assert.equal(bodies.length, 5);
+    assert.match(JSON.stringify(bodies[4].input), /Keep this unfinished input across the account handoff/);
+    assert.match(JSON.stringify(bodies[4].input), /Continue after the account handoff/);
   } finally {
-    releaseFirst(); child?.kill('SIGKILL'); await running.catch(() => {});
+    releaseFirst(); releasePaused(); child?.kill('SIGKILL'); await running.catch(() => {});
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     await rm(home, { recursive: true, force: true });
   }

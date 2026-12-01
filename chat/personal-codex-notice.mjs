@@ -15,7 +15,7 @@ export async function publishPersonalCodexFallbackNotice(run, {
   if (!record || record.personalCodexFallbackNotice) return false;
   if (record.options?.codexAccountPolicy?.personId !== fallback.personId) return false;
   const source = 'personal_codex_fallback';
-  const text = personalCodexFallbackText();
+  const text = personalCodexFallbackText(fallback.reason);
   const events = await history(run.sessionId, { includeBodies: false, deferFileDiffs: true });
   if (!events.some(e => e.source === source && e.requestId === record.requestId)) {
     await append(run.sessionId, messageEvent('system', text, undefined, {

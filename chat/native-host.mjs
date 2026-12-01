@@ -40,6 +40,7 @@ export async function runNativeHost({ directory, command, runtimeFamily, options
   let acceptingExternalInputs = !preflight;
   let closing = false;
   let interruptRequested = false;
+  let handoffTurnId = '';
   let nativeResult = null;
   let settlementRevision = 0;
   let fatalError = null;
@@ -182,12 +183,31 @@ export async function runNativeHost({ directory, command, runtimeFamily, options
   stderr.on('line', line => { stderrLines.push(line); queueWrite(() => onStderr(line)); });
   try {
     await onProcess(proc);
-    onControl?.({ interrupt: async () => { interruptRequested = true; const [, result] = await Promise.all([questions.cancel(), driver.interrupt()]); return result; } });
+    const canHandoff = () => started && phase === 'main' && !closing && !interruptRequested && !handoffTurnId
+      && !submissions && !server?.pending && !questions.pending && driver.canHandoff?.();
+    onControl?.({
+      interrupt: async () => { interruptRequested = true; const [, result] = await Promise.all([questions.cancel(), driver.interrupt()]); return result; },
+      canHandoff,
+      requestHandoff(onRejected = () => {}) {
+        if (!canHandoff()) return false;
+        const handoff = driver.requestHandoff();
+        if (!handoff) return false;
+        handoffTurnId = handoff.turnId;
+        // Only the terminal event authorizes continuation. A rejected or lost
+        // interrupt response must not cause a replay or a forced process kill.
+        void handoff.acknowledgement.catch(error => {
+          if (!Number.isInteger(error.code) || nativeResult?.status === 'interrupted') return;
+          handoffTurnId = '';
+          onRejected();
+        });
+        return true;
+      },
+    });
     // The endpoint becomes visible before starting the first model call. It
     // accepts follow-ups as soon as the protocol initialization has completed.
     server = await createNativeInputServer({ directory,
       ...(driver.readUsage ? { readUsage: () => driver.readUsage() } : {}),
-      isAccepting: async () => { const cancelled = await isCancelled(); return started && acceptingExternalInputs && !closing && !interruptRequested && !cancelled; },
+      isAccepting: async () => { const cancelled = await isCancelled(); return started && acceptingExternalInputs && !closing && !interruptRequested && !handoffTurnId && !cancelled; },
       onIdle: () => queueMicrotask(maybeStop),
       submit: async input => {
         if (input.referenceOnly && (questions.pending || nativeResult)) {
@@ -237,6 +257,8 @@ export async function runNativeHost({ directory, command, runtimeFamily, options
     return { code: failed ? 1 : nativeResult ? 0 : (exit.code ?? 1), signal: nativeResult ? null : exit.signal,
       error: failed || (!nativeResult ? new Error('Native Harness exited before reporting completion') : null), stderrText: stderrLines.join('\n'),
       externalInputSubmitted,
+      handoffInterrupted: !failed && Boolean(handoffTurnId) && nativeResult?.turnId === handoffTurnId
+        && nativeResult.status === 'interrupted' && !nativeResult.finalAnswerCompleted,
       ...(preflightResult ? { preflight: preflightResult } : {}) };
   } finally {
     clearTimeout(closeTimer); clearTimeout(killTimer);

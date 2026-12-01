@@ -51,7 +51,7 @@ the binding UI, clear the setting and restart; restoring it restores access.
 | Confirmed subscription exhaustion from fresh quota or the provider error | Shared pool; deterministic conversation notice |
 | Authentication failure, incomplete reauthorization or rate limiting alone | Report the failure; no automatic use of shared quota |
 | Personal quota recovers | Next request prefers the personal account |
-| Explicit unbind | New requests use the shared pool |
+| Explicit unbind | Stop new allocations to the revoked binding immediately; new requests use their usual eligible group or public route |
 
 Personal accounts are excluded from every shared candidate path, default
 selection, Session-affinity migration, schedule preferences and background helper
@@ -121,7 +121,18 @@ The bridge is injected through Codex config overrides in `chat/native/codex.mjs`
   personal and shared scopes, or two different Persons' bindings. A rejected
   duplicate cannot disable the original accepted account. Login replacement
   temporarily removes the target from assignment; active tasks prevent
-  reauthorization and unbinding.
+  changing credentials, not unbinding. Unbinding durably disables routing and
+  removes group grants before credential cleanup. A pre-admitted personal
+  request with a revoked binding can also use the public pool, even if the
+  person has since reauthorized.
+- An active native personal Codex run transfers only when the allocator can
+  reserve public capacity with confirmed available quota and the provider is
+  not running a tool or waiting for the user. It resumes the same saved thread
+  after a confirmed native interruption and old process exit, without replaying
+  the original prompt as a new request. If those conditions do not hold, the
+  old run can finish. Existing group, Pi, and non-native runs drain rather than
+  changing scopes or replaying work. The account monitor retries cleanup once
+  old runs have released their credential usage, including after a restart.
 - Login jobs, device codes, cancellation and expiry are per Person. Completed
   bindings survive restart. Graceful server shutdown cancels pending device
   logins and releases their leases; users restart unfinished authorization.

@@ -531,6 +531,7 @@ async function main() {
   let codexProducedWork = false;
   let piProducedWork = false;
   let codexAccount = null;
+  let handoffSlot = null;
   let piRuntime = null;
   const recordStdoutLine = async (line) => {
     lastOutputAt = Date.now();
@@ -581,6 +582,53 @@ async function main() {
   let providerRuntimeLease = null;
   let scheduledAgentStarted = false;
 
+  const observePersonalHandoff = async (invocation, startHost) => {
+    const policy = manifest.codexAccountPolicy;
+    if (!invocation.isCodexFamily || codexAccount?.scope !== 'personal'
+      || policy?.personalAccountId !== codexAccount.id || !manifest.sessionId) return startHost();
+    let checking = null, ended = false, rejected = false;
+    const timer = setInterval(() => {
+      if (checking || handoffSlot || rejected || cancelSent || !nativeControl?.canHandoff()) return;
+      const control = nativeControl;
+      checking = (async () => {
+        if (await isCancelled() || !await codexAccounts.personalBindingRevoked(policy)) return;
+        let next;
+        try {
+          next = await codexAccounts.tryAcquireForRun({ runId, sessionId: manifest.sessionId,
+            accountPolicy: policy, model: accountModel, isCancelled, requireConfirmedQuota: true, reserveOnly: true });
+          if (ended || cancelSent || await isCancelled() || control !== nativeControl) return;
+          const reservation = next;
+          if (control.requestHandoff(() => {
+            rejected = true;
+            // A definite native rejection means the old turn is still in
+            // charge. Return the spare slot without waiting for it to finish.
+            if (handoffSlot === reservation) handoffSlot = null;
+            void reservation.lease.release().catch(error => logSidecarDiagnostic(runId,
+              'Failed to release rejected Codex handoff reservation', { error: normalizeErrorMessage(error) }));
+          })) {
+            handoffSlot = next;
+            next = null;
+          }
+        } catch (error) {
+          if (!['CODEX_NO_AVAILABLE_ACCOUNT', 'CODEX_ACCOUNT_CAPACITY_WAIT', 'PROVIDER_RUNTIME_QUEUE_CANCELLED'].includes(error.code)) throw error;
+        } finally { await next?.lease.release(); }
+      })().catch(error => logSidecarDiagnostic(runId, 'Personal Codex handoff check failed', {
+        error: normalizeErrorMessage(error),
+      })).finally(() => { checking = null; });
+    }, 2000);
+    timer.unref?.();
+    let result;
+    try { result = await startHost(); }
+    finally {
+      ended = true;
+      clearInterval(timer);
+      await checking;
+    }
+    if (result.handoffInterrupted) return { ...result, code: 1 };
+    if (handoffSlot) { await handoffSlot.lease.release(); handoffSlot = null; }
+    return result;
+  };
+
   const runToolAttempt = async (invocation, preflightAttempt = 0, options = {}) => {
     const useSessionStartPreflight = !!sessionStartPreflightPolicy && options.skipSessionStartPreflight !== true;
     const preflightAttemptStartedAt = useSessionStartPreflight ? nowIso() : '';
@@ -591,9 +639,9 @@ async function main() {
       await markScheduledAgentStart(runId, nowIso());
       scheduledAgentStarted = true;
     }
-    if (manifest.inputMode === 'native') return runNativeHost({
+    if (manifest.inputMode === 'native') return observePersonalHandoff(invocation, () => runNativeHost({
       directory: runDir(runId), command: resolvedCommand, runtimeFamily: invocation.runtimeFamily,
-      options: { ...invocationOptions, ...(options.invocationOptions || {}), requestId: manifest.requestId,
+      options: { ...invocationOptions, ...(options.invocationOptions || {}), requestId: options.nativeRequestId ?? manifest.requestId,
         projectMainlineSessionId: manifest.sessionId,
         observeCodexUsage: initialInvocation.isCodexFamily && Boolean(codexAccount),
         ...(manifest.ruleContextDelivery?.recovery === 'codex-session-start' ? { ruleRecoverySessionId: manifest.sessionId } : {}),
@@ -686,7 +734,7 @@ async function main() {
         const toolProcessIdentity = await readProcessIdentity(proc.pid);
         await updateRun(runId, current => ({ ...current, toolProcessId: proc.pid, toolProcessIdentity }));
       },
-    });
+    }));
     const args = invocation.isCodexFamily && codexAccount && codexAccount.id !== 'default'
       ? ['-c', 'cli_auth_credentials_store="file"', ...invocation.args] : invocation.args;
     const proc = spawn(resolvedCommand, args, {
@@ -1042,29 +1090,31 @@ async function main() {
     const confirmedExhaustedAccounts = [];
     while (codexAccount && attempt.code !== 0 && current.cancelRequested !== true && !cancelSent) {
       const failure = attempt.error || lastCodexFailure || attempt.stderrText;
-      const kind = classifyCodexAccountFailure(failure);
+      const handoff = attempt.handoffInterrupted === true && handoffSlot !== null;
+      const kind = handoff ? 'personal_unbound' : classifyCodexAccountFailure(failure);
       if (!kind) break;
       const exhausted = kind === 'quota_exhausted';
-      const accountFailure = { kind, accountId: codexAccount.id, accountLabel: codexAccount.label,
-        model: accountModel, at: nowIso() };
-      await updateRun(runId, draft => ({ ...draft, codexAccountFailure: accountFailure }));
-      const explanation = `Codex ${kind} · ${codexAccount.label} [${codexAccount.id}]`;
+      const explanation = handoff ? '个人 Codex 已解绑' : `Codex ${kind} · ${codexAccount.label} [${codexAccount.id}]`;
       attempt = { ...attempt, error: new Error(explanation) };
-      await recordStdoutLine(JSON.stringify({
-        type: exhausted ? 'remotelab.codex_quota_exhausted' : 'remotelab.codex_rate_limited',
-        kind, accountId: codexAccount.id,
-        model: accountModel,
-      }));
-      if (!codexAccount.autoSwitch || !manifest.sessionId) break;
+      if (!handoff) {
+        const accountFailure = { kind, accountId: codexAccount.id, accountLabel: codexAccount.label,
+          model: accountModel, at: nowIso() };
+        await updateRun(runId, draft => ({ ...draft, codexAccountFailure: accountFailure }));
+        await recordStdoutLine(JSON.stringify({
+          type: exhausted ? 'remotelab.codex_quota_exhausted' : 'remotelab.codex_rate_limited',
+          kind, accountId: codexAccount.id, model: accountModel,
+        }));
+        if (!codexAccount.autoSwitch || !manifest.sessionId) break;
+      }
       const threadId = pooledPi ? null : current.codexThreadId || manifest.options?.codexThreadId;
-      if (pooledPi ? piProducedWork || attempt.externalInputSubmitted : !threadId && codexProducedWork) break;
+      if (handoff ? !threadId : pooledPi ? piProducedWork || attempt.externalInputSubmitted : !threadId && codexProducedWork) break;
       exhaustedAccounts.push(codexAccount.id);
       if (exhausted) confirmedExhaustedAccounts.push(codexAccount.id);
       const previousId = codexAccount.id;
       await codexAccount.lease.release();
       let next;
       try {
-        next = await codexAccounts.acquireForRun({ runId, sessionId: manifest.sessionId,
+        next = handoff ? handoffSlot : await codexAccounts.acquireForRun({ runId, sessionId: manifest.sessionId,
           ...accountWaitOptions,
           accountPolicy: manifest.codexAccountPolicy || null,
           scheduleId: manifest.scheduleId || '',
@@ -1080,29 +1130,33 @@ async function main() {
         attempt = { ...attempt, error: new Error(`${explanation}；${normalizeErrorMessage(error)}`) };
         break;
       }
+      if (handoff) handoffSlot = null;
       codexAccount = next;
       await prepareAccountEnvironment(next);
       await updateRun(runId, draft => ({ ...draft,
         ...(next.personalFallback ? { personalCodexFallback: next.personalFallback } : {}),
         codexAccount: { id: next.id, scope: next.scope, ownerPersonId: next.ownerPersonId, label: next.label, switched: true,
-          assignmentReason: 'provider_failure_failover', allocation: next.allocation, selectedAt: nowIso() },
+          assignmentReason: handoff ? 'personal_unbind_handoff' : 'provider_failure_failover', allocation: next.allocation, selectedAt: nowIso() },
         codexFailover: { attempts: [...(draft.codexFailover?.attempts || []), {
           from: previousId, to: next.id, reason: kind,
           threadId: threadId || null, at: nowIso(),
         }] },
       }));
-      const continuationPrompt = threadId
-        ? `The previous attempt stopped because its account became unavailable. Continue the pending user task from this saved conversation and its latest tool results. Check any uncertain action result before retrying it; do not repeat completed actions. The original input is included below for reference in case the failed attempt never saved it; it is not a request to restart completed work.\n\n${prompt}`
+      const continuationPrompt = handoff
+        ? 'The previous turn was paused to switch accounts. Continue the unfinished user task in this same saved conversation, using the tool results already recorded. Verify the outcome of any uncertain action before retrying it. Do not repeat completed actions or repost already delivered messages.'
+        : threadId ? `The previous attempt stopped because its account became unavailable. Continue the pending user task from this saved conversation and its latest tool results. Check any uncertain action result before retrying it; do not repeat completed actions. The original input is included below for reference in case the failed attempt never saved it; it is not a request to restart completed work.\n\n${prompt}`
         : prompt;
       const continuationOptions = { ...invocationOptions, codexThreadId: threadId || null };
       const continuation = await createToolInvocation(manifest.tool, continuationPrompt, continuationOptions);
       lastCodexFailure = '';
       attempt = await runToolAttempt(continuation, 0, { skipSessionStartPreflight: true,
-        prompt: continuationPrompt, invocationOptions: continuationOptions });
+        prompt: continuationPrompt, invocationOptions: continuationOptions,
+        ...(handoff ? { nativeRequestId: `${manifest.requestId}:account-handoff` } : {}) });
       current = await getRun(runId) || current;
     }
   } finally {
     await piRuntime?.close().catch(error => logSidecarDiagnostic(runId, 'Pi runtime cleanup failed', { code: error.code }));
+    await handoffSlot?.lease.release();
     await codexAccount?.lease.release();
     await releaseProviderLease();
   }
