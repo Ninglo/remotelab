@@ -1,13 +1,19 @@
+import { MAX_DELEGATION_DEPTH } from './session-delegation-runtime.mjs';
+
 export const CLAUDE_CODEX_WORKFLOW = 'claude_codex_v1';
 
-export function usesClaudeCodexWorkflow(tool, session, options) {
-  return tool?.claudeCodexTaskHandoff === true && tool.runtimeFamily === 'claude-stream-json'
+export function usesClaudeCodexWorkflow(tool, session, options, instanceEnabled = false) {
+  if (tool?.runtimeFamily !== 'claude-stream-json') return false;
+  if (instanceEnabled) {
+    return (session.delegationDepth ?? 0) < MAX_DELEGATION_DEPTH
+      && (!options.internalOperation || options.internalOperation === 'trigger_delivery');
+  }
+  return tool.claudeCodexTaskHandoff === true
     && ['claude-opus-5-5', 'claude-fable-5-2'].includes(options.model)
     && !session.internalRole && !session.delegatedFromSessionId && !options.internalOperation
     && !options.scheduleId && !options.triggerId;
 }
 
-export const CLAUDE_CODEX_INSTRUCTIONS = `For real work in this Claude shortcut, Claude owns the conversation, defines the task and its acceptance criteria, and reviews the evidence. Have Codex perform the substantive work, including investigation, analysis, implementation or producing the requested artifact. Delegate the actual objective before doing that work yourself. Use the instance-local CLI:
+export const CLAUDE_CODEX_INSTRUCTIONS = `Claude owns the conversation: understand the request, define acceptance criteria, review the evidence, and deliver the final answer. Have a Codex child perform substantive work such as complex investigation, analysis, coding, or artifact creation. Handle simple replies, confirmations, and existing receipt lookups directly. After native startup, use the instance-local CLI:
 node "$REMOTELAB_PROJECT_ROOT/cli.js" session-spawn --tool codex --internal --wait --json --task-file <UTF-8 handoff file>
-For a short handoff, --task accepts one safely quoted argument. Pass the necessary facts, authorized scope, relevant file or attachment paths, constraints and expected evidence. The child has its own context. Preserve the original sender's permissions and delivery boundaries. Use the current source session/run automatically. Do not assign a token gesture or manufacture a task just to register a call. Pure acknowledgments, status from an existing receipt, and necessary clarification can be answered directly. This workflow is for real tasks, not open-ended chat or load generation.
-Review the child's result and evidence against the request, then deliver in the original conversation. On error or timeout inspect the existing child before retrying, avoid duplicate side effects, and report any blocker or uncovered work accurately. Keep decision-making, progress and final delivery with Claude. Follow the native startup/preflight exchange before applying this to the user's actual task.`;
+Pass the necessary context, authorized scope, relevant paths, and expected evidence. Honor task-specific delegation restrictions and the original delivery boundaries. Check the existing child before retrying.`;

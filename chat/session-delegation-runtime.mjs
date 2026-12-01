@@ -1,5 +1,7 @@
 import { resolveSessionRuntimeSelection } from './session-runtime-selection.mjs';
 
+export const MAX_DELEGATION_DEPTH = 3;
+
 export async function resolveDelegationRuntime(source, payload, getRun) {
   const requestedRunId = typeof payload.sourceRunId === 'string' ? payload.sourceRunId.trim() : '';
   const runId = requestedRunId || source.activity?.run?.runId || source.activeRunId;

@@ -62,7 +62,7 @@ import { draftWorkboardChecklist } from '../lib/workboard-checklist.mjs';
 import { normalizeWorkboardUpdate, normalizeWorkboardPatch, formatWorkboard, projectWorkboards } from '../lib/workboard-state.mjs';
 import { createKeyedTaskQueue } from './fs-utils.mjs';
 import { WORKBOARD_INSTRUCTIONS, workboardContext, workboardReadback } from '../lib/workboard-context.mjs';
-import { resolveDelegationRuntime } from './session-delegation-runtime.mjs';
+import { MAX_DELEGATION_DEPTH, resolveDelegationRuntime } from './session-delegation-runtime.mjs';
 import { normalizeExternalRuntimeOverride } from '../lib/external-runtime-selection.mjs';
 import { requests, requestKey, appendDeliveries } from './requests.mjs';
 import { publishLiveRunReplies, excludePublishedFinalReplies, prepareNativeFinalFiles, annotateTerminalReplyDeliveries } from './native-final-publication.mjs';
@@ -73,7 +73,7 @@ import { join as joinRequestPath } from 'node:path';
 import { randomBytes } from 'crypto';
 import { watch } from 'fs';
 import { writeFile } from 'fs/promises';
-import { IS_GUEST_INSTANCE, CONFIG_DIR } from '../lib/config.mjs';
+import { CLAUDE_CODEX_TASK_HANDOFF_ENABLED, IS_GUEST_INSTANCE, CONFIG_DIR } from '../lib/config.mjs';
 import { DEFAULT_PERSON_ID, SYSTEM_IDENTITY_ID, SYSTEM_PERSON_ID } from '../lib/auth-config.mjs';
 import { buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
@@ -287,7 +287,6 @@ const INTERNAL_SESSION_ROLE_DELEGATE = 'session_delegate';
 
 const DETACHED_RUN_RESULT_SYNTHESIS_GRACE_MS = 1500;
 
-const MAX_DELEGATION_DEPTH = 3;
 const DELEGATION_RATE_WINDOW_MS = 60_000;
 const DELEGATION_RATE_MAX_PER_WINDOW = 8;
 const _delegationTimestamps = [];
@@ -4089,7 +4088,7 @@ async function prepareRequestRunOnce(record) {
   const quickPrompt = options.executionProfile === QUICK_SESSION_PROFILE || autoQuick
     ? getQuickSessionDeveloperInstructions((await getJevRoutingSettings()).quickPrompt)
     : '';
-  const claudeCodexWorkflow = usesClaudeCodexWorkflow(effectiveToolDefinition, session, options);
+  const claudeCodexWorkflow = usesClaudeCodexWorkflow(effectiveToolDefinition, session, options, CLAUDE_CODEX_TASK_HANDOFF_ENABLED);
   const requestedDeveloperInstructions = [
     quickPrompt,
     typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : '',

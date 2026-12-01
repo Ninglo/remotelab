@@ -540,15 +540,23 @@ credentials and native sessions remain separate from the built-in Claude Code
 login. Without `claudeShortcutHarness`, `/claude` uses the built-in tool and
 `/claude-x` reports that no provider is configured.
 
-For the Claude-to-Codex task experiment, set `claudeCodexTaskHandoff: true`
-in the selected Claude provider's private `tools.json` entry. Both pinned
-models receive the same appended system instructions on each foreground launch,
-including resumed Sessions. A rich post can place images before its Claude
-shortcut. Claude scopes real work, calls an internal Codex child through
+To make Claude-to-Codex handoff the default for an instance, ask its operator to
+set `REMOTELAB_CLAUDE_CODEX_TASK_HANDOFF=1` in the Core service environment and
+reload the Core through its registered service manager. On each new Run launch,
+including a resumed Session, this appends developer instructions for all
+`claude-stream-json` tools and models. It covers Feishu private chats, groups
+and topics, Web, delegated Sessions below the existing delegation depth limit,
+and Trigger or Schedule executions that actually select Claude. Internal
+maintenance and already-launched Runs keep their existing prompts.
+
+With the instance setting unset or off, `claudeCodexTaskHandoff: true` in the
+selected provider's private `tools.json` entry retains the limited experiment
+for the two pinned models on foreground, non-delegated Runs. Remove the entry
+flag as well to turn off this experiment. A rich post can place images before
+its Claude shortcut. Claude scopes real work, calls an internal Codex child through
 `session-spawn --tool codex --internal --wait --json`, reviews the evidence,
 and answers in the original conversation. Simple clarifications and receipt
-lookups can be handled directly. Scheduled operations and delegated children
-are outside the experiment. Remove the flag to disable it on new Runs.
+lookups can be handled directly.
 
 Operators can run `node scripts/review-claude-codex.mjs --days 7` in the
 instance environment or add `--run <parent-run-id>` for one Run. The local

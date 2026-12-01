@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildClaudeArgs } from '../chat/adapters/claude.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW as policy, usesClaudeCodexWorkflow } from '../chat/claude-codex-workflow.mjs';
+import { createClaudeDriver } from '../chat/native/claude.mjs';
+import { MAX_DELEGATION_DEPTH } from '../chat/session-delegation-runtime.mjs';
 import { normalizeUsageEvent } from '../chat/usage-events.mjs';
 import { reviewClaudeCodex } from '../scripts/review-claude-codex.mjs';
 
@@ -20,6 +22,28 @@ for (const model of ['claude-opus-5-5', 'claude-fable-5-2']) {
     const args = buildClaudeArgs('', { model, resume, developerInstructions: 'Existing rules\n' + CLAUDE_CODEX_INSTRUCTIONS });
     assert.match(args[args.indexOf('--append-system-prompt') + 1], /Existing rules[\s\S]+session-spawn --tool codex/);
   }
+}
+
+const builtin = { id: 'claude', runtimeFamily: 'claude-stream-json' };
+const custom = { id: 'another-claude', runtimeFamily: 'claude-stream-json' };
+const scheduled = { internalOperation: 'trigger_delivery', triggerId: 't', scheduleId: 's' };
+const child = { internalRole: 'session_delegate', delegatedFromSessionId: 'parent', delegationDepth: MAX_DELEGATION_DEPTH - 1 };
+for (const claudeTool of [builtin, custom, tool]) {
+  for (const request of [{}, { usageSurface: 'feishu', model: 'sonnet' },
+    { internalOperation: 'trigger_delivery', triggerId: 't' }, scheduled]) {
+    assert(usesClaudeCodexWorkflow(claudeTool, {}, request, true));
+    assert(usesClaudeCodexWorkflow(claudeTool, child, request, true));
+  }
+  assert(!usesClaudeCodexWorkflow(claudeTool, { delegationDepth: MAX_DELEGATION_DEPTH }, {}, true));
+  assert(!usesClaudeCodexWorkflow(claudeTool, {}, { internalOperation: 'context_compaction' }, true));
+  assert(!usesClaudeCodexWorkflow(claudeTool, {}, { model: 'sonnet' }));
+}
+assert(!usesClaudeCodexWorkflow({ runtimeFamily: 'codex-json' }, {}, scheduled, true));
+
+for (const claudeSessionId of [undefined, 'existing']) {
+  const { args } = createClaudeDriver({ options: { claudeSessionId, developerInstructions: CLAUDE_CODEX_INSTRUCTIONS } });
+  assert.equal(args[args.indexOf('--append-system-prompt') + 1],
+    'RemoteLab developer instructions:\n' + CLAUDE_CODEX_INSTRUCTIONS);
 }
 
 const directory = await mkdtemp(join(tmpdir(), 'claude-codex-audit-'));
