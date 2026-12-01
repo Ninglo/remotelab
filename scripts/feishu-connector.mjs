@@ -4,7 +4,8 @@ import { refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
 import { normalizeRoleAccess, feishuAccessRole, requireFullFeishuAccess, queryRestrictedInterview, queryHrRecruiting,
   restrictedInterviewOptions, INTERVIEW_QUERY_UNAVAILABLE, summarizeFeishuCardAction } from '../connectors/feishu/restricted-access.mjs';
 import { recordRoleDeliveryContext, authorizeRoleDelivery } from '../connectors/feishu/delivery-access.mjs';
-import { normalizeFeishuGuestQa, isFeishuGuestQaMessage, replyToFeishuGuestQa } from '../connectors/feishu/guest-qa.mjs';
+import { normalizeFeishuGuestQa, isFeishuGuestQaMessage, isFeishuSharedQaGroup,
+  replyToFeishuGuestQa } from '../connectors/feishu/guest-qa.mjs';
 import { isScheduledReportDelivery } from '../connectors/feishu/automation-delivery-access.mjs';
 import { sendMemoryReviewCard, handleMemoryReviewCardAction } from '../connectors/feishu/memory-review-cards.mjs';
 import { sendAutomationCard, handleAutomationCardAction } from '../connectors/feishu/automation-cards.mjs';
@@ -2382,7 +2383,7 @@ async function notifyFeishuAdmissionFailure(runtime, entry) {
     notificationDeliveryId: notification.deliveryId };
 }
 
-function initializeInbox(runtime) {
+function initializeInbox(runtime, { runGuestQaModel } = {}) {
   const notifyFailure = createInboxFailureAlerts(join(runtime.config.storageDir, 'inbox-alerts'));
   const reportFailure = (entry, error) => {
     if ([401, 403, 429].includes(Number(error?.status || error?.statusCode)) && error?.retryable === false) return;
@@ -2395,7 +2396,7 @@ function initializeInbox(runtime) {
     retryPolicy: (error, record) => ({ ...feishuReadRetryPolicy(error, record), maxCrashAttempts: 2 }),
     onAttemptFailure: reportFailure,
     onRetryExhausted: async entry => {
-      if (entry.guestQaAnswer) return { guestQa: true };
+      if (typeof entry.guestQaAnswer === 'string' || isFeishuSharedQaGroup(runtime, entry.summary)) return { guestQa: true };
       const summary = applyFeishuReplyRouting(runtime.config, entry.summary);
       const notice = await queueFeishuReply(runtime, summary,
         '这条输入处理失败，已停止自动重试。原始输入已保留，修复后可人工恢复。',
@@ -2412,12 +2413,22 @@ function initializeInbox(runtime) {
       return { notificationDeliveryId: notice.deliveryId, alert };
     },
     process: async (entry, update) => {
+      if (isFeishuSharedQaGroup(runtime, entry.summary)) {
+        const eligible = isFeishuGuestQaMessage(runtime, entry);
+        await appendFeishuEvent(runtime.storagePaths.eventsLogPath, {
+          receivedAt: nowIso(), sourceLabel: entry.sourceLabel, route: 'shared_qa', eligible,
+          allowed: false, summary: entry.summary, raw: runtime.config.storeRawEvents ? entry.raw : undefined,
+        });
+        // No fallback to the employee path, including commands, stale events
+        // and replays without a provider envelope.
+        return eligible ? replyToFeishuGuestQa(runtime, entry, update, { runModel: runGuestQaModel }) : { blocked: true };
+      }
       if (entry.summary.sourceKind === 'interview_scorecard') return processInterviewScorecard(runtime,entry.summary);
       const allowed = await recordInboundEvent(runtime, entry.summary, entry.raw, entry.sourceLabel);
       // A recorded guest reply remains on the same path on retry, even if
       // the sender's employee admission has changed since that first attempt.
-      if (entry.guestQaAnswer || !allowed && isFeishuGuestQaMessage(runtime, entry)) {
-        return replyToFeishuGuestQa(runtime, entry, update);
+      if (typeof entry.guestQaAnswer === 'string' || !allowed && isFeishuGuestQaMessage(runtime, entry)) {
+        return replyToFeishuGuestQa(runtime, entry, update, { runModel: runGuestQaModel });
       }
       if (!allowed) return { blocked: true };
       // Once admission is definitely rejected, retries only publish the same
@@ -2690,6 +2701,10 @@ async function main() {
     const receivedAt = performance.now();
     const ingressReceivedAt = Date.now();
     const summary = summarize(raw);
+    if (isFeishuSharedQaGroup(runtime, summary)) {
+      await inbox.accept(summary.messageId || summary.eventId, { summary, raw, sourceLabel, ingressReceivedAt });
+      return {};
+    }
     if (summary.fileToken && await documentEvents.accept(summary)) return {};
     const status = participationEnabled(runtime, summary) ? await participationController(runtime).state(summary) : null;
     const accepted = await inbox.accept(summary.messageId || summary.eventId, { summary, raw, sourceLabel, ingressReceivedAt,
@@ -2853,7 +2868,7 @@ async function main() {
   console.log(`[feishu-connector] access policy: ${config.accessPolicy.mode}`);
   console.log(`[feishu-connector] response policy: ${JSON.stringify(config.responsePolicy)}`);
   console.log(`[feishu-connector] whitelist mirror: ${config.accessPolicy.allowedSendersPath}`);
-  if (config.accessPolicy.guestQa) console.log(`[feishu-guest-qa] enabled for ${config.accessPolicy.guestQa.chatId}`);
+  if (config.accessPolicy.guestQa) console.log(`[feishu-guest-qa] enabled ${config.accessPolicy.guestQa.mode} for ${config.accessPolicy.guestQa.chatId}`);
   console.log(`[feishu-connector] event log: ${storagePaths.eventsLogPath}`);
   console.log(`[feishu-connector] known senders: ${storagePaths.knownSendersPath}`);
   console.log(`[feishu-connector] message index: ${storagePaths.messageIndexPath}`);

@@ -287,14 +287,23 @@ For one verified external group you can opt into **guest text Q&A** with
 `accessPolicy.guestQa: { "chatId": "oc_...", "enabledAt": "<ISO-8601 UTC timestamp>" }`
 under `mode: "whitelist"`, then restart the owning Connector. Do not add the
 external tenant or guest IDs to the general whitelist. A previously non-admitted
-human must explicitly @ the Bot in that exact group on each new question. Only
-that message's text goes to a tool-free model with no files, external lookups,
-chat history, installation context, or ability to take actions. The Bot replies
-with plain text to the original message. This does not admit guests to Sessions,
-other groups, private chats, cards, commands, or document comments. Employee
-routing is unchanged. Remove `guestQa` and restart to revoke future use.
-Verify with a real guest mention and check that private chat and other groups
-remain blocked; run `tests/test-feishu-guest-qa.mjs` for synthetic boundaries.
+human must explicitly @ the Bot in that exact group on each new question in the
+legacy/default `guest_mention` mode. To give everyone in this group the same
+entry point, set `guestQa.mode` to `all_members` and `enabledAt` to the new
+cutover time. In that mode, both company and external members can ask directly
+without @, and the model can decline to interrupt messages not meant as questions
+or requests. The group uses this route in place of the general executor for
+incoming messages; employee tools and commands remain available on separately
+authorized surfaces.
+
+Only that message's text and whether it mentions the Bot or another participant
+go to the tool-free model: no files, lookups, chat history, installation context,
+or ability to take actions. The Bot replies with plain text in the original
+thread. This does not admit guests to Sessions, other groups, private chats,
+cards, commands, or document comments. Remove `guestQa` and restart to revoke
+future use. Verify with real external and company members (both without @ in
+`all_members` mode); check that private chat and other groups remain blocked
+for guests. `tests/test-feishu-guest-qa.mjs` covers synthetic boundaries.
 
 `accessPolicy` decides who may use the Bot. Newly added groups default to active
 participation (`defaultGroupParticipation: "active"`): the main Session receives

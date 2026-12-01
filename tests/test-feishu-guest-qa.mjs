@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { isFeishuGuestQaMessage, normalizeFeishuGuestQa, replyToFeishuGuestQa } from '../connectors/feishu/guest-qa.mjs';
-import { isAllowedByPolicy, isAllowedCardAction } from '../scripts/feishu-connector.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decodeSharedQaReply, isFeishuGuestQaMessage, normalizeFeishuGuestQa, replyToFeishuGuestQa } from '../connectors/feishu/guest-qa.mjs';
+import { initializeInbox, isAllowedByPolicy, isAllowedCardAction } from '../scripts/feishu-connector.mjs';
 
 const date = '2026-12-01T02:00:00.000Z';
 const guestQa = normalizeFeishuGuestQa({ chatId: 'oc_target', enabledAt: date }, 'whitelist');
@@ -59,4 +62,46 @@ await replyToFeishuGuestQa(runtime, { ...entry, summary: { ...entry.summary, mes
 assert.equal(calls, 1, 'Attachments and merged forwards never reach the model');
 await replyToFeishuGuestQa(runtime, entry, save, { runModel: async () => { throw Error('Synthetic provider failure'); } });
 assert.match(JSON.parse(deliveries.at(-1).data.content).text, /问答暂时不可用/);
-console.log('Feishu guest Q&A scope, input isolation and reply retry passed');
+assert.throws(() => normalizeFeishuGuestQa({ chatId: 'oc_target', enabledAt: date, mode: 'unknown' }, 'whitelist'));
+assert.equal(decodeSharedQaReply('{"reply":false}'), '');
+assert.throws(() => decodeSharedQaReply('{"reply":true,"text":""}'));
+
+const root = await mkdtemp(join(tmpdir(), 'feishu-shared-qa-'));
+try {
+  const shared = { ...runtime, config: { ...runtime.config, storageDir: root,
+    accessPolicy: { ...runtime.config.accessPolicy, guestQa: { ...guestQa, mode: 'all_members' } } },
+  storagePaths: { eventsLogPath: join(root, 'events.jsonl'), knownSendersPath: join(root, 'senders.json') } };
+  const seen = [];
+  const inbox = initializeInbox(shared, { runGuestQaModel: async (payload, options) => {
+    seen.push(payload);
+    const isChat = payload.question === '大家早上好';
+    return { text: options.decode(JSON.stringify(isChat ? { reply: false } : { reply: true, text: '等于 4。' })) };
+  } });
+  const direct = { ...entry.summary, mentions: [], messageText: '2+2 等于几？' };
+  const submit = async (id, sender, fields, envelope = {}) => {
+    const accepted = await inbox.accept(id, { ...entry, summary: { ...direct, messageId: id,
+      sender: { ...direct.sender, ...sender }, ...fields }, ...envelope });
+    await inbox.tick(); await inbox.idle();
+    return (await inbox.store.get(accepted.key)).receipt;
+  };
+  const first = deliveries.length;
+  const answers = [await submit('om_employee', { tenantKey: 'employee' }), await submit('om_guest', {}),
+    await submit('om_tenantless', { tenantKey: '' })];
+  for (const receipt of answers) assert.deepEqual(receipt, { guestQa: true, messageId: 'om_answer' });
+  assert.deepEqual(seen, Array(3).fill({ question: '2+2 等于几？', mentionedBot: false, mentionedOther: false }));
+  for (const req of deliveries.slice(first)) assert.equal(req.data.reply_in_thread, true);
+  assert.deepEqual(deliveries.slice(first).map(req => req.path.message_id), ['om_employee', 'om_guest', 'om_tenantless']);
+  assert.deepEqual(await submit('om_smalltalk', {}, { messageText: '大家早上好' }), { guestQa: true, ignored: true });
+  for (const [id, patch] of [['om_private', { chatType: 'p2p' }], ['om_other', { chatId: 'oc_other' }],
+    ['om_missing', { sender: { senderType: 'user' } }], ['om_bot', { sender: { senderType: 'app', openId: 'ou_bot' } }]]) {
+    assert.deepEqual(await submit(id, {}, patch), { blocked: true });
+  }
+  assert.deepEqual(await submit('om_stale', { tenantKey: 'employee' }, { createTime: '0' }), { blocked: true });
+  assert.deepEqual(await submit('om_replay', { tenantKey: 'employee' }, {}, { sourceLabel: 'replay', raw: null }), { blocked: true });
+  assert.deepEqual(await submit('om_image', {}, { messageType: 'image' }), { guestQa: true, ignored: true });
+  assert.equal(seen.length, 4);
+  assert.equal(deliveries.length, first + 3);
+} finally {
+  await rm(root, { recursive: true, force: true });
+}
+console.log('Feishu guest and shared Q&A: inbox parity, routing scope, input isolation and reply retry passed');
