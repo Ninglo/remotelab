@@ -11,16 +11,16 @@ import { buildToolProcessEnv } from '../lib/user-shell-env.mjs';
 import { appendUsageLedgerRecord, buildDetachedUsageLedgerRecord } from './usage-ledger.mjs';
 import { REVIEW_MODEL, REVIEW_PROMPT } from './prompt-review-policy.mjs';
 
-// Reuse the installed provider runtime and account pool. Pi's explicit deny
-// switches remove ALL tools/extensions/context discovery; source text travels
-// on stdin and is never interpreted as @files, shell arguments or instructions.
-export async function reviewPromptBatch(segments, { timeoutMs = 180000, command: suppliedCommand,
-  systemPrompt = REVIEW_PROMPT, usageOperation = 'prompt_security_review' } = {}) {
-  const wireIds = new Map(segments.map((segment, index) => [`d${index + 1}`, segment.id]));
-  const account = await codexAccounts.acquireForRun({ sessionId: '', model: REVIEW_MODEL });
-  const dir = await mkdtemp(join(tmpdir(), 'remotelab-prompt-review-'));
-  const started = Date.now(); let usage = null, actualModel = '', responseId = '', succeeded = false;
+// Reuse the installed provider runtime and account pool without inherited
+// sessions, context files, or callable tools. Untrusted data only enters via
+// JSON on stdin, not an argument, filename or local instruction file.
+export async function runIsolatedTextModel(payload, { timeoutMs = 180000, command: suppliedCommand,
+  systemPrompt, usageOperation, decode = text => text, waitForCapacity = true } = {}) {
+  if (!systemPrompt || !usageOperation) throw Error('Missing isolated model operation configuration');
+  const account = await codexAccounts.acquireForRun({ sessionId: '', model: REVIEW_MODEL, wait: waitForCapacity });
+  const started = Date.now(); let usage = null, actualModel = '', responseId = '', succeeded = false, dir;
   try {
+    dir = await mkdtemp(join(tmpdir(), 'remotelab-isolated-model-'));
     await installPiCredentialFromDeviceLogin({ loginAuthFile: join(account.home, 'auth.json'), piAuthFile: join(dir, 'auth.json') });
     await ensurePiModelBaseline(dir);
     const command = suppliedCommand || await resolveCommand('pi');
@@ -53,8 +53,7 @@ export async function reviewPromptBatch(segments, { timeoutMs = 180000, command:
       });
       proc.stderr.resume(); // Provider diagnostics can echo inputs: never persist them.
       proc.stdin.on('error', () => stop(Error('Review input transport failed')));
-      proc.stdin.end(JSON.stringify({ reviewTime: new Date().toISOString(), documents: segments.map((s, index) => ({ id: `d${index + 1}`,
-        context: s.context || null, text: s.text.split('\n').map((line, lineIndex) => `${lineIndex + 1} | ${line}`).join('\n') })) }));
+      proc.stdin.end(JSON.stringify(payload));
       proc.once('error', error => { failure = Error(`Reviewer unavailable (${error.code || 'spawn'})`); });
       proc.once('close', code => {
         clearTimeout(timer); clearTimeout(killTimer); rl.close();
@@ -62,12 +61,9 @@ export async function reviewPromptBatch(segments, { timeoutMs = 180000, command:
         else resolve(answer);
       });
     });
-    const object = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-    if (!Array.isArray(object.results)) throw Error('Review response missing results');
-    for (const row of object.results) row.id = wireIds.get(row.id) || `unknown:${row.id}`;
+    const decoded = decode(text);
     succeeded = true;
-    return { text: JSON.stringify(object), usage, model: actualModel, responseId, elapsedMs: Date.now() - started,
-      inputFormat: 'numbered-lines-v1' };
+    return { text: decoded, usage, model: actualModel, responseId, elapsedMs: Date.now() - started };
   } catch (error) {
     error.reviewUsage = { usage, model: actualModel || REVIEW_MODEL, responseId, elapsedMs: Date.now() - started };
     throw error;
@@ -78,7 +74,22 @@ export async function reviewPromptBatch(segments, { timeoutMs = 180000, command:
         tracking: { operation: usageOperation, tool: 'pi', model: `openai-codex/${actualModel || REVIEW_MODEL}`, state: succeeded ? 'completed' : 'failed' } });
       if (record) appendUsageLedgerRecord(record);
     }
-    await rm(dir, { recursive: true, force: true });
-    await account?.lease.release();
+    try { if (dir) await rm(dir, { recursive: true, force: true }); }
+    finally { await account.lease.release(); }
   }
+}
+
+export async function reviewPromptBatch(segments, { timeoutMs = 180000, command,
+  systemPrompt = REVIEW_PROMPT, usageOperation = 'prompt_security_review' } = {}) {
+  const wireIds = new Map(segments.map((segment, index) => [`d${index + 1}`, segment.id]));
+  const result = await runIsolatedTextModel({ reviewTime: new Date().toISOString(), documents: segments.map((s, index) => ({
+    id: `d${index + 1}`, context: s.context || null,
+    text: s.text.split('\n').map((line, lineIndex) => `${lineIndex + 1} | ${line}`).join('\n'),
+  })) }, { timeoutMs, command, systemPrompt, usageOperation, decode: text => {
+    const object = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    if (!Array.isArray(object.results)) throw Error('Review response missing results');
+    for (const row of object.results) row.id = wireIds.get(row.id) || `unknown:${row.id}`;
+    return JSON.stringify(object);
+  } });
+  return { ...result, inputFormat: 'numbered-lines-v1' };
 }

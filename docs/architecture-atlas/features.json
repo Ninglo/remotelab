@@ -725,6 +725,7 @@
             "connectors/feishu/card-startup.mjs",
             "connectors/feishu/quick-participation.mjs",
             "connectors/feishu/private-conversations.mjs",
+            "connectors/feishu/guest-qa.mjs",
             "chat/session-log-search.mjs",
             "chat/source-runtime-prompts.mjs",
             "connectors/feishu/read-reactions.mjs",
