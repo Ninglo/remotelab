@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { buildNativeQuestionCard, sendNativeQuestionCard, handleNativeQuestionCardAction } from '../connectors/feishu/native-question-cards.mjs';
 import { publishLiveAssistantReplies } from '../chat/native-final-publication.mjs';
 import { buildSessionDisplayEvents } from '../chat/session-display-events.mjs';
-import { processSourceDeliveryOnce } from '../scripts/feishu-connector.mjs';
+import { isAllowedCardAction, processSourceDeliveryOnce } from '../scripts/feishu-connector.mjs';
 import { feishuAccessRole, summarizeFeishuCardAction } from '../connectors/feishu/restricted-access.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'question-surfaces-'));
@@ -112,6 +112,27 @@ try {
     'the accepted choice retains its authenticated tenant for downstream identity checks');
   assert.equal(roleRequests[0].sourceContext.appId, 'cli_test');
   assert.equal(roleRequests[0].sourceContext.sender.userId, 'user_hr');
+  const groupRuntime = { ...runtime, config: { ...runtime.config, appId: 'cli_group',
+    accessPolicy: { mode: 'whitelist', allowedGroupChatIds: ['oc_mixed'] }, storageDir: join(root, 'group-question') },
+    appClient: { im: { v1: { message: {
+      ...runtime.appClient.im.v1.message,
+      reply: async () => ({ code: 0, data: { message_id: 'om_question' } }),
+      get: async () => ({ code: 0, data: { items: [{ message_id: 'om_question', chat_id: 'oc_mixed', msg_type: 'interactive' }] } }),
+    } } } } };
+  await sendNativeQuestionCard(groupRuntime, { ...delivery,
+    target: { ...delivery.target, chatId: 'oc_mixed', tenantKey: 'app-tenant' } });
+  const groupAction = rawAction({ option: 1 });
+  groupAction.header.tenant_key = 'app-tenant';
+  groupAction.event.context = { open_chat_id: 'oc_mixed', open_message_id: 'om_question' };
+  groupAction.event.operator = { open_id: 'ou_external', tenant_key: 'member-tenant' };
+  const groupRequests = [];
+  const groupResult = await handleNativeQuestionCardAction(groupRuntime, groupAction, {
+    authorize: summary => isAllowedCardAction(groupRuntime.config, groupAction, summary),
+    request: async (_url, options) => { groupRequests.push(options.body); return { response: { ok: true } }; },
+  });
+  assert.equal(groupResult.toast.type, 'success');
+  assert.equal(groupRequests[0].sourceContext.tenantKey, 'app-tenant');
+  assert.equal(groupRequests[0].sourceContext.sender.tenantKey, 'member-tenant');
   const wrongAppRuntime = { ...roleRuntime, config: { ...roleRuntime.config, storageDir: join(root, 'wrong-app') } };
   await sendNativeQuestionCard(wrongAppRuntime, { ...roleDelivery, target: { ...roleDelivery.target, appId: 'other' } });
   assert.equal((await handleNativeQuestionCardAction(wrongAppRuntime, roleAction, {

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readRecord, writeDurableJson } from '../../lib/durable-records.mjs';
 import { shouldReplyInFeishuThread, shouldReplyToFeishuMessage, buildFeishuApiUuid } from './index.mjs';
 import { feishuResponseError } from './delivery-errors.mjs';
+import { feishuCardTenants } from './group-admission.mjs';
 import { nativeQuestionDeadlineExpired } from '../../lib/native-question-surface.mjs';
 
 const trim = value => typeof value === 'string' ? value.trim() : '';
@@ -154,9 +155,9 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
       const path = receiptPath(runtime, value);
       const card = await readRecord(path);
       if (!card || card.messageId !== messageId || card.target.chatId !== chatId) return reply('这张卡片不属于原问题。');
-      const tenantKey = trim(event.operator?.tenant_key || event.tenant_key || raw?.header?.tenant_key);
+      const { tenantKey, actorTenant } = feishuCardTenants(runtime.config, raw, card.target);
       const summary = { ...card.target, messageId, appId: trim(runtime.config.appId), tenantKey,
-        sender: { senderType: 'user', openId: actor, tenantKey,
+        sender: { senderType: 'user', openId: actor, tenantKey: actorTenant,
           userId: trim(event.operator?.operator_id?.user_id || event.operator?.user_id),
           unionId: trim(event.operator?.operator_id?.union_id || event.operator?.union_id) } };
       if ((card.target.appId && card.target.appId !== runtime.config.appId)

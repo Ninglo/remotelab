@@ -280,13 +280,19 @@ explicitly allowed. All card callbacks pass admission before any handler runs;
 tenant allowlists use `operator.tenant_key`, never the callback header. Existing
 role policies and individual-ID allowances retain their separate rules.
 
-This controls who can invoke the Bot in groups, threads and private chats. Replies
-sent to an external group remain visible to that group's external members.
+For a group whose members should all use the normal Bot workflow, set
+`accessPolicy.allowedGroupChatIds` to the exact Feishu chat IDs under
+`mode: "whitelist"` and restart the owning connector. Human messages, topic
+follow-ups and card actions in those chats use the existing workflows and their
+resource and participation rules. The connector uses the authenticated Feishu
+chat ID from the event or callback. Private chats and other groups still use
+sender admission. This setting grants no web login or protected-resource access.
+Replies sent to an external group are visible to its members.
 
 For one verified external group you can opt into **guest text Q&A** with
 `accessPolicy.guestQa: { "chatId": "oc_...", "enabledAt": "<ISO-8601 UTC timestamp>" }`
-under `mode: "whitelist"`, then restart the owning Connector. Do not add the
-external tenant or guest IDs to the general whitelist. A previously non-admitted
+under `mode: "whitelist"`, then restart the owning Connector. An isolated Q&A
+group must be distinct from `allowedGroupChatIds`. A previously non-admitted
 human must explicitly @ the Bot in that exact group on each new question in the
 legacy/default `guest_mention` mode. To give everyone in this group the same
 entry point, set `guestQa.mode` to `all_members` and `enabledAt` to the new

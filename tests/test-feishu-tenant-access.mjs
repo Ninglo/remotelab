@@ -6,7 +6,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'feishu-tenant-access-'));
 setIsolatedTestHome(root);
-const { isAllowedByPolicy, initializeInbox, summarizeEvent, withFeishuCardAccess } =
+const { isAllowedByPolicy, initializeInbox, loadConfig, summarizeEvent, withFeishuCardAccess } =
   await import('../scripts/feishu-connector.mjs');
 try {
   const allowedSendersPath = join(root, 'allowed-senders.json');
@@ -48,6 +48,41 @@ try {
   }
   assert.equal(actions, 1, 'denied card clicks must never reach a handler or mutate settings');
 
+  const configPath = join(root, 'config.json');
+  const config = { appId: 'cli_test', appSecret: 'fixture', accessPolicy: {
+    mode: 'whitelist', allowedSendersPath, allowedGroupChatIds: ['oc_external', 'oc_discussion'] } };
+  await writeFile(configPath, JSON.stringify(config));
+  const groupConfig = await loadConfig(configPath);
+  for (const chat_id of config.accessPolicy.allowedGroupChatIds) {
+    for (const senderTenant of ['company', 'external', '']) {
+      for (const context of [{}, { thread_id: 'omt_existing' }, { message_type: 'image' }]) {
+        assert.equal(await isAllowedByPolicy(groupConfig.accessPolicy, message(senderTenant, { chat_id, ...context })), true);
+      }
+    }
+  }
+  assert.equal(await isAllowedByPolicy(groupConfig.accessPolicy, message('external', { chat_id: 'oc_other' })), false);
+  assert.equal(await isAllowedByPolicy(groupConfig.accessPolicy, message('external', { chat_type: 'p2p' })), false);
+  assert.equal(await isAllowedByPolicy(groupConfig.accessPolicy,
+    { ...message('external'), sender: { senderType: 'app', openId: 'ou_app' } }), false);
+  const groupCard = withFeishuCardAccess(groupConfig, async () => ({ toast: { type: 'success' } }));
+  for (const actorTenant of ['external', '']) {
+    const scoped = card(actorTenant);
+    scoped.event.context = { open_chat_id: 'oc_external', open_message_id: 'om_card' };
+    assert.equal((await groupCard(scoped)).toast.type, 'success');
+    for (const alter of [raw => { raw.event.context.open_chat_id = 'oc_other'; },
+      raw => { raw.event.context.chat_id = 'oc_other'; }, raw => { raw.event.context.open_message_id = ''; },
+      raw => { raw.header.app_id = 'other'; },
+      raw => { raw.event.operator.operator_id = { open_id: 'ou_other' }; }]) {
+      const rejected = structuredClone(scoped); alter(rejected);
+      assert.equal((await groupCard(rejected)).toast.type, 'error');
+    }
+  }
+  for (const patch of [{ mode: 'roles' }, { allowedGroupChatIds: ['*'] },
+    { guestQa: { chatId: 'oc_external', enabledAt: '2026-01-01' } }]) {
+    await writeFile(configPath, JSON.stringify({ ...config, accessPolicy: { ...config.accessPolicy, ...patch } }));
+    await assert.rejects(loadConfig(configPath), /allowedGroupChatIds|open Feishu group/);
+  }
+
   // Exercise the persisted inbox boundary, including a follow-up to a known topic.
   let entered = 0;
   const runtime = { config: { storageDir: root, sourceRouteId: 'test', accessPolicy: policy },
@@ -73,7 +108,7 @@ try {
   assert.equal(await isAllowedByPolicy(policy, message('company')), false, 'revocation takes effect without restart');
   await writeFile(allowedSendersPath, JSON.stringify({ ...allowed, tenantKeys: [], openIds: ['ou_person'] }));
   assert.equal(await isAllowedByPolicy(policy, message('')), true, 'explicit individual allowances remain supported');
-  console.log('PASS: company admission; external/missing identity blocked in messages, threads, cards and persisted inbox; live revocation');
+  console.log('PASS: sender and exact group admission for messages, topics and cards; other groups and DMs stay scoped; live whitelist revocation');
 } finally {
   await rm(root, { recursive: true, force: true });
 }

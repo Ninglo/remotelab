@@ -4,6 +4,7 @@ import { CONFIG_DIR } from '../../lib/config.mjs';
 import { describeSessionProgressPolicy, FEISHU_PROGRESS_MODES, progressPolicyForRun, usesOctober7GroupMessaging } from '../../lib/session-progress-policy.mjs';
 import { recordFeishuCardAction } from './card-engagement.mjs';
 import { usageKey } from '../../chat/usage-events.mjs';
+import { feishuCardTenants } from './group-admission.mjs';
 
 const trim = value => typeof value === 'string' ? value.trim() : '';
 
@@ -50,7 +51,8 @@ export async function handleFeishuProgressPolicyAction(runtime, raw, {
     if (!current.response?.ok) return reply('无法读取会话，输入 /progress 可重试。');
     const session = current.json?.session;
     const target = session?.conversation?.target;
-    const summary = { chatId, chatType: target?.chatType, tenantKey: trim(event.operator?.tenant_key || event.tenant_key || raw?.header?.tenant_key),
+    const { tenantKey } = feishuCardTenants(runtime.config, raw, target);
+    const summary = { chatId, chatType: target?.chatType, tenantKey,
       ...(target?.conversationKind === 'thread' ? { threadId: target.threadId } : {}),
       sender: { senderType: 'user', openId: actor,
         userId: trim(event.operator?.operator_id?.user_id || event.operator?.user_id),

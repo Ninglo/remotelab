@@ -6,6 +6,7 @@ import { normalizeRoleAccess, feishuAccessRole, requireFullFeishuAccess, queryRe
 import { recordRoleDeliveryContext, authorizeRoleDelivery } from '../connectors/feishu/delivery-access.mjs';
 import { normalizeFeishuGuestQa, isFeishuGuestQaMessage, isFeishuSharedQaGroup,
   replyToFeishuGuestQa } from '../connectors/feishu/guest-qa.mjs';
+import { isFeishuGroupOpenToMembers, openFeishuGroupCardDecision } from '../connectors/feishu/group-admission.mjs';
 import { isScheduledReportDelivery } from '../connectors/feishu/automation-delivery-access.mjs';
 import { sendMemoryReviewCard, handleMemoryReviewCardAction } from '../connectors/feishu/memory-review-cards.mjs';
 import { sendAutomationCard, handleAutomationCardAction } from '../connectors/feishu/automation-cards.mjs';
@@ -358,10 +359,20 @@ function normalizeAccessPolicy(value, options = {}) {
 
   const baseDir = options.baseDir || homedir();
   const defaultAllowedSendersPath = options.defaultAllowedSendersPath || join(baseDir, DEFAULT_ALLOWED_SENDERS_FILENAME);
+  const groupIds = value?.allowedGroupChatIds;
+  const guestQa = normalizeFeishuGuestQa(value?.guestQa, mode);
+  if (groupIds !== undefined && (mode !== 'whitelist' || !Array.isArray(groupIds)
+      || groupIds.some(id => typeof id !== 'string' || !/^oc_[a-z0-9]+$/i.test(id)))) {
+    throw new Error('accessPolicy.allowedGroupChatIds requires whitelist mode and exact Feishu group IDs');
+  }
+  if (guestQa && groupIds?.includes(guestQa.chatId)) {
+    throw new Error('An open Feishu group cannot also be configured for isolated guest Q&A');
+  }
   return {
     mode,
     ...(mode === 'roles' ? { roles: normalizeRoleAccess(value.roles) } : {}),
-    ...(value?.guestQa !== undefined ? { guestQa: normalizeFeishuGuestQa(value.guestQa, mode) } : {}),
+    ...(guestQa ? { guestQa } : {}),
+    ...(groupIds?.length ? { allowedGroupChatIds: normalizeStringArray(groupIds) } : {}),
     allowedSendersPath: resolveOptionalPath(value?.allowedSendersPath, baseDir, defaultAllowedSendersPath),
     allowedSenders: normalizeAllowedSenders(value?.allowedSenders),
   };
@@ -667,6 +678,9 @@ async function isAllowedByPolicy(policy, summary) {
   if (policy.mode === 'roles') return ['hr', 'collaborator'].includes(feishuAccessRole(policy, summary));
   if (policy.mode !== 'whitelist') return true;
   const sender = summary.sender || {};
+  if (sender.senderType === 'user' && trimString(sender.openId)
+      && ['group', 'topic'].includes(summary.chatType) && !isFeishuDocumentCommentSummary(summary)
+      && isFeishuGroupOpenToMembers(policy, summary.chatId)) return true;
   const allowed = await loadEffectiveAllowedSenders(policy);
   return (
     allowed.openIds.includes(sender.openId)
@@ -678,6 +692,8 @@ async function isAllowedByPolicy(policy, summary) {
 }
 
 function isAllowedCardAction(config, raw, summary) {
+  const groupDecision = openFeishuGroupCardDecision(config, raw, summary);
+  if (groupDecision !== null) return groupDecision;
   const verified = summarizeFeishuCardAction(config, raw, summary);
   if (!verified) return false;
   if (config.accessPolicy.mode === 'whitelist') {
@@ -2868,6 +2884,9 @@ async function main() {
   console.log(`[feishu-connector] access policy: ${config.accessPolicy.mode}`);
   console.log(`[feishu-connector] response policy: ${JSON.stringify(config.responsePolicy)}`);
   console.log(`[feishu-connector] whitelist mirror: ${config.accessPolicy.allowedSendersPath}`);
+  if (config.accessPolicy.allowedGroupChatIds?.length) {
+    console.log(`[feishu-connector] member access enabled for groups: ${config.accessPolicy.allowedGroupChatIds.join(', ')}`);
+  }
   if (config.accessPolicy.guestQa) console.log(`[feishu-guest-qa] enabled ${config.accessPolicy.guestQa.mode} for ${config.accessPolicy.guestQa.chatId}`);
   console.log(`[feishu-connector] event log: ${storagePaths.eventsLogPath}`);
   console.log(`[feishu-connector] known senders: ${storagePaths.knownSendersPath}`);
