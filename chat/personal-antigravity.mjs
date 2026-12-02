@@ -186,11 +186,14 @@ export function createPersonalAntigravityRelay() {
     return device.jobs.has(id);
   }
 
-  function complete(device, { id, response, error }) {
+  function complete(device, { id, response, error, activity }) {
     const job = device.jobs.get(id);
     if (!job?.claimed) throw fail('任务已结束或不属于这台设备。', 404);
-    if (typeof error === 'string' && error) job.finish(fail(error.slice(0, 300)));
-    else if (job.started && typeof response === 'string' && response.trim() && response.length <= 150_000) job.finish(null, response);
+    const details = job.started && job.input.runDetails && Array.isArray(activity) ? activity.slice(0, 257) : [];
+    if (typeof error === 'string' && error) job.finish(null, { error: error.slice(0, 300), activity: details });
+    else if (job.started && typeof response === 'string' && response.trim() && response.length <= 150_000) {
+      job.finish(null, { response, activity: details });
+    }
     else throw fail('本机返回的结果无效。', 400);
   }
 

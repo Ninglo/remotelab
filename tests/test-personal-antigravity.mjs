@@ -218,6 +218,7 @@ try {
   for (const { data: { job } } of [jobA, jobB]) {
     assert.equal(job.prompt, question, 'the relay sends no retrieved context before a tool call');
     assert.equal(job.indexContextAvailable, true);
+    assert.equal(job.runDetails, true);
   }
   assert.equal(jobA.data.job.skipConfirmation, true, 'opted-in private web requests skip confirmation');
   assert.equal(jobB.data.job.skipConfirmation, false, 'existing device programs default to per-request confirmation');
@@ -293,7 +294,8 @@ try {
     assert.deepEqual(data.references.map(item => item.excerpt), [expected]);
   }
   for (const [token, id, answer] of [[tokenA, jobIdA, 'reply from A'], [tokenB, jobIdB, 'reply from B']]) {
-    assert.equal((await device(token, 'result', { id, response: answer })).status, 200);
+    const activity = token === tokenA ? [{ index: 2, name: 'read_file', input: 'sample.txt', output: 'trace-example', done: true }] : undefined;
+    assert.equal((await device(token, 'result', { id, response: answer, activity })).status, 200);
     assert.equal((await device(token, 'result', { id, response: answer })).status, 404);
   }
   assert.equal((await device(contextA, 'context', searchInput)).status, 404);
@@ -305,6 +307,23 @@ try {
   assert.match(JSON.stringify(eventsA.data), /reply from A/);
   assert.doesNotMatch(JSON.stringify(eventsA.data), /orchid-bridge migration summary/, 'tool results do not change the stored user message');
   assert.match(JSON.stringify(eventsB.data), /reply from B/);
+  const detailsA = await call('a', '/api/sessions/' + a + '/events?filter=all');
+  assert.ok(detailsA.data.events.some(event => event.type === 'tool_result' && event.output === 'trace-example'));
+  assert.doesNotMatch(JSON.stringify(eventsB.data), /trace-example/);
+  if (process.env.REMOTELAB_TEST_PLAYWRIGHT_MODULE) {
+    const { chromium } = await import(process.env.REMOTELAB_TEST_PLAYWRIGHT_MODULE);
+    const browser = await chromium.launch({ executablePath: process.env.REMOTELAB_TEST_CHROMIUM_PATH, args: ['--no-sandbox'] });
+    try {
+      const page = await browser.newPage();
+      const [name, value] = cookies.get('a').split('=');
+      await page.context().addCookies([{ name, value, url: base }]);
+      await page.goto(base + '/?session=' + a + '&tab=sessions');
+      const header = page.locator('.thinking-header').last();
+      await header.waitFor({ timeout: 7000 });
+      if (await header.getAttribute('aria-expanded') === 'false') await header.click();
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('.thinking-body')).some(node => node.textContent.includes('trace-example')), undefined, { timeout: 7000 });
+    } finally { await browser.close(); }
+  }
   assert.doesNotMatch(JSON.stringify(eventsA.data), /reply from B/);
   const failure = await submit('a', a, 'simulated local CLI rejection', 'personal-request-terminal-error', {
     model: 'gemini-neon',

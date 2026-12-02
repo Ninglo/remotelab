@@ -110,15 +110,16 @@ export async function handlePersonalAntigravityRoutes({ req, res, pathname, auth
         return true;
       }
       const lookup = await createPersonalAntigravityContextLookup(record, signal);
-      const response = await relay.run(manifest.viewPersonId, manifest.personalAntigravityDeviceId, {
+      const privateWeb = Boolean(lookup) && record.options.usageSurface === 'web'
+        && record.options.usageActorKind === 'human' && !record.options.sourceContext
+        && !record.deliveryPlan && !record.options.sourceDelivery;
+      const result = await relay.run(manifest.viewPersonId, manifest.personalAntigravityDeviceId, {
         prompt: manifest.prompt, session: manifest.sessionId,
         indexContextAvailable: Boolean(lookup),
-        dailyModeEligible: Boolean(lookup) && record.options.usageSurface === 'web'
-          && record.options.usageActorKind === 'human' && !record.options.sourceContext
-          && !record.deliveryPlan && !record.options.sourceDelivery,
+        dailyModeEligible: privateWeb, runDetails: privateWeb,
         fresh: manifest.personalAntigravityFreshThread === true, model: manifest.options?.model || '', effort: manifest.options?.effort || '',
       }, signal, lookup);
-      if (!res.destroyed) writeJson(res, 200, { response });
+      if (!res.destroyed) writeJson(res, 200, result);
       return true;
     }
     const personId = authSession?.personId;

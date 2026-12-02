@@ -62,3 +62,51 @@ test('local folder selection, bounded reads and workspace lifecycle', async t =>
   await assert.rejects(readPairedFolder(folder, {path: '.'}));
   await assert.rejects(folderCwd(folder, scratch));
 });
+
+test('selected historical transcript resolves by ID or exported path and pins the file', async t => {
+  const { selectHistory, readHistoryPage, historyReply } = await import('../scripts/personal-antigravity-device.mjs');
+  const home = await mkdtemp(join(tmpdir(), 'index-history-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const profile = join(home, 'profile');
+  await mkdir(profile);
+  const id = '6b7fcc63-aaaa-4000-aaaa-111111111111';
+  const logs = join(home, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated', 'logs');
+  await mkdir(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl');
+  await writeFile(transcript, '{"tool_calls":[{"name":"run_command"}]}');
+  const history = await selectHistory(id.slice(0, 8), profile, home);
+  assert.match((await readHistoryPage(history)).text, /run_command/);
+  const exported = join(home, '导出.txt');
+  await writeFile(exported, 'a'.repeat(32767) + '中文');
+  const selection = await selectHistory(exported, profile, home);
+  const first = await historyReply(selection, 0);
+  assert.match(first.response, /读取已选会话 32767/);
+  assert.equal(first.activity[0].output, 'a'.repeat(32767));
+  const page = await readHistoryPage(selection);
+  assert.equal((await readHistoryPage(selection, page.nextOffset)).text, '中文');
+  await rename(transcript, transcript + '.old');
+  await writeFile(transcript, 'replacement');
+  await assert.rejects(readHistoryPage(history));
+  await assert.rejects(selectHistory('abcdef01', profile, home));
+});
+
+test('stream records preserve tool arguments, results, timing and partial failure evidence', async () => {
+  const { runWithDetails } = await import('../scripts/personal-antigravity-device.mjs');
+  const step = { step_index: 1, step_type: 'tool', tool_name: 'read_file' };
+  const rows = [
+    { event: 'step_update', step_update: { ...step, state: 'ACTIVE', tool_info: { parameters: { path: 'sample.txt' } } } },
+    { event: 'step_update', step_update: { ...step, state: 'DONE', duration_seconds: 0.1, tool_info: { output: 'line one' } } },
+    { event: 'step_update', step_update: { step_index: 2, step_type: 'agent_response', state: 'DONE', duration_seconds: 3, usage: { thinking_tokens: 42 } } },
+  ];
+  const output = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+  const run = last => runWithDetails(process.execPath, ['-e', 'process.stdout.write(' +
+    JSON.stringify(output + JSON.stringify({ event: 'result', result: last })) + ')'], {});
+  const details = await run({ status: 'SUCCESS', conversation_id: 'test', response: 'answer' });
+  assert.equal(details.response, 'answer');
+  assert.equal(details.activity.length, 2);
+  assert.match(details.activity[0].input, /sample.txt/);
+  assert.equal(details.activity[0].output, 'line one');
+  assert.equal(details.activity[0].seconds, 0.1);
+  assert.equal(details.activity[1].tokens, 42);
+  await assert.rejects(run({ status: 'ERROR', error: 'example' }), error => error.activity[0].done);
+});
