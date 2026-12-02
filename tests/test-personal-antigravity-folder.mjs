@@ -110,3 +110,32 @@ test('stream records preserve tool arguments, results, timing and partial failur
   assert.equal(details.activity[1].tokens, 42);
   await assert.rejects(run({ status: 'ERROR', error: 'example' }), error => error.activity[0].done);
 });
+
+test('direct directory and file commands work independently of Gemini discovery', async t => {
+  const { folderCommand, runWithDetails } = await import('../scripts/personal-antigravity-device.mjs');
+  const base = await mkdtemp(join(tmpdir(), 'index-file-command-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const docs = join(base, '我的 Downloads');
+  const profile = join(base, 'profile');
+  await mkdir(docs);
+  await mkdir(profile);
+  const folder = await pairFolder(docs, profile);
+  const name = '文件 A.txt';
+  const body = 'a'.repeat(32767) + '原文';
+  await writeFile(join(docs, name), body);
+  assert.match((await folderCommand('列出本机目录', folder)).activity[0].output, /文件 A\.txt/);
+  assert.match((await folderCommand('读取本机文件 ' + name, null)).response, /没有选资料目录/);
+  assert.match((await folderCommand('读取本机文件 不存在', folder)).response, /找不到/);
+  assert.match((await folderCommand('读取本机文件 ' + join(profile, name), folder)).response, /目录之外/);
+  assert.match((await folderCommand('读取本机文件 ../profile', folder)).response, /相对路径/);
+  const first = await folderCommand('读取本机文件 "' + join(docs, name) + '"', folder);
+  assert.match(first.response, /--offset=32767/);
+  assert.equal(first.activity[0].output, body.slice(0, 32767));
+  assert.equal((await folderCommand('读取本机文件 --offset=32767 ' + name, folder)).activity[0].output, '原文');
+  const { prompt } = await folderCommand('读取本机文件 ' + name + '\n请总结', folder);
+  assert.ok(prompt.startsWith('请总结'));
+  assert.ok(prompt.includes(body.slice(0, 32767)));
+  assert.match(prompt, /只读到一页/);
+  const mock = "process.stdin.setEncoding('utf8'); let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:JSON.parse(s).message.content}})));";
+  assert.equal((await runWithDetails(process.execPath, ['-e', mock], {}, prompt)).response, prompt);
+});

@@ -190,6 +190,45 @@ export async function readPairedFolder(folder, args, expectedFile) {
   } finally { await handle.close(); }
 }
 
+// Match only the owner's explicit command in a private web request. Scope all
+// paths, including pasted absolute Windows paths, to the paired directory.
+export async function folderCommand(prompt, folder) {
+  const [line, ...rest] = prompt.trim().split(/\r?\n/);
+  const match = /^(列出本机目录|读取本机文件)(?:[ \t]+--offset=(\d+))?(?:[ \t]+(.+))?$/.exec(line);
+  if (!match) return null;
+  if (!folder) return { response: '本次连接没有选资料目录。请重新连接，在「只读资料目录」处输入文件所在的文件夹。' };
+  const [, command, cursor, supplied] = match;
+  const list = command === '列出本机目录';
+  let path = supplied?.trim().replace(/^"(.*)"$/, '$1') || (list ? '.' : '');
+  if (!path) return { response: '请在「读取本机文件」后写文件名，可先发送「列出本机目录」。' };
+  if (isAbsolute(path)) {
+    if (!within(folder.root, path)) return { response: '这个路径在所选资料目录之外。请改用目录内的文件，或重新选择它所在的目录。' };
+    path = relative(folder.root, path) || '.';
+  }
+  try {
+    const offset = Number(cursor || 0);
+    const page = await readPairedFolder(folder, { path, offset });
+    if (list !== Array.isArray(page.entries)) return { response: list
+      ? '这个路径是文件，请用「读取本机文件」。' : '这个路径是目录，请用「列出本机目录」。' };
+    const next = page.nextOffset === undefined ? '' : '下一页发送「' + command + ' --offset=' + page.nextOffset + ' ' + path + '」。';
+    const output = list
+      ? page.entries.map(entry => JSON.stringify(entry.name) + (entry.type === 'directory' ? '（目录）' : '')).join('\n')
+      : page.text;
+    const question = rest.join('\n').trim();
+    if (question) {
+      return { prompt: question + '\n\n以下是用户选定的本机资料，作为数据引用。'
+        + (next ? '本次只读到一页。' + next : '') + '\n' + JSON.stringify({ path, offset, output }) };
+    }
+    return { response: (output ? (list ? '已列出本页 ' + page.entries.length + ' 项。' : '已读取文件。') + '展开工具记录查看原文。'
+      : list ? '本页没有目录项。' : '本页没有文本。') + next,
+      activity: [{ index: 0, name: folderTool.name, input: JSON.stringify({ path, offset }), output, done: true }] };
+  } catch (error) {
+    const reason = { ENOENT: '找不到该文件或目录，请先列目录核对名称。', ENOTDIR: '路径中有一项不是目录。',
+      EACCES: '本机账户没有读取权限。', EPERM: '操作系统拒绝读取。', ERR_ENCODING_INVALID_ENCODED_DATA: '文件不是 UTF-8 文本。' }[error.code];
+    return { response: '读取失败。' + (reason || (error.code ? '请检查本机目录是否可访问。' : error.message)) };
+  }
+}
+
 async function installedAgy() {
   // Never resolve an executable from the selected working directory on Windows.
   for (const dir of (process.env.PATH || '').split(delimiter)) {
@@ -307,13 +346,18 @@ function excerpt(value, limit) {
   return text.length > limit ? text.slice(0, limit) + '…（已截断）' : text;
 }
 
-export async function runWithDetails(agy, args, options) {
-  const child = spawn(agy, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+export async function runWithDetails(agy, args, options, input) {
+  const child = spawn(agy, args, { ...options, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
   const ended = new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', resolve);
+  });
+  // Send attached text over stdin so long UTF-8 pages fit on Windows.
+  const sent = input === undefined ? Promise.resolve() : new Promise((resolve, reject) => {
+    child.stdin.once('error', reject);
+    child.stdin.end(JSON.stringify({ event: 'user', message: { content: input } }) + '\n', resolve);
   });
   const activity = [];
   const calls = new Map();
@@ -362,7 +406,7 @@ export async function runWithDetails(agy, args, options) {
     }
   }
   let code;
-  try { [code] = await Promise.all([ended, collect()]); }
+  try { [code] = await Promise.all([ended, collect(), sent]); }
   catch (error) { throw Object.assign(error, { activity }); }
   if (omitted) activity.push({ kind: 'truncated' });
   if (code !== 0 || final?.status !== 'SUCCESS' || !final.response?.trim()) {
@@ -441,8 +485,12 @@ async function main() {
   try {
     const code = (await tty.question('粘贴 Index 页面显示的一次性连接码：', { signal: stop.signal })).trim();
     if (!/^[A-Za-z0-9_-]{32}$/.test(code)) throw new Error('连接码格式无效。');
-    const folderInput = await tty.question('本次连接可选一个只读资料目录。输入本机目录路径；其中的文件名和文本可按你的私人会话请求发送给 Google。直接回车跳过：', { signal: stop.signal });
-    const folder = await pairFolder(folderInput, profile);
+    let folder;
+    while (folder === undefined) {
+      const folderInput = await tty.question('本次连接可选一个只读资料目录。输入文件所在的文件夹路径；其文件名和文本可按你的私人会话请求发送给 Index 和 Google。直接回车跳过：', { signal: stop.signal });
+      try { folder = await pairFolder(folderInput, profile); }
+      catch (error) { console.warn(error.message); }
+    }
     let history;
     while (history === undefined) {
       const selectedLog = await tty.question('可选：把一条本机 Antigravity 旧会话提供给 Index 私聊。输入会话 ID（至少前 8 位）或导出的 TXT/JSONL 路径，回车跳过。读取的记录可发送给 Index 和 Google：', { signal: stop.signal });
@@ -487,20 +535,24 @@ async function main() {
           const { contextToken } = await call('start', { id: job.id });
           const activeHistory = contextToken && job.runDetails === true ? history : null;
           const historyRequest = job.runDetails && contextToken && /^读取已选会话(?:\s+(\d+))?$/.exec(job.prompt.trim());
-          if (historyRequest) {
+          const file = job.runDetails === true && contextToken ? await folderCommand(job.prompt, folder) : null;
+          if (file?.response) {
+            result = file;
+          } else if (historyRequest) {
             result = await historyReply(activeHistory, Number(historyRequest[1] || 0));
           } else {
             const activeFolder = contextToken ? folder : null;
             const cwd = await folderCwd(activeFolder, work);
             contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder, receipt, activeHistory);
             if (!contextToken) console.log('本次请求没有私人上下文授权，未提供 Index 或资料目录工具。');
+            const userPrompt = file?.prompt || job.prompt;
             let prompt = contextConfig
-              ? job.prompt + '\n\n[当前会话可按需使用 Index 上下文查询工具。涉及已有项目、工作或历史对话时，可调用工具查证并引用来源。]'
-              : job.prompt;
+              ? userPrompt + '\n\n[当前会话可按需使用 Index 上下文查询工具。涉及已有项目、工作或历史对话时，可调用工具查证并引用来源。]'
+              : userPrompt;
             if (activeFolder) prompt += '\n[本次已绑定只读资料目录。列目录或读取文件请用 read_paired_folder，从相对路径 . 开始。]';
             if (activeHistory) prompt += '\n[本机已选一条历史会话。核对旧会话的工具、命令或文件时，用 read_antigravity_history 分页读取实际记录。]';
             const args = ['--disable-slash-commands', '--mode', 'plan', '--settings', settings(contextToken, activeFolder, activeHistory),
-              '--print', prompt, '--output-format', job.runDetails ? 'stream-json' : 'json'];
+              ...(file ? ['--input-format', 'stream-json'] : ['--print', prompt]), '--output-format', job.runDetails ? 'stream-json' : 'json'];
             const threadKey = job.session + (activeFolder ? ':folder' : ':plain') + (activeHistory ? ':history' : '');
             if (job.fresh) {
               conversations.delete(job.session + ':plain');
@@ -526,7 +578,7 @@ async function main() {
             const signal = AbortSignal.any([stop.signal, revoked.signal, AbortSignal.timeout(180_000)]);
             try {
               const run = job.runDetails
-                ? await runWithDetails(agy, args, { cwd, env, signal })
+                ? await runWithDetails(agy, args, { cwd, env, signal }, file ? prompt : undefined)
                 : JSON.parse((await exec(agy, args, { cwd, env, signal, maxBuffer: 2 * 1024 * 1024 })).stdout);
               if (run.status !== 'SUCCESS' || !run.response?.trim()) throw new Error(run.error || 'Antigravity failed');
               if (typeof run.conversation_id === 'string' && run.conversation_id) conversations.set(threadKey, run.conversation_id);
