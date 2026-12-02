@@ -27,6 +27,12 @@ without employee identity configuration retain the existing public default.
 Dynamic loopback services use `remotelab preview expose`; see
 [employee site login](../employee-site-login.md) for the shared login contract.
 
+On INDX, the opt-in [INDX service reader](../employee-site-login.md#indx-service-reader)
+can read a formal employee publication URL from the local Agent, including
+JavaScript-rendered text. Eligibility follows the INDX Bot's recorded
+`ownerPersonId`. Sites published on behalf of a human Request retain their
+human owner.
+
 ## Publish
 
 ```bash

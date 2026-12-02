@@ -908,13 +908,21 @@
           "name": "静态网页发布",
           "purpose": "发布报告、图表、演示和说明页，给出稳定可访问的链接。",
           "entry": "要求 Agent 发布已有静态文件；publish static。",
-          "condition": "已配置员工登录时，新站默认公司员工可访问，创建人为负责人，管理员字段预留；显式公开发布与既有公开站保留公开访问。登录与内容可读分别验收。",
+          "condition": "已配置员工登录时，新站默认公司员工可访问，创建人为负责人，管理员字段预留；显式公开发布与既有公开站保留公开访问。登录与内容可读分别验收。INDX 实例可启用回环只读身份读取 Bot 自有员工站。",
           "example": "把这份可公开报告发布成网页，给我可直接打开的链接。",
           "sources": [
             "lib/static-publish-command.mjs",
             "docs/platform-skills/stable-static-publish.md",
             "lib/site-publication-policy.mjs",
             "chat/employee-static-access.mjs",
+            "chat/indx-site-reader.mjs",
+            "chat/static-content-type.mjs",
+            "chat/api-request-log.mjs",
+            "chat-server.mjs",
+            "lib/config.mjs",
+            "lib/indx-site-reader.mjs",
+            "scripts/remotelab-read-own-static-site.mjs",
+            "tests/test-indx-site-reader.mjs",
             "docs/employee-site-login.md"
           ],
           "commands": [

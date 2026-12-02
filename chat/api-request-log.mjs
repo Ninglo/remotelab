@@ -171,15 +171,15 @@ function serializeError(error) {
   };
 }
 
-export function startApiRequestLog(req, res) {
-  const parsedUrl = parseUrl(req.url || '', true);
-  const pathname = parsedUrl.pathname || '';
-  if (!shouldLogRequest(pathname)) {
+export function startApiRequestLog(req, res, { serviceReader } = {}) {
+  const parsedUrl = serviceReader ? null : parseUrl(req.url || '', true);
+  const pathname = serviceReader ? truncate((req.url || '').split('?', 1)[0]) : parsedUrl.pathname || '';
+  if (!serviceReader && !shouldLogRequest(pathname)) {
     return { markError() {} };
   }
 
   const requestSeq = ++nextRequestSeq;
-  const requestKind = classifyRequestKind(pathname);
+  const requestKind = serviceReader ? 'service_reader' : classifyRequestKind(pathname);
   const search = requestKind === 'api' ? (parsedUrl.search || '') : '';
   const startedAt = new Date();
   const startedHr = process.hrtime.bigint();
@@ -189,6 +189,7 @@ export function startApiRequestLog(req, res) {
   let responseStartedHr = null;
   let error = null;
   let finished = false;
+  let denialReason = null;
 
   const originalWriteHead = res.writeHead.bind(res);
   const originalWrite = res.write.bind(res);
@@ -223,6 +224,22 @@ export function startApiRequestLog(req, res) {
     const finishedHr = process.hrtime.bigint();
     const durationMs = roundMs(Number(finishedHr - startedHr) / 1e6);
     const responseStartMs = responseStartedHr === null ? null : roundMs(Number(responseStartedHr - startedHr) / 1e6);
+    if (serviceReader) {
+      writeRecord({
+        type: 'static_site_reader',
+        ts: startedAt.toISOString(),
+        identity: serviceReader.identity,
+        port: serviceReader.port,
+        slug: serviceReader.slug,
+        method: req.method,
+        pathname,
+        statusCode: res.headersSent ? res.statusCode : null,
+        responseBytes,
+        denialReason: denialReason ?? (aborted ? 'connection_aborted' : null),
+        aborted,
+      }, startedAt);
+      return;
+    }
     writeRecord({
       type: 'api_request',
       seq: requestSeq,
@@ -256,6 +273,9 @@ export function startApiRequestLog(req, res) {
   });
 
   return {
+    markDenied(reason) {
+      denialReason = reason;
+    },
     markError(value) {
       error = value;
     },

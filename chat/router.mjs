@@ -10,6 +10,8 @@ import { injectSiteIdentityHtml } from './site-identity-html.mjs';
 import { handleEmployeeHost } from './employee-host-proxy.mjs';
 import { handleSiteDirectory } from './router-site-directory.mjs';
 import { checkEmployeeStaticAccess } from './employee-static-access.mjs';
+import { staticContentType } from './static-content-type.mjs';
+import { STATIC_PUBLICATION_METADATA } from '../lib/site-publication-policy.mjs';
 import {readMonitoringPortal} from './monitoring-portal.mjs';
 import { readFile, readdir } from 'fs/promises';
 import { createReadStream, watch } from 'fs';
@@ -203,31 +205,6 @@ async function getSessionListItemForClient(id, options = {}) {
 function createClientSessionDetail(session) {
   return createSessionDetail(session);
 }
-
-const staticMimeTypesByExtension = {
-  '.mp4': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mov': 'video/quicktime',
-  '.m4v': 'video/x-m4v',
-  '.css': 'text/css; charset=utf-8',
-  '.gif': 'image/gif',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.js': 'application/javascript',
-  '.json': 'application/json',
-  '.map': 'application/json',
-  '.mp3': 'audio/mpeg',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.ttf': 'font/ttf',
-  '.webmanifest': 'application/manifest+json',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-};
 
 const staticDirResolved = resolve(staticDir);
 const publicPagesDirResolved = resolve(PUBLIC_PAGES_DIR);
@@ -926,14 +903,9 @@ async function resolveStaticAsset(pathname, query = {}) {
   if (!stat?.isFile()) return null;
 
   const filename = basename(filepath).toLowerCase();
-  if (isPublicPageAsset && filename === '_remote_publish.json') return null;
+  if (isPublicPageAsset && filename === STATIC_PUBLICATION_METADATA) return null;
   const extension = extname(filename);
-  const isCacheablePublicHtmlAlias = isPublicPageAsset && filename.endsWith('.page.css');
-  const contentType = isCacheablePublicHtmlAlias
-    ? 'text/html; charset=utf-8'
-    : filename === 'manifest.json'
-    ? 'application/manifest+json'
-    : staticMimeTypesByExtension[extension] || 'application/octet-stream';
+  const contentType = staticContentType(filename, isPublicPageAsset);
 
   return {
     filepath,

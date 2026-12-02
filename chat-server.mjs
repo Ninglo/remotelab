@@ -11,7 +11,10 @@ const http = await import('http');
 // remaining dynamic imports. Node 18 can strand this import when they overlap.
 const embeddedMailWorker = await import('./lib/embedded-mail-worker.mjs');
 const [
-  { CHAT_PORT, CHAT_BIND_HOST, SECURE_COOKIES, MEMORY_DIR, CONFIG_DIR },
+  {
+    CHAT_PORT, CHAT_BIND_HOST, SECURE_COOKIES, MEMORY_DIR, CONFIG_DIR, PUBLIC_BASE_URL,
+    INDX_SITE_READER_ENABLED,
+  },
   { handleRequest },
   apiRequestLog,
   usageLedger,
@@ -116,6 +119,7 @@ const mailWorker = await embeddedMailWorker.startEmbeddedMailWorker({
   saveAttachments: sessionManager.saveAttachments,
 });
 
+let indxSiteReader;
 async function shutdown() {
   stopRuntimeHealth();
   stopSessionListVersionCheck();
@@ -129,6 +133,12 @@ async function shutdown() {
   server.closeIdleConnections?.();
   console.log('Shutting down chat server...');
   if (mailWorker) mailWorker.stop();
+  if (indxSiteReader) {
+    await new Promise(resolve => {
+      indxSiteReader.close(resolve);
+      indxSiteReader.closeAllConnections();
+    });
+  }
   await apiRequestLog.closeApiRequestLog();
   await usageLedger.closeUsageLedger();
   triggers.stopTriggerScheduler();
@@ -147,6 +157,20 @@ process.on('SIGINT', shutdown);
 
 ready = true;
 resolveReady();
+if (INDX_SITE_READER_ENABLED) {
+  try {
+    const { INDX_SITE_READER_ORIGIN } = await import('./lib/indx-site-reader.mjs');
+    if (process.platform !== 'linux' || PUBLIC_BASE_URL !== INDX_SITE_READER_ORIGIN) {
+      throw new Error('Static site reader is available only on the INDX Linux instance');
+    }
+    const { startIndxSiteReader } = await import('./chat/indx-site-reader.mjs');
+    indxSiteReader = await startIndxSiteReader();
+    const { address, port } = indxSiteReader.address();
+    console.log(`[indx-site-reader] listening on http://${address}:${port}`);
+  } catch (error) {
+    console.error('[indx-site-reader] could not start:', error.message);
+  }
+}
 {
   console.log(`Chat server listening on http://${CHAT_BIND_HOST}:${CHAT_PORT}`);
   console.log(`Cookie mode: ${SECURE_COOKIES ? 'Secure (HTTPS)' : 'Non-secure (localhost)'}`);

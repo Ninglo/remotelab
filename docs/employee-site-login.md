@@ -82,6 +82,87 @@ administrators; they do not add permissions, role workflows or control-plane acc
 There is no project restriction: an identity returned by the configured Feishu
 application with the configured company `tenant_key` is accepted.
 
+## INDX service reader
+
+Give the deployment agent the INDX instance and an employee publication URL whose
+`ownerPersonId` is the INDX Bot. Enable `REMOTELAB_INDX_SITE_READER_ENABLED=1`
+only for the INDX Linux chat-server at `https://index.jiujianian.dev`. The reader
+is off by default. It binds IPv4 `127.0.0.1` exclusively on
+`REMOTELAB_INDX_SITE_READER_PORT` (default `7599`, below the guest port range).
+Keep this port out of Cloudflare Tunnel and reverse-proxy origins.
+
+The independent service identity is `indx-static-site-reader`. Its single allowed
+publication owner is `person_7a8d672dc6425cc25c75ffc7`. On 2026-12-02, the
+configured `site-login.json` pointed to the `bot-2` Feishu app and the INDX
+issuer. That app's Bot info matched the Feishu identity of this Person in
+`auth.json`. The managed `public-pages/*/_remote_publish.json` records contained
+234 employee publications and zero with this owner. Publishing on behalf of a
+human Request records that human as owner, which explains why a site produced by
+the agent can still fall outside this grant. For a future publication genuinely
+owned by the INDX Bot, an unattended publisher can supply
+`--owner person_7a8d672dc6425cc25c75ffc7`. Existing publication ownership is
+preserved.
+
+The listener serves static files, using GET and HEAD only, from employee
+publications with that exact owner. The service identity has its own credential
+and produces no cookies or employee headers. Previews, console routes, metadata,
+public publications and other owners are outside its scope. A request with a
+valid credential gets 403 for an ineligible site and 404 for a missing site or
+file. The existing `api-logs/YYYY-MM-DD.jsonl` records every parsed HTTP request
+as `static_site_reader` with timestamp, service identity, slug, method, path
+without query, status, response bytes and denial reason.
+
+The credential file is `site-reader/index.key` under the absolute instance config
+directory. On INDX it is `/home/index/.config/remotelab/site-reader/index.key`.
+Create or rotate it as the service user. The listener reads the mode-0600
+file on every request. Removing it revokes access immediately. Atomic replacement
+invalidates the old key on the next request and enables the new one. Both work
+with the listener running.
+
+```bash
+reader_dir="$HOME/.config/remotelab/site-reader"
+install -d -m 0700 "$reader_dir"
+reader_key_tmp=$(mktemp "$reader_dir/.index.key.XXXXXX")
+openssl rand -hex 32 > "$reader_key_tmp" && mv -f "$reader_key_tmp" "$reader_dir/index.key"
+
+# Revoke the credential immediately.
+# rm -f -- "$reader_dir/index.key"
+```
+
+To disable individual sites, atomically replace `site-reader/exclusions.json`
+with the complete JSON array of disabled slugs, for example
+`["example-disabled-site"]`. Preserve other entries when changing the array.
+A missing file means no exclusions. An invalid file makes eligible reads
+fail with 503 until it is corrected. Changes apply on the next request.
+
+After the authorized restart, run these checks as the INDX service user.
+
+```bash
+install -d "$HOME/.local/bin"
+ln -s /data/remotelab-main/scripts/remotelab-read-own-static-site.mjs "$HOME/.local/bin/remotelab-read-own-static-site"
+ss -ltn '( sport = :7599 )'
+curl --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:7599/public-pages/example/index.html
+# Expect only 127.0.0.1:7599 and HTTP 401 without a key.
+remotelab-read-own-static-site "$INDX_OWNED_PUBLICATION_URL"
+remotelab-read-own-static-site --render "$INDX_OWNED_PUBLICATION_URL"
+```
+
+Set `INDX_OWNED_PUBLICATION_URL` to the actual formal HTTPS URL including the
+file path. The plain command prints the UTF-8 response text. Render mode prints
+JSON with `title` and visible `page_text`. Set `INDX_SITE_READER_PLAYWRIGHT` and
+`INDX_SITE_READER_CHROME` to installed absolute paths for the Node Playwright
+module and Chromium executable. Render mode uses a fresh offline browser context.
+The reader process supplies the bearer only to the loopback listener and relays
+same-publication GET/HEAD responses into that context. Both modes cap output at
+256 KiB. For network acceptance, also check the same port on a non-loopback host
+address and confirm that no active tunnel or proxy origin points to the reader.
+
+Test without Feishu using the existing browser fixture variables and
+`node --test tests/test-indx-site-reader.mjs`. To roll back the feature, remove
+the credential for immediate revocation, clear the enable flag from the service
+environment, and restart the INDX chat-server through its existing manager.
+
 ## One login across managed sites
 
 An anonymous navigation opens `/site-login`, then returns to the requested site.
