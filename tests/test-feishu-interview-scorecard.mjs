@@ -31,6 +31,18 @@ try {
    const bad=structuredClone(raw);altered(bad);assert.equal((await acceptInterviewScorecard(runtime,bad,inbox)).toast.type,'error');
  }
  assert.equal(accepted,1);
+ for(const [name,expected] of [['pretrain_question_data_cleaning','题目选择已接收'],
+   ['pretrain_rate_fundamentals_3_for_data_cleaning','已接收 3 分'],['pretrain_submit_for_data_cleaning','正在提交']]){
+   const selected=structuredClone(raw);
+   selected.header.event_id=name;
+   selected.event.action.name=name;
+   if(name.startsWith('pretrain_question_'))delete selected.event.action.form_value;
+   const result=await acceptInterviewScorecard(runtime,selected,inbox);
+   assert.equal(result.toast.type,'info');assert.match(result.toast.content,new RegExp(expected));
+   const envelope=scorecardSummary(runtime.config,selected);assert.equal(envelope.action.name,name);
+   if(name.startsWith('pretrain_question_'))assert.deepEqual(envelope.action.form_value,{});
+ }
+ assert.equal(accepted,4);
  assert.equal(await acceptInterviewScorecard(runtime,{event:{action:{name:'unrelated'}}},inbox),null);
  policy.subjects[0].active=false;await writeFile(policyPath,JSON.stringify(policy));
  assert.deepEqual(await processInterviewScorecard(runtime,summary),{blocked:true},'revocation after admission blocks execution');

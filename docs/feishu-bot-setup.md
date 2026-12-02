@@ -1544,8 +1544,10 @@ agent. App/tenant/operator and callback shape are verified before durable inbox 
 Admission uses the initialized policy snapshot to stay within the callback deadline;
 execution refreshes authoritative policy before invoking the registered handler.
 The handler must bind operator/chat/message to the original scorecard receipt and recheck
-assignment at the signed business API. Selection is draft-only; final Submit owns the
-idempotent write. Other card handlers retain their existing access gate.
+assignment at the signed business API. A scorecard can let the interviewer select the
+question that was asked. The business handler verifies the question choice and ties
+subsequent rating and submit actions to it. Question choice and rating update the draft.
+Final Submit owns the idempotent write. Other card handlers retain their existing access gate.
 
 This reuses the connector inbox ordering, crash/retry bounds and 90-day input archive.
 The business module owns draft and submission receipts; no card data is placed into

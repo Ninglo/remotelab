@@ -11,14 +11,18 @@ export function scorecardSummary(config, raw) {
   const openId = event?.operator?.operator_id?.open_id || event?.operator?.open_id;
   const summary = summarizeFeishuCardAction(config, raw, {sender:{openId}});
   const messageId = event?.context?.open_message_id, chatId = event?.context?.open_chat_id, action = event?.action;
+  const name = action?.name;
+  const questionSelection = /^pretrain_question_[a-z_]{1,64}$/.test(name || '');
+  const formValue = questionSelection && action?.form_value == null ? {} : action?.form_value;
   if (!summary || !/^om_[a-zA-Z0-9]+$/.test(messageId || '') || !/^oc_[a-zA-Z0-9]+$/.test(chatId || '')
-      || action?.tag !== 'button' || !/^pretrain_(?:submit|rate_[a-z_]+_[0-5])$/.test(action.name)
-      || !action.form_value || Array.isArray(action.form_value) || typeof action.form_value !== 'object'
-      || JSON.stringify(action.form_value).length > 10000) throw new Error('Invalid scorecard callback');
+      || action?.tag !== 'button' || !(questionSelection
+        || /^pretrain_(?:submit|rate_[a-z_]{1,81}_[0-5])(?:_for_[a-z_]{1,64})?$/.test(name))
+      || !formValue || Array.isArray(formValue) || typeof formValue !== 'object'
+      || JSON.stringify(formValue).length > 10000) throw new Error('Invalid scorecard callback');
   const eventId = raw?.header?.event_id || event?.event_id || event?.token;
   if (typeof eventId !== 'string' || !eventId) throw new Error('Missing scorecard callback ID');
   return {...summary, sourceKind:'interview_scorecard',eventType:'card.action.trigger',
-    chatId,chatType:'p2p',messageId,action:{name:action.name,form_value:action.form_value},
+    chatId,chatType:'p2p',messageId,action:{name,form_value:formValue},
     callbackId:createHash('sha256').update(eventId).digest('hex')};
 }
 async function permitted(runtime, summary, refresh=true) {
@@ -35,8 +39,12 @@ export async function acceptInterviewScorecard(runtime, raw, inbox) {
     const summary=scorecardSummary(runtime.config,raw);
     if (!await permitted(runtime,summary,false)) return {toast:{type:'error',content:'当前身份没有面评填写权限。'}};
     await inbox.accept('scorecard:'+summary.callbackId,{summary,sourceLabel:'card.action.trigger'});
-    const score=summary.action.name.match(/_([0-5])$/)?.[1];
-    return {toast:{type:'info',content:summary.action.name==='pretrain_submit'?'面评已接收，正在提交…':`已接收 ${score==='0'?'未考察':score+' 分'}，正在保存…`}};
+    const name=summary.action.name;
+    const score=name.match(/_([0-5])(?:_for_[a-z_]+)?$/)?.[1];
+    const content=name.startsWith('pretrain_question_') ? '题目选择已接收，正在更新…' :
+      name.startsWith('pretrain_submit') ? '面评已接收，正在提交…' :
+        `已接收 ${score==='0'?'未考察':score+' 分'}，正在保存…`;
+    return {toast:{type:'info',content}};
   } catch {
     return {toast:{type:'error',content:'面评操作未接收，请稍后重试。'}};
   }
