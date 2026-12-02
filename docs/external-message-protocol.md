@@ -229,6 +229,28 @@ The service token grants the same complete instance API access as a signed-in
 Person, but it identifies the caller as a service. Human attribution comes from
 the connector sender in `sourceContext`, not from the service credential.
 
+### Ask Index from your own Codex
+
+On macOS or Linux with Python 3.8+, save [index-ask.py](../scripts/index-ask.py)
+on the machine where your Codex executes commands. In your own terminal, run
+`python3 index-ask.py login` and open the Feishu link to confirm your identity.
+Then give Codex this instruction:
+
+> For this question, call `python3 /absolute/path/to/index-ask.py ask -` and
+> pass my question on stdin. Use the answer returned on stdout.
+
+The client uses the existing employee Feishu login on Index and the ordinary
+Session, message and response APIs. First use creates a private web Session
+under your account. Follow-ups from this client reuse that Session. Pass
+`--new` to start a fresh one. Answers appear in the terminal and the Index
+web history. The Session has no Feishu delivery destination.
+
+If the command reaches its local wait limit, use
+`python3 index-ask.py result SESSION_ID REQUEST_ID` with the IDs printed by
+`ask`. The same request can still finish on Index. The terminal login is
+stored for the current OS user at `~/.config/index-ask/state.json` with mode
+0600. `python3 index-ask.py logout` revokes that login.
+
 ---
 
 ## 5. Session creation / reuse
