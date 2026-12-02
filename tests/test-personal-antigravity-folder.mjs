@@ -139,3 +139,24 @@ test('direct directory and file commands work independently of Gemini discovery'
   const mock = "process.stdin.setEncoding('utf8'); let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:JSON.parse(s).message.content}})));";
   assert.equal((await runWithDetails(process.execPath, ['-e', mock], {}, prompt)).response, prompt);
 });
+
+test('native cross-folder file access requires local opt-in and a started private web turn', async () => {
+  const { personalFileSettings } = await import('../scripts/personal-antigravity-device.mjs');
+  const protectedPaths = ['/account/profile', '/downloads/connection.mjs', '/bin/agy'];
+  for (const [enabled, runDetails, token] of [
+    [false, true, 'started'], [true, false, 'started'], [true, undefined, 'started'], [true, true, null],
+  ]) {
+    assert.equal(personalFileSettings(enabled, { runDetails }, token, protectedPaths), null);
+  }
+  const config = JSON.parse(personalFileSettings(true, { runDetails: true }, 'started', protectedPaths));
+  assert.equal(config.allowNonWorkspaceAccess, true);
+  assert.deepEqual(config.permissions.allow, ['read_file(*)', 'write_file(*)']);
+  for (const denied of ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)']) {
+    assert.ok(config.permissions.deny.includes(denied));
+  }
+  for (const path of protectedPaths) {
+    assert.ok(config.permissions.deny.includes('read_file(' + path + ')'));
+    assert.ok(config.permissions.deny.includes('write_file(' + path + ')'));
+  }
+  assert.ok(!JSON.stringify(config).includes('started'));
+});

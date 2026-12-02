@@ -258,6 +258,22 @@ function settings(contextToken, folder, history) {
   });
 }
 
+// Device-local, connection-lifetime opt-in. Only the relay's authenticated
+// human/private web jobs receive both the run-details flag and a start token.
+export function personalFileSettings(enabled, job, contextToken, protectedPaths) {
+  if (!enabled || job.runDetails !== true || !contextToken) return null;
+  const deny = ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)'];
+  for (const path of protectedPaths) {
+    for (const name of new Set([path, path.split(sep).join('/')])) {
+      deny.push('read_file(' + name + ')', 'write_file(' + name + ')');
+    }
+  }
+  return JSON.stringify({
+    permissions: { allow: ['read_file(*)', 'write_file(*)'], ask: [], deny },
+    toolPermission: 'request-review', allowNonWorkspaceAccess: true, useG1Credits: false,
+  });
+}
+
 async function runIndexContextMcp() {
   const { INDEX_CONTEXT_URL: url, INDEX_CONTEXT_JOB: id, INDEX_CONTEXT_TOKEN: token } = process.env;
   if (!url || !id || !token) throw new Error('Index context tool requires an active request.');
@@ -486,8 +502,14 @@ async function main() {
     const code = (await tty.question('粘贴 Index 页面显示的一次性连接码：', { signal: stop.signal })).trim();
     if (!/^[A-Za-z0-9_-]{32}$/.test(code)) throw new Error('连接码格式无效。');
     let folder;
+    let personalFiles = false;
     while (folder === undefined) {
-      const folderInput = await tty.question('本次连接可选一个只读资料目录。输入文件所在的文件夹路径；其文件名和文本可按你的私人会话请求发送给 Index 和 Google。直接回车跳过：', { signal: stop.signal });
+      const folderInput = await tty.question('本次连接的文件权限：输入「本机读写」允许你的 Index 网页私聊通过 Antigravity 跨目录读取、创建和修改当前电脑账号有权访问的文件；输入文件夹路径则仅共享该目录供读取。涉及的文件内容可能发送给 Google，并保存在 Index 会话中。回车跳过：', { signal: stop.signal });
+      if (folderInput.trim() === '本机读写') {
+        personalFiles = true;
+        folder = null;
+        break;
+      }
       try { folder = await pairFolder(folderInput, profile); }
       catch (error) { console.warn(error.message); }
     }
@@ -498,7 +520,12 @@ async function main() {
       catch (error) { console.warn(error.code === 'ENOENT' ? '未找到日志文件，请重新输入或回车跳过。' : error.message); }
     }
     console.log('从 Index 网页私聊发起的新运行会把工具名、参数及结果保存在对应会话中。');
-    const agy = folder ? await installedAgy() : 'agy';
+    const agy = folder || personalFiles ? await installedAgy() : 'agy';
+    const protectedPaths = [await realpath(profile), await realpath(fileURLToPath(import.meta.url))];
+    if (personalFiles) {
+      protectedPaths.push(agy);
+      console.log('本机读写已选中。请在自己的 Index 网页私聊中指定文件路径和要做的修改。按 Ctrl+C 可断开。');
+    }
     if (folder) console.log('本次连接的只读目录：' + JSON.stringify(folder.root));
     const mode = await tty.question(
       '输入 y 开启本次连接的日常模式。你在 Index 网页私人会话主动选用「Antigravity · 个人 Google」时，本机将直接用你的 Google 额度执行，并可按需把你有权查看的 Index 摘录发送给 Google。直接回车则逐条确认：',
@@ -533,9 +560,10 @@ async function main() {
         const receipt = join(work, randomUUID() + '.tools-listed');
         try {
           const { contextToken } = await call('start', { id: job.id });
+          const fileSettings = personalFileSettings(personalFiles, job, contextToken, protectedPaths);
           const activeHistory = contextToken && job.runDetails === true ? history : null;
           const historyRequest = job.runDetails && contextToken && /^读取已选会话(?:\s+(\d+))?$/.exec(job.prompt.trim());
-          const file = job.runDetails === true && contextToken ? await folderCommand(job.prompt, folder) : null;
+          const file = job.runDetails === true && contextToken && !fileSettings ? await folderCommand(job.prompt, folder) : null;
           if (file?.response) {
             result = file;
           } else if (historyRequest) {
@@ -543,18 +571,20 @@ async function main() {
           } else {
             const activeFolder = contextToken ? folder : null;
             const cwd = await folderCwd(activeFolder, work);
-            contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder, receipt, activeHistory);
+            if (!fileSettings) contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder, receipt, activeHistory);
             if (!contextToken) console.log('本次请求没有私人上下文授权，未提供 Index 或资料目录工具。');
             const userPrompt = file?.prompt || job.prompt;
             let prompt = contextConfig
               ? userPrompt + '\n\n[当前会话可按需使用 Index 上下文查询工具。涉及已有项目、工作或历史对话时，可调用工具查证并引用来源。]'
               : userPrompt;
+            if (fileSettings) prompt += '\n[本次已由设备所有者开启本机文件读写。系统用户目录为 ' + JSON.stringify(homedir()) + '。相对路径以该目录为起点。使用 Antigravity 自带的文件工具处理用户指定的路径。需要定位文件时优先使用用户提供的目录。修改后重新读取并核对结果。]';
             if (activeFolder) prompt += '\n[本次已绑定只读资料目录。列目录或读取文件请用 read_paired_folder，从相对路径 . 开始。]';
-            if (activeHistory) prompt += '\n[本机已选一条历史会话。核对旧会话的工具、命令或文件时，用 read_antigravity_history 分页读取实际记录。]';
-            const args = ['--disable-slash-commands', '--mode', 'plan', '--settings', settings(contextToken, activeFolder, activeHistory),
+            if (activeHistory && !fileSettings) prompt += '\n[本机已选一条历史会话。核对旧会话的工具、命令或文件时，用 read_antigravity_history 分页读取实际记录。]';
+            const args = ['--disable-slash-commands', '--mode', fileSettings ? 'accept-edits' : 'plan', '--settings', fileSettings || settings(contextToken, activeFolder, activeHistory),
               ...(file ? ['--input-format', 'stream-json'] : ['--print', prompt]), '--output-format', job.runDetails ? 'stream-json' : 'json'];
-            const threadKey = job.session + (activeFolder ? ':folder' : ':plain') + (activeHistory ? ':history' : '');
+            const threadKey = job.session + (fileSettings ? ':personal-files' : activeFolder ? ':folder' : ':plain') + (activeHistory && !fileSettings ? ':history' : '');
             if (job.fresh) {
+              conversations.delete(job.session + ':personal-files');
               conversations.delete(job.session + ':plain');
               conversations.delete(job.session + ':folder');
               conversations.delete(job.session + ':plain:history');
