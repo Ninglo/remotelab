@@ -148,9 +148,17 @@ remotelab-read-own-static-site --render "$INDX_EMPLOYEE_PUBLICATION_URL"
 
 Set `INDX_EMPLOYEE_PUBLICATION_URL` to the actual formal HTTPS URL including the
 file path. The plain command prints the UTF-8 response text. Render mode prints
-JSON with `title` and visible `page_text`. Set `INDX_SITE_READER_PLAYWRIGHT` and
-`INDX_SITE_READER_CHROME` to installed absolute paths for the Node Playwright
-module and Chromium executable. Render mode uses a fresh offline browser context.
+JSON with `title` and visible `page_text`. The instance installation supplies
+defaults for every Agent session. Under the instance config directory, install
+a pinned `playwright-core` package with npm `--prefix site-reader/browser`, and
+link `site-reader/browser/chromium` to the installed executable for the
+Chromium revision in that package's `browsers.json`. INDX uses Playwright
+1.65.0 with Chromium revision 1254 (158.0.8127.18). The launcher resolves
+its module at
+`site-reader/browser/node_modules/playwright-core/index.mjs`. Both entries
+should be accessible to the Agent service user. `INDX_SITE_READER_PLAYWRIGHT`
+and `INDX_SITE_READER_CHROME` can override the corresponding absolute paths.
+Render mode uses a fresh offline browser context.
 The reader process supplies the bearer only to the loopback listener and relays
 same-publication GET/HEAD responses into that context. Both modes cap output at
 256 KiB. For network acceptance, also check the same port on a non-loopback host

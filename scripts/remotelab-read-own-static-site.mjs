@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { Agent, request as httpRequest } from 'node:http';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { INDX_SITE_READER_CONFIG_DIR } from '../lib/config.mjs';
 import {
   INDX_SITE_READER_LOCAL_ORIGIN, INDX_SITE_READER_ORIGIN, parseStaticReaderPath, readIndxSiteReaderKey,
 } from '../lib/indx-site-reader.mjs';
@@ -70,10 +71,13 @@ async function readText(url, key) {
 }
 
 async function renderPage({ url, slug }, key) {
-  const modulePath = process.env.INDX_SITE_READER_PLAYWRIGHT || process.env.EMPLOYEE_TEST_PLAYWRIGHT;
-  const executablePath = process.env.INDX_SITE_READER_CHROME || process.env.EMPLOYEE_TEST_CHROME;
-  if (!modulePath || !isAbsolute(modulePath) || !executablePath || !isAbsolute(executablePath)) {
-    throw new Error('Set INDX_SITE_READER_PLAYWRIGHT and INDX_SITE_READER_CHROME to installed absolute paths');
+  const browserDir = join(INDX_SITE_READER_CONFIG_DIR, 'browser');
+  const modulePath = process.env.INDX_SITE_READER_PLAYWRIGHT || process.env.EMPLOYEE_TEST_PLAYWRIGHT
+    || join(browserDir, 'node_modules', 'playwright-core', 'index.mjs');
+  const executablePath = process.env.INDX_SITE_READER_CHROME || process.env.EMPLOYEE_TEST_CHROME
+    || join(browserDir, 'chromium');
+  if (!isAbsolute(modulePath) || !isAbsolute(executablePath)) {
+    throw new Error('Reader browser overrides must be absolute paths');
   }
   const { chromium } = await import(pathToFileURL(modulePath));
   const browser = await chromium.launch({
