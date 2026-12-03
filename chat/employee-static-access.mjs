@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PUBLIC_PAGES_DIR } from '../lib/config.mjs';
-import { isStaticPublicationSlug, STATIC_PUBLICATION_METADATA } from '../lib/site-publication-policy.mjs';
+import { isEmployeeStaticPublication, isStaticPublicationSlug, STATIC_PUBLICATION_METADATA } from '../lib/site-publication-policy.mjs';
 import { requireEmployeeSite } from './employee-site-auth.mjs';
 
 // This runs before static resolution, including JSON, images and downloads.
@@ -15,7 +15,7 @@ export async function checkEmployeeStaticAccess(req, res, pathname, root = PUBLI
     if (error.code === 'ENOENT') return false; // Existing unmanaged publications remain unchanged.
     res.writeHead(503, { 'Cache-Control': 'no-store' }); res.end('Site configuration unavailable'); return true;
   }
-  if (policy.access !== 'employee') return false;
+  if (!isEmployeeStaticPublication(policy)) return false;
   if (!await requireEmployeeSite(req, res)) return true;
   req.employeeStaticPage = true;
   return false;

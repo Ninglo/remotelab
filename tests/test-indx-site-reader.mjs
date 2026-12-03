@@ -18,9 +18,9 @@ process.env.REMOTELAB_PUBLIC_BASE_URL = 'https://index.jiujianian.dev';
 const { INDX_SITE_READER_CONFIG_DIR, PUBLIC_PAGES_DIR, API_REQUEST_LOGS_DIR } = await import('../lib/config.mjs');
 const {
   INDX_SITE_READER_EXCLUSIONS_FILE: exclusionsFile, INDX_SITE_READER_IDENTITY, INDX_SITE_READER_KEY_FILE: keyFile,
-  INDX_SITE_READER_ORIGIN, INDX_SITE_READER_OWNER,
+  INDX_SITE_READER_ORIGIN,
 } = await import('../lib/indx-site-reader.mjs');
-const { STATIC_PUBLICATION_METADATA } = await import('../lib/site-publication-policy.mjs');
+const { isStaticPublicationSlug, STATIC_PUBLICATION_METADATA } = await import('../lib/site-publication-policy.mjs');
 const { startIndxSiteReader } = await import('../chat/indx-site-reader.mjs');
 const { initApiRequestLog, closeApiRequestLog } = await import('../chat/api-request-log.mjs');
 
@@ -38,12 +38,15 @@ async function publication(slug, ownerPersonId, access = 'employee') {
   await writeFile(join(dir, 'index.html'), '<!doctype html><title>Fixture page</title><main>Owned fixture</main>');
   return dir;
 }
-const own = await publication('own', INDX_SITE_READER_OWNER);
+const own = await publication('own', 'person_fixture_publisher');
 const other = await publication('other', 'person_fixture_other');
-await publication('excluded', INDX_SITE_READER_OWNER);
-await publication('public', INDX_SITE_READER_OWNER, 'public');
+await publication('excluded', 'person_fixture_publisher');
+await publication('public', 'person_fixture_publisher', 'public');
 await publication('unmanaged', null, null);
 await publication('ownerless', undefined);
+const legacy = await publication('legacy', 'person_fixture_legacy');
+const legacyMetadata = join(legacy, STATIC_PUBLICATION_METADATA);
+await writeFile(legacyMetadata, JSON.stringify({ slug: 'legacy', ownerPersonId: 'person_fixture_legacy' }));
 await symlink(other, join(own, 'linked'));
 await symlink(join(other, 'index.html'), join(own, 'linked.html'));
 await symlink(other, join(PUBLIC_PAGES_DIR, 'linked-site'));
@@ -127,7 +130,7 @@ test('listener binds IPv4 loopback and refuses a non-loopback connection on the 
   }
 });
 
-test('only an INDX-owned employee publication is readable; HEAD emits no body or credentials', async t => {
+test('managed employee publications are readable for any owner; HEAD emits no body or credentials', async t => {
   const response = await request(ownPath, {
     headers: { Cookie: 'employee_site_session=fixture', 'X-RemoteLab-Person-Id': 'person_fixture_other' },
   });
@@ -142,18 +145,34 @@ test('only an INDX-owned employee publication is readable; HEAD emits no body or
   assert.equal(head.headers['content-length'], response.headers['content-length']);
   assert.equal(head.body, '');
   assert.equal((await request('/public-pages/own/%E4%B8%AD%E6%96%87.txt')).body, '路径正确');
+  for (const slug of ['other', 'ownerless']) {
+    assert.equal((await request(`/public-pages/${slug}/index.html`)).status, 200, slug);
+  }
   for (const [slug, status, reason] of [
-    ['other', 403, 'owner_not_allowed'], ['excluded', 403, 'site_excluded'],
-    ['public', 403, 'access_not_employee'], ['unmanaged', 403, 'unmanaged_site'],
-    ['ownerless', 403, 'owner_not_allowed'], ['missing', 404, 'site_not_found'],
+    ['excluded', 403, 'site_excluded'], ['public', 403, 'access_not_employee'],
+    ['unmanaged', 404, 'unmanaged_site'], ['missing', 404, 'site_not_found'],
   ]) {
     const denied = await request(`/public-pages/${slug}/index.html`);
     assert.equal(denied.status, status);
     assert.equal(denied.body.trim(), reason);
-    if (slug === 'other' || slug === 'excluded') t.diagnostic(`${slug}: HTTP ${status} ${reason}`);
+    if (slug === 'excluded') t.diagnostic(`${slug}: HTTP ${status} ${reason}`);
   }
   assert.equal((await request('/public-pages/own/missing.html')).status, 404);
   t.diagnostic('own: HTTP 200, body contains "Owned fixture"');
+});
+
+test('legacy access follows the core static policy after a verified employee record is backfilled', async () => {
+  const path = '/public-pages/legacy/index.html';
+  assert.equal((await request(path)).status, 403);
+  await writeFile(legacyMetadata, JSON.stringify({ slug: 'legacy', ownerPersonId: 'person_fixture_legacy', access: 'employee' }));
+  assert.equal((await request(path)).status, 200);
+});
+
+test('publication slug validation excludes dot paths through its first-character rule', () => {
+  for (const slug of ['', '.', '..', '.hidden', '../escape', 'a/b', 'UPPER', null, undefined]) {
+    assert.equal(isStaticPublicationSlug(slug), false, String(slug));
+  }
+  for (const slug of ['a', '9-start', 'a..b', 'a.b_c-d']) assert.equal(isStaticPublicationSlug(slug), true, slug);
 });
 
 test('write methods, console and preview paths, metadata, encoded traversal and symlinks are rejected', async () => {
@@ -162,8 +181,11 @@ test('write methods, console and preview paths, metadata, encoded traversal and 
     assert.equal(result.status, 405, method);
     assert.equal(result.headers.allow, 'GET, HEAD');
   }
+  for (const path of ['/api/auth/me', '/preview/own/', '/site-login', '/']) {
+    assert.equal((await request(path)).status, 404, path);
+  }
   for (const path of [
-    '/api/auth/me', '/preview/own/', '/public-pages/own/_remote_publish.json',
+    '/public-pages/own/_remote_publish.json',
     '/public-pages/own/../other/index.html', '/public-pages/own/%2e%2E/other/index.html',
     '/public-pages/own/%252e%252e/other/index.html', '/public-pages/own/%2f..%5cother/index.html',
     '/public-pages/own/%00index.html', '/public-pages/own/a//index.html',
@@ -204,7 +226,8 @@ test('CLI validates the original URL, content type and output byte limit', async
   assert.match(stdout, /Owned fixture/);
   await assert.rejects(readCli('https://unregistered.invalid' + ownPath), /registered INDX HTTPS/);
   await assert.rejects(readCli(INDX_SITE_READER_ORIGIN + '/public-pages/own/%2e%2e/other/index.html'), /registered INDX HTTPS/);
-  await assert.rejects(readCli(INDX_SITE_READER_ORIGIN + '/public-pages/other/index.html'), /HTTP 403/);
+  assert.match((await readCli(INDX_SITE_READER_ORIGIN + '/public-pages/other/index.html')).stdout, /Owned fixture/);
+  await assert.rejects(readCli(INDX_SITE_READER_ORIGIN + '/public-pages/unmanaged/index.html'), /HTTP 404/);
   await assert.rejects(readCli(INDX_SITE_READER_ORIGIN + '/public-pages/own/binary.png'), /textual response/);
   await assert.rejects(readCli(INDX_SITE_READER_ORIGIN + '/public-pages/own/large.txt'), /size limit/);
 });
@@ -238,7 +261,8 @@ test('audit writes one existing JSONL record for each request with status, bytes
     && row.responseBytes > 0 && row.denialReason === null));
   assert.ok(rows.some(row => row.slug === 'own' && row.statusCode === 200 && row.method === 'HEAD' && row.responseBytes === 0));
   for (const [method, statusCode, reason] of [
-    ['GET', 403, 'owner_not_allowed'], ['GET', 403, 'site_excluded'], ['GET', 403, 'path_not_allowed'],
+    ['GET', 403, 'access_not_employee'], ['GET', 403, 'site_excluded'], ['GET', 403, 'path_not_allowed'],
+    ['GET', 404, 'unmanaged_site'], ['GET', 404, 'path_not_found'],
     ['GET', 401, 'invalid_bearer'], ['GET', 404, 'site_not_found'], ['POST', 405, 'method_not_allowed'],
     ['CONNECT', 405, 'method_not_allowed'],
   ]) {

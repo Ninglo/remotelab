@@ -8,9 +8,9 @@ import { pipeline } from 'node:stream/promises';
 import { INDX_SITE_READER_PORT, PUBLIC_PAGES_DIR } from '../lib/config.mjs';
 import {
   INDX_SITE_READER_EXCLUSIONS_FILE, INDX_SITE_READER_HOST, INDX_SITE_READER_IDENTITY,
-  INDX_SITE_READER_KEY_FILE, INDX_SITE_READER_OWNER, parseStaticReaderPath, readIndxSiteReaderKey,
+  INDX_SITE_READER_KEY_FILE, parseStaticReaderPath, readIndxSiteReaderKey,
 } from '../lib/indx-site-reader.mjs';
-import { isStaticPublicationSlug, STATIC_PUBLICATION_METADATA } from '../lib/site-publication-policy.mjs';
+import { isEmployeeStaticPublication, isStaticPublicationSlug, STATIC_PUBLICATION_METADATA } from '../lib/site-publication-policy.mjs';
 import { startApiRequestLog } from './api-request-log.mjs';
 import { staticContentType } from './static-content-type.mjs';
 
@@ -93,6 +93,7 @@ export async function startIndxSiteReader({
     try {
       if (!await authorized(req, keyFile)) return deny(401, 'invalid_bearer', { 'WWW-Authenticate': 'Bearer' });
       if (req.method !== 'GET' && req.method !== 'HEAD') return deny(405, 'method_not_allowed', { Allow: 'GET, HEAD' });
+      if (!pathname.startsWith('/public-pages/')) return deny(404, 'path_not_found');
       const target = parseStaticReaderPath(pathname);
       if (!target) return deny(403, 'path_not_allowed');
 
@@ -108,19 +109,18 @@ export async function startIndxSiteReader({
         try {
           metadata = await openAt(site, STATIC_PUBLICATION_METADATA, FILE_FLAGS);
         } catch (error) {
-          if (MISSING_PATH.has(error.code)) return deny(403, 'unmanaged_site');
+          if (MISSING_PATH.has(error.code)) return deny(404, 'unmanaged_site');
           throw error;
         }
         let publication;
         try {
-          if (!(await metadata.stat()).isFile()) return deny(403, 'unmanaged_site');
+          if (!(await metadata.stat()).isFile()) return deny(404, 'unmanaged_site');
           publication = JSON.parse(await metadata.readFile('utf8'));
         } finally {
           await metadata.close();
         }
 
-        if (publication?.access !== 'employee') return deny(403, 'access_not_employee');
-        if (publication.ownerPersonId !== INDX_SITE_READER_OWNER) return deny(403, 'owner_not_allowed');
+        if (!isEmployeeStaticPublication(publication)) return deny(403, 'access_not_employee');
         if ((await loadExclusions(exclusionsFile)).includes(target.slug)) return deny(403, 'site_excluded');
         const filename = target.segments.at(-1)?.toLowerCase();
         if (filename === STATIC_PUBLICATION_METADATA) return deny(403, 'path_not_allowed');

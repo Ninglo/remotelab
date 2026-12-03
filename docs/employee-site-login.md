@@ -84,31 +84,29 @@ application with the configured company `tenant_key` is accepted.
 
 ## INDX service reader
 
-Give the deployment agent the INDX instance and an employee publication URL whose
-`ownerPersonId` is the INDX Bot. Enable `REMOTELAB_INDX_SITE_READER_ENABLED=1`
+Give the deployment agent the INDX instance and the URL of a managed employee
+static publication. Enable `REMOTELAB_INDX_SITE_READER_ENABLED=1`
 only for the INDX Linux chat-server at `https://index.jiujianian.dev`. The reader
 is off by default. It binds IPv4 `127.0.0.1` exclusively on
 `REMOTELAB_INDX_SITE_READER_PORT` (default `7599`, below the guest port range).
 Keep this port out of Cloudflare Tunnel and reverse-proxy origins.
 
-The independent service identity is `indx-static-site-reader`. Its single allowed
-publication owner is `person_7a8d672dc6425cc25c75ffc7`. On 2026-12-02, the
-configured `site-login.json` pointed to the `bot-2` Feishu app and the INDX
-issuer. That app's Bot info matched the Feishu identity of this Person in
-`auth.json`. The managed `public-pages/*/_remote_publish.json` records contained
-234 employee publications and zero with this owner. Publishing on behalf of a
-human Request records that human as owner, which explains why a site produced by
-the agent can still fall outside this grant. For a future publication genuinely
-owned by the INDX Bot, an unattended publisher can supply
-`--owner person_7a8d672dc6425cc25c75ffc7`. Existing publication ownership is
-preserved.
+The independent identity `indx-static-site-reader` reads files via GET and HEAD
+from this instance's managed `public-pages` storage. The publication record
+`_remote_publish.json` must specify `access: "employee"`, using the same rule as
+the core employee static gateway. The publisher records the requesting human's
+`ownerPersonId` for attribution. The service identity has its own credential and
+produces no cookies or employee headers. Public publications return 403 on the
+reader and retain their regular URLs. Unmanaged and missing paths return 404.
+Dynamic previews, console routes and publication metadata are outside scope.
 
-The listener serves static files, using GET and HEAD only, from employee
-publications with that exact owner. The service identity has its own credential
-and produces no cookies or employee headers. Previews, console routes, metadata,
-public publications and other owners are outside its scope. A request with a
-valid credential gets 403 for an ineligible site and 404 for a missing site or
-file. The existing `api-logs/YYYY-MM-DD.jsonl` records every parsed HTTP request
+For a legacy record with no `access`, first verify that its formal URL is
+covered by the employee ingress. The instance operator can then backfill
+`access: "employee"` in that record. This lets both the core gateway and the
+reader honor the verified policy. An absent field alone grants no reader
+access.
+
+The existing `api-logs/YYYY-MM-DD.jsonl` records every parsed HTTP request
 as `static_site_reader` with timestamp, service identity, slug, method, path
 without query, status, response bytes and denial reason.
 
@@ -144,11 +142,11 @@ ss -ltn '( sport = :7599 )'
 curl --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' \
   http://127.0.0.1:7599/public-pages/example/index.html
 # Expect only 127.0.0.1:7599 and HTTP 401 without a key.
-remotelab-read-own-static-site "$INDX_OWNED_PUBLICATION_URL"
-remotelab-read-own-static-site --render "$INDX_OWNED_PUBLICATION_URL"
+remotelab-read-own-static-site "$INDX_EMPLOYEE_PUBLICATION_URL"
+remotelab-read-own-static-site --render "$INDX_EMPLOYEE_PUBLICATION_URL"
 ```
 
-Set `INDX_OWNED_PUBLICATION_URL` to the actual formal HTTPS URL including the
+Set `INDX_EMPLOYEE_PUBLICATION_URL` to the actual formal HTTPS URL including the
 file path. The plain command prints the UTF-8 response text. Render mode prints
 JSON with `title` and visible `page_text`. Set `INDX_SITE_READER_PLAYWRIGHT` and
 `INDX_SITE_READER_CHROME` to installed absolute paths for the Node Playwright
