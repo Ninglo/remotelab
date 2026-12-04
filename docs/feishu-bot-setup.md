@@ -1287,6 +1287,11 @@ ambiguous sends still use the existing no-resend policy.
 Short replies retain the rendering below. Delivery notices and document comments
 keep their existing behavior. Already-delivered historical messages are not resent.
 
+In the recruiting private chat, a collaborator whose access is limited to shared
+jobs and procedures receives short usage help for greetings and general questions.
+Explicit jobs and SOP inquiries use the scoped read-only lookup, as do
+recruiting form declarations made by a collaborator with catalog access only.
+
 The model can emit ordinary Markdown. Replies with supported top-level GFM
 tables automatically become one JSON 2.0 card: Markdown prose and native table
 components retain their original order. The card fills the available width;

@@ -101,12 +101,20 @@ try {
   assert.match(await send('recruiter', '查询在招岗位'), /测试岗位/u);
   assert.equal(await send('dual', 'SOP 操作说明'), '测试 SOP');
   assert.match(await send('catalog', declaration), /测试岗位/u);
+  for (const text of ['hi 当麻', '这是啥', '你的使用教程是什么', 'hi']) {
+    const response = await send('catalog', text);
+    assert.match(response, /查询在招岗位.*招聘 SOP/u);
+    assert(response.length < 100);
+  }
+  assert.match(await send('catalog', '查询在招岗位'), /测试岗位/u);
+  assert.equal(await send('catalog', '招聘 SOP'), '测试 SOP');
   assert.deepEqual(await send('unregistered', declaration), { blocked: true });
   assert.deepEqual(calls, [
     ['workflow', 'ou_recruiter', declaration], ['workflow', 'ou_dual', declaration],
     ['workflow', 'ou_recruiter', firstRound], ['workflow', 'ou_recruiter', followUp],
     ['workflow', 'ou_dual', followUp],
-    ['service', 'recruiter', 'jobs'], ['service', 'dual', 'jobs'], ['service', 'catalog', 'jobs'],
+    ['service', 'recruiter', 'jobs'], ['service', 'dual', 'jobs'],
+    ['service', 'catalog', 'jobs'], ['service', 'catalog', 'jobs'], ['service', 'catalog', 'jobs'],
   ]);
   console.log('PASS: recruiting field replies reach the fixed Feishu workflow; catalog and SOP reads stay scoped');
 } finally {

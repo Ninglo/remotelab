@@ -128,6 +128,7 @@ export function parseInterviewQuery(text) {
 }
 
 export const INTERVIEW_QUERY_UNAVAILABLE = '面试查询服务暂时不可用，请稍后重试；无需重新授权。';
+const HR_COLLABORATION_HELP = '你好，我是当麻。在这里可以查共享招聘岗位和操作流程。发「查询在招岗位」查看岗位，发「招聘 SOP」查看操作指南。';
 
 export function restrictedInterviewOptions(runtime) {
   return { sourceRouteId: runtime.config.sourceRouteId, store: runtime.interviewConversationStore ||= createRecordStore(
@@ -187,11 +188,16 @@ export async function queryRestrictedInterview(policy, summary, { fetchImpl = fe
         tenantKey: summary.tenantKey, messageId: summary.messageId, chatType: summary.chatType, sender: summary.sender } } });
   if (denied?.blocked) return denied.reply;
   const actor = feishuHrActor(policy, summary);
-  if (policy.roles.hrPolicy && role === 'recruiting_intern' && ((!actor?.userId && !actor?.roles.includes('interviewer'))
-      || isHrCollaborationQuery(summary.messageText))) {
-    return hrCollaborationReply({endpoint:policy.roles.endpoint, credentialsPath:policy.roles.credentialsPath,
-      appId:policy.roles.appId, tenant:policy.roles.tenantKey}, actor,
-      {text:summary.messageText, options:{requestId:'feishu:'+summary.messageId}}, {fetchImpl, now:now()});
+  if (policy.roles.hrPolicy && role === 'recruiting_intern') {
+    const catalogOnly = !actor?.userId && !actor?.roles.includes('interviewer');
+    const text = summary.messageText;
+    if (isHrCollaborationQuery(text) || catalogOnly
+        && (isHrRecruitingFieldDeclaration(text) || isHrRecruitingScheduleShorthand(text))) {
+      return hrCollaborationReply({endpoint:policy.roles.endpoint, credentialsPath:policy.roles.credentialsPath,
+        appId:policy.roles.appId, tenant:policy.roles.tenantKey}, actor,
+        {text, options:{requestId:'feishu:'+summary.messageId}}, {fetchImpl, now:now()});
+    }
+    if (catalogOnly) return HR_COLLABORATION_HELP;
   }
   const recruitingParserFirst = actor?.userId && hrScopes(runtimeHrPolicy().policy, actor, 'candidate.write').length
     && (isHrRecruitingFieldDeclaration(summary.messageText) || isHrRecruitingScheduleShorthand(summary.messageText));
