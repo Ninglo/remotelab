@@ -35,6 +35,10 @@ not grant a protection/permission mutation. Existing exact legacy entries remain
 exact and require the internal trigger-delivery path. Do not add a broad
 exception for all internal tasks or all tasks created by an HR user.
 
+For a report created through Feishu, the connector checks the grant's creator
+against the identity directory and the current policy binding for the same
+route, tenant and app.
+
 Denial metadata retains the task title, trigger/schedule/occurrence and verified
 creator attribution so the observer can identify an automated request without
 guessing from its Session owner. A refused scheduled Request is a failed

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setIsolatedTestHome } from './isolate-test-environment.mjs';
@@ -9,8 +9,10 @@ setIsolatedTestHome(root);
 const { requests } = await import('../chat/requests.mjs');
 const { buildAutomationAttribution, automationTextHash, automationDeliveryHash } = await import('../lib/automation-attribution.mjs');
 const { authorizeRoleDelivery } = await import('../connectors/feishu/delivery-access.mjs');
+const { CONFIG_DIR } = await import('../lib/config.mjs');
+const { updateAuthDocument } = await import('../lib/auth-config.mjs');
 const { processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
-const { claimSourceDelivery, completeSourceDelivery, failSourceDelivery,
+const { claimSourceDelivery, completeSourceDelivery, enqueueSourceDelivery, failSourceDelivery,
   resolveSourceDelivery, getSourceDelivery, listSourceDeliveryIssues } = await import('../chat/source-deliveries.mjs');
 const policyPath = join(root, 'policy.json'), configPath = join(root, 'guard.json');
 process.env.REMOTELAB_REQUEST_ACCESS_GUARD = configPath;
@@ -145,5 +147,62 @@ try {
     assert.equal(await processSourceDeliveryOnce(connector(), helpers), null);
     assert.equal(sends, 1);
   }
+  const feishuIdentity = 'identity_feishu';
+  const feishuTrigger = { ...trigger, id: 'trg_feishu', scheduleId: 'sch_feishu', createdByIdentityId: feishuIdentity };
+  const feishuGrant = { ...grant, id: feishuTrigger.scheduleId, identityId: feishuIdentity };
+  await updateAuthDocument(auth => {
+    auth.people.push({ id: 'person', name: 'Synthetic author', credentials: [], identities: [
+      { id: feishuIdentity, kind: 'feishu', realm: 'fixture', subjectId: 'ou_hr' },
+    ] });
+  });
+  await savePolicy(policy);
+  await saveConfig({ ...config, allowPairs: [['person', feishuIdentity]], automations: [feishuGrant] });
+  const attribution = await buildAutomationAttribution(feishuTrigger, feishuTrigger.text, plan);
+  const feishuRecord = await requests.accept({
+    sessionId: 'execution', requestId: 'trigger:trg_feishu', text: feishuTrigger.text,
+    options: { requestId: 'trigger:trg_feishu', internalOperation: 'trigger_delivery', triggerId: 'trg_feishu',
+      scheduleId: 'sch_feishu', occurrenceId: feishuTrigger.occurrenceId, automationAttribution: attribution },
+    releaseWithoutExecution: true, result: { state: 'completed', payload: { text: 'Verified report' } },
+    plans: [{ ...plan, kind: 'content', text: 'Verified report', triggerId: 'trg_feishu',
+      scheduleId: 'sch_feishu', occurrenceId: feishuTrigger.occurrenceId }],
+  });
+  assert.equal((await authorizeRoleDelivery(runtime(), feishuRecord.record.deliveries[0]))?.role, 'automation');
+  const key = '0'.repeat(24);
+  const sourcePlan = { ...plan, target: { ...plan.target, messageId: 'om_source' } };
+  const sourceRequestId = 'feishu:om_source';
+  const original = await requests.accept({ sessionId: 'source', requestId: sourceRequestId, text: 'Confirm automation',
+    options: { feishuConnectorAuthenticated: true, viewPersonId: 'person', initiatedByIdentityId: feishuIdentity,
+      sourceContext: { connector: 'feishu', sourceRouteId: 'fixture', chatId: 'oc_hr', tenantKey: 'tenant',
+        sender: { openId: 'ou_hr', senderType: 'user' } } } });
+  const recordPath = join(CONFIG_DIR, 'automation-confirmations', `${key}.json`);
+  await mkdir(join(CONFIG_DIR, 'automation-confirmations'), { recursive: true });
+  const cardRecord = { sourceSessionId: 'source', executionSessionId: 'execution', sourceRequestId,
+    identityId: feishuIdentity, personId: 'person', ownerOpenId: 'ou_hr', sourcePlan,
+    entryPlan: { ...plan, target: { ...plan.target, conversationKind: 'thread', replyInThread: true } } };
+  const saveCard = card => writeFile(recordPath, JSON.stringify(card));
+  await saveCard(cardRecord);
+  const restrictedRuntime = () => ({ config: { ...runtime().config,
+    // This fixture uses the connector's role matcher with app and tenant set explicitly.
+    accessPolicy: { mode: 'roles', roles: { appId: 'cli_test', tenantKey: 'tenant',
+      hrOpenIds: ['ou_hr'], interviewerOpenIds: [] } } } });
+  const queueCard = (surface, targetPlan, sessionId) => enqueueSourceDelivery({
+    sessionId, responseId: `automation-card:${key}:${surface}:1`, sourceDelivery: targetPlan,
+    text: 'Automation card', automationControl: { key, surface },
+  });
+  const sourceCard = await queueCard('source', sourcePlan, 'source');
+  const entryCard = await queueCard('entry', cardRecord.entryPlan, 'execution');
+  assert.equal((await authorizeRoleDelivery(restrictedRuntime(), sourceCard))?.role, 'hr');
+  assert.equal(await authorizeRoleDelivery(restrictedRuntime(), entryCard), null);
+  await saveCard({ ...cardRecord, confirmedAt: new Date().toISOString() });
+  assert.equal((await authorizeRoleDelivery(restrictedRuntime(), entryCard))?.role, 'hr');
+  for (const altered of [
+    { ...sourceCard, target: { ...sourceCard.target, chatId: 'oc_altered' } },
+    { ...sourceCard, target: { ...sourceCard.target, chatType: 'group' } },
+    { ...sourceCard, memoryReview: { key } },
+    { ...sourceCard, responseId: 'absent' },
+  ]) assert.equal(await authorizeRoleDelivery(restrictedRuntime(), altered), null);
+  await requests.mutate(original.record.key, current => ({ ...current,
+    options: { ...current.options, feishuConnectorAuthenticated: false } }));
+  assert.equal(await authorizeRoleDelivery(restrictedRuntime(), sourceCard), null);
   console.log('PASS: exact scheduled Feishu delivery, live-role and expiry checks, receipt replay without resend, and visible policy failures.');
 } finally { delete process.env.REMOTELAB_REQUEST_ACCESS_GUARD; await rm(root, { recursive: true, force: true }); }

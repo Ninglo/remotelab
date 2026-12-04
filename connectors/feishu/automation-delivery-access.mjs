@@ -4,6 +4,7 @@ import { canonicalJson } from '../../lib/durable-records.mjs';
 import { automationDeliveryHash, matchingAutomationGrant } from '../../lib/automation-attribution.mjs';
 import { loadConfiguredHrPolicy, resolveHrActor, authorizeHr } from '../../lib/hr-policy.mjs';
 import { isFinalAnswerDelivery } from '../../lib/reply-deliveries.mjs';
+import { findIdentity, loadAuthDocument } from '../../lib/auth-config.mjs';
 
 export function isScheduledReportDelivery(delivery) {
   return Boolean(delivery.scheduleId && delivery.triggerId && delivery.kind === 'content'
@@ -39,8 +40,17 @@ export async function authorizeAutomationDelivery(runtime, delivery) {
   })) return null;
   // The live policy remains authoritative even while an exact grant exists.
   const policy = await loadConfiguredHrPolicy(config);
-  const actor = resolveHrActor(policy, { viewPersonId: grant.personId,
+  let actor = resolveHrActor(policy, { viewPersonId: grant.personId,
     initiatedByIdentityId: grant.identityId }, config.hrInstance);
+  if (!actor) {
+    const owner = findIdentity(await loadAuthDocument({ persistMigration: false }), grant.identityId);
+    if (owner?.person.id !== grant.personId || owner.identity.kind !== 'feishu'
+        || owner.identity.realm !== delivery.sourceRouteId) return null;
+    actor = resolveHrActor(policy, { feishuConnectorAuthenticated: true, sourceContext: {
+      connector: 'feishu', sourceRouteId: delivery.sourceRouteId, tenantKey: delivery.target.tenantKey,
+      appId: runtime.config.appId, sender: { openId: owner.identity.subjectId, senderType: 'user' },
+    } }, config.hrInstance);
+  }
   if (!authorizeHr(policy, actor, 'hr.read') || !actor.bindings.some(binding =>
     binding.kind === 'feishu' && binding.route === delivery.sourceRouteId
     && binding.tenant === delivery.target.tenantKey

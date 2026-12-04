@@ -1013,8 +1013,10 @@ export async function handleControlRoutes({
     try {
       const payload = JSON.parse(await readBody(req, 1024 * 1024));
       if (payload.automationControl?.surface === 'renewal') throw new Error('Schedule renewal delivery is internal');
-      if (payload.reaction && authSession?.authKind !== 'service') {
-        writeJson(res, 403, { error: 'Connector service authentication required for reactions' });
+      if ((payload.reaction || payload.automationControl) && authSession?.authKind !== 'service') {
+        writeJson(res, 403, { error: payload.automationControl
+          ? 'Connector service authentication required for automation cards'
+          : 'Connector service authentication required for reactions' });
         return true;
       }
       writeJson(res, 202, { delivery: await enqueueSourceDelivery(payload) });
