@@ -193,8 +193,11 @@ scoped to `/`. Static pages, previews and research internal APIs share it on the
 same instance domain. The existing `qianyan-identity.json` durable store is reused.
 Old path-scoped research cookies upgrade through the existing research identity
 endpoint without another Feishu prompt. Valid sessions renew to 30 days at most
-once per day; normal requests and renewal do not call Feishu. Restarting the
-service preserves sessions. Logout removes the server-side session.
+once per day; normal requests and renewal do not call Feishu. Each site's login
+status check synchronizes its browser cookie to the current shared expiry,
+including renewals on another host, without writing the session again. A host's
+cookie can only be updated while that host is visited. Restarting the service
+preserves sessions. Logout removes the server-side session.
 
 Without `sso.issuerOrigin`, reuse is limited to one hostname. With it, the registered
 independent hosts use the cross-domain flow below. A different browser/profile

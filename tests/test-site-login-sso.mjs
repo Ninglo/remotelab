@@ -68,6 +68,8 @@ const request = (origin, path, { headers = {}, method = 'GET', body } = {}) => n
   }); req.on('error', reject); req.end(body);
 });
 const cookie = response => response.headers.getSetCookie().map(value => value.split(';')[0]).filter(value => !value.endsWith('=')).join('; ');
+const sessionMaxAge = response => Number(response.headers.getSetCookie().find(value => value.startsWith('employee_site_session='))?.match(/; Max-Age=(\d+)/)?.[1]);
+const day = 86400_000;
 const next = response => new URL(response.headers.get('location'), issuer);
 async function authorizeDevice() {
   const pending = await request(issuer, '/api/site-login/start', { method: 'POST', headers: { Origin: issuer } });
@@ -75,6 +77,7 @@ async function authorizeDevice() {
   now += 5000;
   const result = await request(issuer, '/api/site-login/poll', { headers: { Cookie: cookie(pending) } });
   assert.equal((await result.clone().json()).state, 'connected');
+  assert.equal(sessionMaxAge(result), 30 * 86400, 'Feishu confirmation issues a 30-day cookie');
   return cookie(result);
 }
 async function start(origin = first, target = '/ui#platform?run=historical') {
@@ -129,7 +132,22 @@ try {
   const future = 'https://new.sso.test'; hosts[new URL(future).host] = hosts[new URL(first).host];
   const futureFlow = await start(future);
   assert.equal((await callback(await grant(futureFlow, session), futureFlow.binding)).status, 303, 'new registered host joins without another client list');
-  assert.equal(providerCalls, baseline, 'cross-domain transfers never repeat Feishu authorization');
+  // The browser holds separate cookie expiry times even though the login is shared.
+  now += 2 * day;
+  const refreshed = await request(first, '/ui', { headers: { Cookie: session } });
+  assert.equal(sessionMaxAge(refreshed), 30 * 86400);
+  const statePath = join(root, 'qianyan-identity.json');
+  const renewedState = await readFile(statePath, 'utf8');
+  now += 60000;
+  const issuerStatus = await request(issuer, '/api/site-login/me', { headers: { Cookie: session } });
+  assert.equal(issuerStatus.status, 200);
+  assert.equal(cookie(issuerStatus), session, 'a visited host catches up with the renewed session');
+  assert.equal(sessionMaxAge(issuerStatus), 30 * 86400 - 60, 'cookie follows the existing server deadline, not a new one');
+  const returning = await request(second, '/api/site-login/me', { headers: { Cookie: session } });
+  assert.equal(sessionMaxAge(returning), 30 * 86400 - 60, 'other visited hosts get the same deadline');
+  assert.equal(await readFile(statePath, 'utf8'), renewedState, 'cookie synchronization does not write session state');
+  assert.equal((await request(first, '/video', { headers: { Cookie: session } })).headers.get('set-cookie'), null, 'assets do not reissue fresh cookies');
+  assert.equal(providerCalls, baseline, 'cross-domain transfers and cookie renewal never repeat Feishu authorization');
   const revoked = await start(), revokedCode = await grant(revoked, session);
   assert.equal((await request(second, '/api/site-login/logout', { method: 'POST', headers: { Origin: second, Cookie: session } })).status, 200);
   assert.equal((await callback(revokedCode, revoked.binding)).status, 400, 'logout invalidates an outstanding grant');

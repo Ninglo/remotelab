@@ -47,14 +47,14 @@ export function createEmployeeSiteAccess(identity = employeeSiteIdentity, remote
   await authenticateBearerToken(req); return getAuthSession(req);
 }) {
   const resolved = new WeakMap();
-  return async (req, res) => {
+  return async (req, res, renewalOptions) => {
     if (!resolved.has(req)) resolved.set(req, (async () => {
       const remote = await remoteSession(req);
       // A server credential is not an employee browser login.
       const person = await identity.member(req, remote?.authKind === 'service' ? null : remote);
       if (person) {
         try {
-          const renewed = await identity.renew(req, person);
+          const renewed = await identity.renew(req, person, renewalOptions);
           if (renewed) res.setHeader('Set-Cookie', renewed);
         } catch { console.error('Employee login renewal failed; retaining this request’s verified identity'); }
       }

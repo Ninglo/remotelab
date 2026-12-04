@@ -75,7 +75,7 @@ export function createSiteSsoHandler({ identity, personFor, configDir = CONFIG_D
         const key = 'request:' + digest(id), pending = await get(key);
         if (!pending || pending.expiresAt <= now() || pending.issuer !== cfg.issuerOrigin
           || !Object.hasOwn(await loadHosts(), new URL(pending.origin).hostname)) throw Error('Expired login request');
-        const person = await personFor(req, res);
+        const person = await personFor(req, res, { syncCookie: true });
         if (!person) {
           redirect('/site-login?returnTo=' + encodeURIComponent(prefix + 'authorize?request=' + id)); return true;
         }

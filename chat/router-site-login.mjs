@@ -47,7 +47,7 @@ export function createSiteLoginHandler({ identity = employeeSiteIdentity, person
       if (action === 'logout') {
         res.setHeader('Set-Cookie', await identity.logout(req)); send(200, { state: 'signed_out' }); return true;
       }
-      const person = await personFor(req, res);
+      const person = await personFor(req, res, { syncCookie: action === 'me' });
       if (person) { send(200, { state: 'connected', person }); return true; }
       if (action === 'me') { send(401, { error: '请使用飞书员工身份登录' }); return true; }
       const restart = new URL(req.url, 'http://localhost').searchParams.get('restart') === '1';
