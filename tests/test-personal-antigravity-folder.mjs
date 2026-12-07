@@ -5,7 +5,50 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { folderCwd, pairFolder, readPairedFolder } from '../scripts/personal-antigravity-device.mjs';
+import { configureContextTool, writePairedFile, folderCwd, pairFolder, readPairedFolder } from '../scripts/personal-antigravity-device.mjs';
+
+test('only an edit-enabled pairing can create or replace a unique passage', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'index-edit-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const docs = join(tmp, 'docs');
+  const profile = join(tmp, 'profile');
+  await Promise.all([mkdir(docs), mkdir(profile)]);
+  const folder = await pairFolder(docs, profile);
+  const edit = { ...folder, editable: true };
+  const create = { path: '说明.txt', text: '第一版\n尾行' };
+  await assert.rejects(writePairedFile(folder, create));
+  assert.ok((await writePairedFile(edit, create)).created);
+  await assert.rejects(writePairedFile(edit, create), { code: 'EEXIST' });
+  assert.ok((await writePairedFile(edit, { ...create, oldText: '第一版', text: '第二版' })).edited);
+  await assert.rejects(writePairedFile(edit, { ...create, oldText: '第一版' }));
+  assert.equal((await readPairedFolder(folder, { path: create.path })).text, '第二版\n尾行');
+  await symlink(profile, join(docs, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(join(profile, 'outside'), '原文');
+  await link(join(profile, 'outside'), join(docs, 'hardlink'));
+  for (const path of ['../profile/x', 'link/x', join(profile, 'x')]) {
+    await assert.rejects(writePairedFile(edit, { path, text: 'new' }));
+  }
+  await assert.rejects(writePairedFile(edit, { path: 'hardlink', oldText: '原文', text: 'new' }));
+  await assert.rejects(access(join(profile, 'x')), { code: 'ENOENT' });
+  await rename(docs, docs + '-moved');
+  await mkdir(docs);
+  await assert.rejects(writePairedFile(edit, create));
+});
+
+test('CLI empty config can be used once while another worker or a configured profile is preserved', async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'index-config-'));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const dir = join(tmp, '.gemini', 'config');
+  await mkdir(dir, { recursive: true });
+  const config = join(dir, 'mcp_config.json');
+  await writeFile(config, '');
+  const configure = () => configureContextTool(tmp, 'https://example.invalid/', { id: 'job' }, 'fixture', null, '', null);
+  const release = await configure();
+  await assert.rejects(configure(), { code: 'EEXIST' });
+  await release();
+  await writeFile(config, '{"mcpServers":{}}');
+  await assert.rejects(configure(), { code: 'EEXIST' });
+});
 
 test('local folder selection, bounded reads and workspace lifecycle', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'index-folder-'));

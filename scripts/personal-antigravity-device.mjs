@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { access, chmod, lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -32,6 +32,17 @@ const folderTool = {
     properties: { path: { type: 'string', maxLength: 4096 }, offset: { type: 'integer', minimum: 0 } },
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: { 'antigravity/alwaysLoad': true },
+};
+
+const writeTool = {
+  name: 'write_paired_file',
+  description: 'Create a UTF-8 file in an existing paired folder, or edit an existing file by replacing one exact unique passage. Omit oldText to create. For an edit, read the file and supply oldText verbatim. Paths are relative to the paired folder.',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['path', 'text'],
+    properties: { path: { type: 'string', maxLength: 4096 }, text: { type: 'string' }, oldText: { type: 'string' } },
+  },
+  annotations: { readOnlyHint: false, openWorldHint: false },
   _meta: { 'antigravity/alwaysLoad': true },
 };
 
@@ -143,15 +154,20 @@ export async function folderCwd(folder, scratch) {
   }
 }
 
-export async function readPairedFolder(folder, args, expectedFile) {
-  await checkFolder(folder);
-  const { path, offset = 0 } = args || {};
+function pairedPath(folder, path) {
   if (typeof path !== 'string' || !path || path.length > 4096 || isAbsolute(path)
-      || /[:\x00-\x1f]/.test(path) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('路径或偏移无效。');
+      || /[:\x00-\x1f]/.test(path)) throw new Error('路径无效。');
   const parts = path.split(/[\\/]/);
   if (parts.some(s => s === '..' || (s && s !== '.' && (/[ .]$/.test(s)
       || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s))))) throw new Error('仅支持目录内的相对路径。');
-  const target = resolve(folder.root, ...parts);
+  return resolve(folder.root, ...parts);
+}
+
+export async function readPairedFolder(folder, args, expectedFile) {
+  await checkFolder(folder);
+  const { path, offset = 0 } = args || {};
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('偏移无效。');
+  const target = pairedPath(folder, path);
   if (!within(folder.root, target) || await realpath(target) !== target) throw new Error('不能跟随符号链接或目录联接。');
   const before = await lstat(target, { bigint: true });
   if (expectedFile && (String(before.dev) !== expectedFile.dev || String(before.ino) !== expectedFile.ino)) throw new Error('日志文件已更换，请重新选择。');
@@ -190,13 +206,84 @@ export async function readPairedFolder(folder, args, expectedFile) {
   } finally { await handle.close(); }
 }
 
+export async function writePairedFile(folder, { path, text, oldText } = {}) {
+  if (folder?.editable !== true || typeof text !== 'string'
+      || (oldText !== undefined && typeof oldText !== 'string')) throw new Error('没有编辑授权或参数无效。');
+  await checkFolder(folder);
+  const target = pairedPath(folder, path);
+  const parent = dirname(target);
+  if (target === folder.root || !within(folder.root, target) || await realpath(parent) !== parent) {
+    throw new Error('请选择资料目录内已有文件夹中的文件。');
+  }
+
+  // Anchor mutations to the opened parent on Linux. Revalidate its identity on
+  // every platform before publishing new content, including network mounts.
+  const parentInfo = await lstat(parent, { bigint: true });
+  const dir = process.platform === 'linux' ? await open(parent, 'r') : null;
+  const anchor = dir ? '/proc/self/fd/' + dir.fd : parent;
+  const dest = join(anchor, basename(target));
+  const checkParent = async () => {
+    await checkFolder(folder);
+    const current = await stat(anchor, { bigint: true });
+    if (current.dev !== parentInfo.dev || current.ino !== parentInfo.ino || await realpath(anchor) !== parent
+        || await realpath(parent) !== parent) throw new Error('所在目录已更换。');
+  };
+  try {
+    await checkParent();
+    if (oldText === undefined) {
+      const file = await open(dest, 'wx', 0o600);
+      try {
+        await checkParent();
+        await file.writeFile(text, 'utf8');
+      } catch (error) {
+        const mine = await file.stat({ bigint: true });
+        const entry = await lstat(dest, { bigint: true });
+        if (mine.dev === entry.dev && mine.ino === entry.ino) await rm(dest);
+        throw error;
+      } finally { await file.close(); }
+      return { path, created: true, bytes: Buffer.byteLength(text) };
+    }
+    const original = await lstat(dest, { bigint: true });
+    if (!original.isFile() || original.nlink !== 1n) throw new Error('请选择普通文本文件。');
+    // Open for writing before replacement to respect the OS file permission.
+    const file = await open(dest, 'r+');
+    let content;
+    try {
+      const current = await file.stat({ bigint: true });
+      if (current.ino !== original.ino || current.dev !== original.dev || current.nlink !== 1n) throw new Error('文件已更换。');
+      if (current.size > 32n * 1024n * 1024n) throw new Error('单个文本文件编辑上限为 32 MiB。');
+      content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.readFile());
+    } finally { await file.close(); }
+    const at = content.indexOf(oldText);
+    if (at < 0 || (!oldText && content) || (oldText && content.indexOf(oldText, at + 1) !== -1)) {
+      throw new Error('原文没有唯一匹配，请重新读取文件后再修改。');
+    }
+    const updated = content.slice(0, at) + text + content.slice(at + oldText.length);
+    const temp = join(anchor, '.index-' + randomUUID() + '.tmp');
+    const output = await open(temp, 'wx', 0o600);
+    try {
+      try {
+        await output.writeFile(updated, 'utf8');
+        await output.chmod(Number(original.mode & 0o777n));
+      } finally { await output.close(); }
+      await checkParent();
+      const latest = await lstat(dest, { bigint: true });
+      if (latest.ino !== original.ino || latest.dev !== original.dev || latest.ctimeNs !== original.ctimeNs) {
+        throw new Error('文件已改变，请重新读取后再修改。');
+      }
+      await rename(temp, dest);
+    } finally { await rm(temp, { force: true }); }
+    return { path, edited: true, bytes: Buffer.byteLength(updated) };
+  } finally { await dir?.close(); }
+}
+
 // Match only the owner's explicit command in a private web request. Scope all
 // paths, including pasted absolute Windows paths, to the paired directory.
 export async function folderCommand(prompt, folder) {
   const [line, ...rest] = prompt.trim().split(/\r?\n/);
   const match = /^(列出本机目录|读取本机文件)(?:[ \t]+--offset=(\d+))?(?:[ \t]+(.+))?$/.exec(line);
   if (!match) return null;
-  if (!folder) return { response: '本次连接没有选资料目录。请重新连接，在「只读资料目录」处输入文件所在的文件夹。' };
+  if (!folder) return { response: '本次连接没有选资料目录。请重新连接，在「本机资料目录」处输入文件所在的文件夹。' };
   const [, command, cursor, supplied] = match;
   const list = command === '列出本机目录';
   let path = supplied?.trim().replace(/^"(.*)"$/, '$1') || (list ? '.' : '');
@@ -242,7 +329,7 @@ async function installedAgy() {
 
 const baseDeny = ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)'];
 function availableTools(folder, history) {
-  return [contextTool, ...(folder ? [folderTool] : []), ...(history ? [historyTool] : [])];
+  return [contextTool, ...(folder ? [folderTool] : []), ...(folder?.editable === true ? [writeTool] : []), ...(history ? [historyTool] : [])];
 }
 
 function settings(contextToken, folder, history) {
@@ -294,6 +381,16 @@ async function runIndexContextMcp() {
       } catch {
         result = { isError: true, content: [{ type: 'text', text: '无法读取已选日志，请核对偏移或重新选择文件。' }] };
       }
+    } else if (method === 'tools/call' && folder?.editable === true && params?.name === writeTool.name) {
+      try {
+        const saved = await writePairedFile(folder, params.arguments);
+        result = { content: [{ type: 'text', text: JSON.stringify(saved) }] };
+      } catch (error) {
+        const reason = { EEXIST: '文件已存在。请读取原文并提供 oldText。',
+          ENOENT: '文件或所在目录不存在。', EACCES: '本机账户没有写入权限。', EPERM: '操作系统拒绝写入。',
+          ERR_ENCODING_INVALID_ENCODED_DATA: '文件不是 UTF-8 文本。' }[error.code];
+        result = { isError: true, content: [{ type: 'text', text: reason || (error.code || error.message) }] };
+      }
     } else if (method === 'tools/call' && folder && params?.name === folderTool.name) {
       try {
         const data = await readPairedFolder(folder, params.arguments);
@@ -322,13 +419,13 @@ async function runIndexContextMcp() {
   }
 }
 
-async function configureContextTool(profile, endpoint, job, contextToken, folder, receipt, history) {
+export async function configureContextTool(profile, endpoint, job, contextToken, folder, receipt, history) {
   if (!contextToken) return;
   // Older Antigravity CLIs discover this server only in the isolated profile's
   // global MCP configuration. An existing configuration belongs to its owner.
   const config = join(profile, '.gemini', 'config', 'mcp_config.json');
   await mkdir(dirname(config), { mode: 0o700, recursive: true });
-  await writeFile(config, JSON.stringify({
+  const body = JSON.stringify({
     mcpServers: {
       [contextServer]: {
         command: process.execPath,
@@ -337,8 +434,34 @@ async function configureContextTool(profile, endpoint, job, contextToken, folder
           INDEX_PAIRED_HISTORY: history ? JSON.stringify(history) : '', INDEX_TOOL_LIST_RECEIPT: receipt, INDEX_PAIRED_FOLDER: folder ? JSON.stringify(folder) : '' },
       },
     },
-  }), { mode: 0o600, flag: 'wx' });
-  return config;
+  });
+  const lock = config + '.index-lock';
+  await writeFile(lock, '', { mode: 0o600, flag: 'wx' });
+  try {
+    try {
+      await writeFile(config, body, { mode: 0o600, flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      // Some CLI versions leave a zero-byte placeholder after login or models.
+      // Never overwrite an existing configuration or follow a linked file.
+      const info = await lstat(config, { bigint: true });
+      if (!info.isFile() || info.size !== 0n || info.nlink !== 1n) throw error;
+      const handle = await open(config, 'r+');
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (opened.ino !== info.ino || opened.dev !== info.dev || opened.size !== 0n || opened.nlink !== 1n) throw error;
+        await handle.chmod(0o600);
+        await handle.writeFile(body);
+      } finally { await handle.close(); }
+    }
+  } catch (error) {
+    await rm(lock, { force: true });
+    throw error;
+  }
+  return async () => {
+    try { await rm(config, { force: true }); }
+    finally { await rm(lock, { force: true }); }
+  };
 }
 
 function excerpt(value, limit) {
@@ -487,10 +610,13 @@ async function main() {
     if (!/^[A-Za-z0-9_-]{32}$/.test(code)) throw new Error('连接码格式无效。');
     let folder;
     while (folder === undefined) {
-      const folderInput = await tty.question('本次连接可选一个只读资料目录。输入文件所在的文件夹路径；其文件名和文本可按你的私人会话请求发送给 Index 和 Google。直接回车跳过：', { signal: stop.signal });
+      const folderInput = await tty.question('本次连接可选一个本机资料目录。输入文件夹路径，下一步可选择允许编辑。其文件名和文本可按你的私人会话请求发送给 Index 和 Google。直接回车跳过：', { signal: stop.signal });
       try { folder = await pairFolder(folderInput, profile); }
       catch (error) { console.warn(error.message); }
     }
+    const editFolder = folder && (await tty.question(
+      '允许你在 Index 网页私聊中使用本机 Gemini 新建和修改此目录的文件？输入 edit 允许编辑，直接回车保持只读：',
+      { signal: stop.signal })).trim().toLowerCase() === 'edit';
     let history;
     while (history === undefined) {
       const selectedLog = await tty.question('可选：把一条本机 Antigravity 旧会话提供给 Index 私聊。输入会话 ID（至少前 8 位）或导出的 TXT/JSONL 路径，回车跳过。读取的记录可发送给 Index 和 Google：', { signal: stop.signal });
@@ -499,7 +625,7 @@ async function main() {
     }
     console.log('从 Index 网页私聊发起的新运行会把工具名、参数及结果保存在对应会话中。');
     const agy = folder ? await installedAgy() : 'agy';
-    if (folder) console.log('本次连接的只读目录：' + JSON.stringify(folder.root));
+    if (folder) console.log((editFolder ? '本次连接的可编辑目录：' : '本次连接的只读目录：') + JSON.stringify(folder.root));
     const mode = await tty.question(
       '输入 y 开启本次连接的日常模式。你在 Index 网页私人会话主动选用「Antigravity · 个人 Google」时，本机将直接用你的 Google 额度执行，并可按需把你有权查看的 Index 摘录发送给 Google。直接回车则逐条确认：',
       { signal: stop.signal });
@@ -530,6 +656,7 @@ async function main() {
       let result = { error: '本机用户未确认这次请求。' };
       if (approved) {
         let contextConfig;
+        let activeFolder;
         const receipt = join(work, randomUUID() + '.tools-listed');
         try {
           const { contextToken } = await call('start', { id: job.id });
@@ -541,20 +668,25 @@ async function main() {
           } else if (historyRequest) {
             result = await historyReply(activeHistory, Number(historyRequest[1] || 0));
           } else {
-            const activeFolder = contextToken ? folder : null;
-            const cwd = await folderCwd(activeFolder, work);
+            activeFolder = contextToken && folder
+              ? { ...folder, editable: editFolder === true && job.runDetails === true } : null;
+            // Editable folders may contain CLI startup configuration written by a previous turn.
+            const cwd = editFolder ? work : await folderCwd(activeFolder, work);
             contextConfig = await configureContextTool(profile, endpoint, job, contextToken, activeFolder, receipt, activeHistory);
             if (!contextToken) console.log('本次请求没有私人上下文授权，未提供 Index 或资料目录工具。');
             const userPrompt = file?.prompt || job.prompt;
             let prompt = contextConfig
               ? userPrompt + '\n\n[当前会话可按需使用 Index 上下文查询工具。涉及已有项目、工作或历史对话时，可调用工具查证并引用来源。]'
               : userPrompt;
-            if (activeFolder) prompt += '\n[本次已绑定只读资料目录。列目录或读取文件请用 read_paired_folder，从相对路径 . 开始。]';
+            if (activeFolder?.editable) prompt += '\n[已授权本机资料目录。用 read_paired_folder 读取，用 write_paired_file 新建或修改，路径相对于所选目录。]';
+            else if (activeFolder) prompt += '\n[本次已绑定只读资料目录。列目录或读取文件请用 read_paired_folder，从相对路径 . 开始。]';
             if (activeHistory) prompt += '\n[本机已选一条历史会话。核对旧会话的工具、命令或文件时，用 read_antigravity_history 分页读取实际记录。]';
-            const args = ['--disable-slash-commands', '--mode', 'plan', '--settings', settings(contextToken, activeFolder, activeHistory),
+            const args = ['--disable-slash-commands', '--mode', activeFolder?.editable ? 'accept-edits' : 'plan', '--settings', settings(contextToken, activeFolder, activeHistory),
               ...(file ? ['--input-format', 'stream-json'] : ['--print', prompt]), '--output-format', job.runDetails ? 'stream-json' : 'json'];
-            const threadKey = job.session + (activeFolder ? ':folder' : ':plain') + (activeHistory ? ':history' : '');
+            const threadKey = job.session + (activeFolder?.editable ? ':edit' : activeFolder ? ':folder' : ':plain') + (activeHistory ? ':history' : '');
             if (job.fresh) {
+              conversations.delete(job.session + ':edit');
+              conversations.delete(job.session + ':edit:history');
               conversations.delete(job.session + ':plain');
               conversations.delete(job.session + ':folder');
               conversations.delete(job.session + ':plain:history');
@@ -598,10 +730,10 @@ async function main() {
           if (contextConfig) {
             const listed = await stat(receipt).then(info => info.isFile(), () => false);
             console.log(listed
-              ? 'agy 已请求工具列表：' + availableTools(folder, job.runDetails && history).map(tool => tool.name).join('、')
+              ? 'agy 已请求工具列表：' + availableTools(activeFolder, job.runDetails && history).map(tool => tool.name).join('、')
               : '本次未观察到 agy 请求 Index 工具列表。');
             await rm(receipt, { force: true });
-            await rm(contextConfig, { force: true });
+            await contextConfig();
           }
         }
       }
