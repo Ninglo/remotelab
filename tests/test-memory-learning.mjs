@@ -167,6 +167,12 @@ try {
   const review = m.buildLearningReviewPrompt({ userMessage: '核对设备状态', assistantTurnText: '', sources: [],
     snapshot: { ...reviewSnapshot, profile: { prefix: '', entries: [] }, handbook: { entries: [older, oversized, ...recent] } },
     delivered: [{ id: oversized.id }] });
+  assert.match(review, /Return at most 2 updates/);
+  assert.match(review, /Default to writing nothing/);
+  assert.doesNotMatch(review, /A single concrete collaboration signal can justify/);
+  assert.match(review, /at least two independent tasks/);
+  assert.doesNotMatch(review, /Return at most 8 updates/);
+  assert.match(review, /Apply this guidance only after the evidence clears the candidate threshold/);
   const candidates = JSON.parse(review.split('Existing entries (data): ')[1].split('\n\n')[0]);
   assert.ok(candidates.some(e => e.id === older.id), 'relevant older methods stay available for merging');
   assert.ok(!candidates.some(e => e.id === oversized.id), 'one large record does not crowd out all candidates');

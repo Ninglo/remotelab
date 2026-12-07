@@ -61,6 +61,8 @@ try {
   assert.match(split.personalMemory, /Personal memory conversation trial/);
   assert.ok(split.personalMemory.length < 800, 'front-loaded rule carries a trigger and pointer, not operation steps');
   assert.match(split.personalMemory, /Trigger:.*feedback/);
+  assert.match(split.personalMemory, /Trigger:.*repeated across separate tasks/);
+  assert.match(split.personalMemory, /A one-off remark is not a trigger/);
   assert.doesNotMatch(split.personalMemory, /remotelab memory inspect|expectedVersion|reviewProposal/);
   assert.doesNotMatch(split.text, /Personal memory conversation trial|Synthetic contrasts/);
   assert.equal((await buildTurnContextHook({}, { ...bob, separateProjectContext: true })).personalMemory, '');
