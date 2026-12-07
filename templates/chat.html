@@ -131,6 +131,7 @@
             <div id="monitoringSessions" aria-live="polite"></div>
 
           </div>
+          <section class="monitoring-summary-panel"><h3>自动化巡检</h3><p>查看周期任务的用途、发起人、调度规则与累计 Token。</p><a href="/?tab=tasks&amp;monitor=automations&amp;inventory=1">打开自动化巡检 →</a></section>
           <section id="monitorRecentErrors" class="monitoring-summary-panel recent-errors" hidden></section>
           <section id="monitoringResourcePanel" class="monitoring-summary-panel"><div id="monitoringResourceAttention" aria-live="polite"></div><div id="monitoringContent" aria-live="polite"></div></section>
         </section>
@@ -152,6 +153,7 @@
         </section>
         <section id="monitoringFeedback" class="monitoring-overview" role="tabpanel" aria-labelledby="monitoringFeedbackTab" hidden></section>
         <section id="monitoringAutomations" role="tabpanel" aria-labelledby="monitoringAutomationsTab">
+        <section id="automationInventoryPanel" class="monitoring-summary-panel" hidden></section>
         <form class="task-center-form" id="taskCenterForm" hidden>
           <label class="task-center-field">
             <span data-i18n="tasks.form.name">Name</span>

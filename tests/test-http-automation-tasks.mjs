@@ -156,6 +156,31 @@ async function main() {
     assert.equal(overview.status, 403, overview.text);
 
     const fixedSession = await createSession(port, 'Fixed automation home');
+    if (process.argv.includes('--inventory-only')) {
+      const created = await request(port,'POST','/api/automation-tasks', {
+        kind:'recurring',title:'Inventory fixture',prompt:'Do not expose this prompt',
+        cron:'30 4 * * *',timezone:'Asia/Shanghai',target:{mode:'new_session',sessionId:fixedSession.id},
+      });
+      assert.equal(created.status,201,created.text);
+      const scheduleId = created.json.task.id;
+      const inventory = await request(port, 'GET', '/api/automation-tasks/inventory');
+      assert.equal(inventory.status, 200, inventory.text);
+      const row = inventory.json.tasks.find(t=>t.id===scheduleId);
+      assert.equal(row.creator, 'Primary');
+      assert.equal(row.schedule.cron, '30 4 * * *');
+      assert.equal(row.usage.total, null);
+      assert(!inventory.text.includes('Do not expose this prompt'));
+      const other = await request(port, 'GET', '/api/automation-tasks/inventory', null, secondPersonCookie);
+      assert.equal(other.status, 200, other.text);
+      assert(!other.json.tasks.some(t=>t.id===scheduleId));
+      assert.equal((await request(port,'GET','/api/automation-tasks/inventory',null,'')).status,401);
+      const html = await request(port,'GET','/?tab=tasks&monitor=automations&inventory=1');
+      assert.equal(html.status,200);
+      assert.match(html.text,/id="automationInventoryPanel"/);
+      outputPassed = true;
+      console.log('Automation inventory route: authentication, owner visibility, privacy and template passed.');
+      return;
+    }
     const profilePath = join(fixture.configDir, 'automation-runtime-default.json');
     const profile = { version: 1, tool: 'task-center-tool', model: 'fixture-default', effort: 'low' };
     assert.equal((await request(port, 'GET', '/api/automation-runtime-default', null, '')).status, 401);

@@ -37,6 +37,8 @@
   const tabs = [document.getElementById("monitoringOverviewTab"), document.getElementById("monitoringUsageTab"), document.getElementById("monitoringAutomationsTab"), document.getElementById("monitoringFeedbackTab"), ...(security ? [document.getElementById("monitoringSecurityTab")] : [])];
   const refresh = document.getElementById("monitoringRefresh");
   const create = document.getElementById("taskCenterCreateToggle");
+  const inventory = document.getElementById("automationInventoryPanel");
+  const inventoryOnly = portalQuery.get('inventory') === '1';
   const requested = new URL(globalScope.location.href).searchParams.get("monitor");
   let view = views.includes(requested) ? requested : "overview";
   let value = null;
@@ -66,6 +68,56 @@
       const td = node("td"); if (cell?.nodeType) td.appendChild(cell); else td.textContent = String(cell ?? "—"); tr.appendChild(td);
     }); body.appendChild(tr); });
     table.appendChild(body); wrap.appendChild(table); root.appendChild(wrap);
+  }
+  let inventoryPending;
+  const flagLabels = { no_renewal_after_review_threshold:'已达复核线 · 未接续期', high_agent_admissions_7d:'近 7 天高频触发', scheduler_overdue:'已超过计划时间', missing_next_schedule:'未取得下次调度', repeated_gate_failure:'条件检查反复失败', renewal_readback_missing_over_1h:'续期卡回执待核' };
+  const span = seconds => seconds % 86400 === 0 ? `${seconds / 86400} 天` : seconds % 3600 === 0 ? `${seconds / 3600} 小时` : seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+  function inventoryRule(task) {
+    const s = task.schedule || {}, check = task.gateMode === 'script';
+    let cadence = '未记录节奏';
+    if (s.type === 'interval' && s.everySeconds > 0) cadence = `每 ${span(s.everySeconds)}${check ? '检查一次' : '触发一次'}`;
+    if (s.cron) {
+      const t = /^(\d+) (\d+) \* \* \*$/.exec(s.cron);
+      cadence = t ? `每天 ${t[2].padStart(2,'0')}:${t[1].padStart(2,'0')}` : `Cron ${s.cron}`;
+      if (s.timezone) cadence += `（${s.timezone === 'Asia/Shanghai' ? '北京时间' : s.timezone}）`;
+    }
+    return [cadence, check ? '条件命中才启动 Agent' : '到点直接触发', task.idleWake && '空闲时也检查',
+      task.minIdleSeconds > 0 && `要求连续空闲 ${span(task.minIdleSeconds)}`, task.cooldownSeconds > 0 && `冷却 ${span(task.cooldownSeconds)}`,
+      task.endsAt && `截至 ${time(task.endsAt)}`, task.maxExecutions > 0 && `最多 ${task.maxExecutions} 次`].filter(Boolean).join(' · ');
+  }
+  function loadInventory() {
+    if (!inventory || inventoryPending) return inventoryPending;
+    inventory.hidden = false;
+    inventory.replaceChildren(node('h3','自动化巡检'),node('p','正在读取任务与累计用量…','monitoring-note'));
+    inventoryPending = (async () => {
+      try {
+        const response = await fetch('/api/automation-tasks/inventory',{ credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000) });
+        if (!response.ok) throw Error('unavailable');
+        const data = await response.json();
+        inventory.replaceChildren(node('h3','自动化巡检'));
+        const manage = node('a','全部任务与设置 →'); manage.href = '/?tab=tasks&monitor=automations';
+        const refreshInventory = node('button','刷新','task-center-action'); refreshInventory.type='button';
+        refreshInventory.addEventListener('click',()=>void loadInventory());
+        const nav = node('div','','monitoring-toolbar'); nav.append(manage,refreshInventory); inventory.append(nav);
+        const rows = data.tasks || [];
+        inventory.append(node('p',`当前可查看 ${rows.length} 个启用或暂停的周期任务。累计 Token 按原任务下的执行记录去重；缺记录显示覆盖，不按零估算。巡检 ${data.observation?.fresh ? time(data.observation.observedAt) : '数据未取得或已过期'}。`, 'monitoring-note'));
+        if (!rows.length) inventory.append(node('p','当前账号没有可查看的周期任务。','monitoring-note'));
+        else table(inventory,['自动化名称 / 做什么','发起人','发起时间','运行规则','累计 Token'],rows.map(task => {
+          const entry = node('div');
+          const link = node('a',task.title); link.href = `/?tab=tasks&monitor=automations&task=${encodeURIComponent(task.id)}`; entry.append(link);
+          entry.append(node('small',task.summary || '用途说明未登记','monitoring-owner'));
+          const flags = [task.awaitingRenewal ? '待续期' : task.state==='paused' ? '暂停' : '', ...task.flags.map(f=>flagLabels[f]).filter(Boolean)].filter(Boolean);
+          if (flags.length) entry.append(node('small',flags.join(' · '),'monitoring-owner'));
+          const u = task.usage, c = node('div', !u.available ? '统计暂不可用' : Number.isSafeInteger(u.total) ? u.total.toLocaleString() : u.recordedRuns ? '尚无计量' : '尚无执行记录');
+          if (u.recordedRuns) c.append(node('small',`已计量 ${u.measuredRuns} / ${u.recordedRuns} 次执行`,'monitoring-owner'));
+          return [entry,task.creator || '未记录',time(task.createdAt),inventoryRule(task),c];
+        }));
+      } catch {
+        const retry=node('button','重试','task-center-action'); retry.type='button'; retry.addEventListener('click',()=>void loadInventory());
+        inventory.replaceChildren(node('h3','自动化巡检'),node('p','暂时无法读取自动化巡检，请刷新重试。'),retry);
+      } finally { inventoryPending = null; }
+    })();
+    return inventoryPending;
   }
   const handlingOpen = new Map();
   function handlingDetails(key, title) {
@@ -308,7 +360,10 @@
     if (security) security.hidden = view !== "security";
     if (usage) usage.hidden = view !== "usage";
     if (feedback) feedback.hidden = view !== "feedback";
-    create.hidden = view !== "automations";
+    create.hidden = view !== "automations" || inventoryOnly;
+    if (inventoryOnly && inventory) for (const element of automations.children) if (element !== inventory) {
+      element.style.display = 'none';
+    }
     tabs.forEach((tab, index) => { const selected = index === views.indexOf(view);
       tab.setAttribute("aria-selected", String(selected)); tab.tabIndex = selected ? 0 : -1;
     });
@@ -320,6 +375,7 @@
       else if (view === "security") void loadSecurity();
       else if (view === "usage") void globalScope.RemoteLabUsageAnalysis?.load();
       else if (view === "feedback") void globalScope.RemoteLabProjectFeedback?.load();
+      else if (inventoryOnly) void loadInventory();
       else void globalScope.RemoteLabTaskCenter?.onTabShown();
     }
   }
@@ -346,13 +402,14 @@
     if (!document.hidden && view === 'security' && document.body.dataset.appView === 'tasks') void loadSecurity();
     if (!document.hidden && view === "overview" && document.body.dataset.appView === "tasks") void load({ silent: true });
   });
-  globalScope.RemoteLabMonitoring = { loadHandling: () => load({ silent: Boolean(value) }), isOverview: () => view !== "automations", onTabShown: () => view === 'security' ? loadSecurity() : view === "feedback" ? globalScope.RemoteLabProjectFeedback?.load() : view === "usage" ? globalScope.RemoteLabUsageAnalysis?.load() : load({ silent: Boolean(value) }) };
+  globalScope.RemoteLabMonitoring = { loadHandling: () => load({ silent: Boolean(value) }), isOverview: () => view !== "automations" || inventoryOnly, onTabShown: () => view === 'automations' && inventoryOnly ? (inventoryPending || (inventory?.hidden ? loadInventory() : undefined)) : view === 'security' ? loadSecurity() : view === "feedback" ? globalScope.RemoteLabProjectFeedback?.load() : view === "usage" ? globalScope.RemoteLabUsageAnalysis?.load() : load({ silent: Boolean(value) }) };
   // Preserve old bookmarks without retaining a second dashboard or extra load.
   if (requested === "test") {
     const url = new URL(globalScope.location.href); url.searchParams.set("monitor", "overview");
     globalScope.history.replaceState(null, "", url);
   }
   select(view, { sync: false });
+  if (view === 'automations' && inventoryOnly) void loadInventory();
   if (view === 'security' && document.body.dataset.appView === 'tasks') void loadSecurity();
   if (view === "overview" && document.body.dataset.appView === "tasks") void load();
 })(window);

@@ -425,6 +425,8 @@ Active growth cards show the latest presented measurement, its observation time 
 
 For instance operators, `scripts/automation-supervision.mjs` can run as an unprivileged post-step of the existing resource observer, using the instance's HOME/config. It writes `automation-supervision.json` at most every 15 minutes. `--preview` is read-only. Feed `.summary` to the existing digest; reject missing/stale snapshots, and review per-task metadata only within the viewer's original authority. It flags enabled schedules past 7 days or 7 distinct Run admissions without renewal, high admission volume, overdue scheduling, repeated condition-check errors, and missing renewal readbacks. An admission is not proof that a model started. It does not execute or change schedules, read business content for classification, send new notification streams, or enforce renewal. First observations are a baseline, not a burst of newly detected issues.
 
+The authenticated automation inventory is `/?tab=tasks&monitor=automations&inventory=1`. It lists enabled and paused recurring tasks that the current account can already read. Operators can add verified one-line business descriptions to instance `automation-inventory-labels.json` (`tasks` keyed by task ID with exact `title` and `summary`); otherwise the original name and missing-description state are shown, not prompt text. Cumulative Token is the sum of stored usage for distinct unambiguously attributed native Run IDs over available history, not a sum of a shared session or a recent-window estimate. Missing usage is surfaced as coverage, not as zero. The optional observation snapshot only annotates accessible rows and must be fresh.
+
 ## Reports and urgent alerts
 
 ### Feishu API dependency

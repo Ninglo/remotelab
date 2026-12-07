@@ -1,4 +1,5 @@
 import { canAccessSession, canReadAutomation, isSessionAdministrator } from './session-access.mjs';
+import { readAutomationInventory } from './automation-inventory.mjs';
 import { requireAttachmentAccess } from './session-attachment-access.mjs';
 import { findActiveFeishuThreadExecution } from './feishu-thread-continuation.mjs';
 import { handleAutomationConfirmationRoutes } from './router-automation-confirmations.mjs';
@@ -659,6 +660,14 @@ export async function handleControlRoutes({
   if (pathname === '/api/automation-runtime-default' && req.method === 'GET') {
     try { writeJson(res, 200, { runtime: await readAutomationRuntimeDefault() }); }
     catch (error) { writeJson(res, 500, { error: error.message }); }
+    return true;
+  }
+
+  if (pathname === '/api/automation-tasks/inventory' && req.method === 'GET') {
+    try {
+      res.setHeader('Cache-Control', 'private, no-store');
+      writeJson(res, 200, await readAutomationInventory(authSession));
+    } catch { writeJson(res, 503, { error:'Automation inventory unavailable' }); }
     return true;
   }
 
