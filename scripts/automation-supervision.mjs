@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+// Instance-operated, metadata-only watchdog. Never admits, resumes or stops work.
+import { createReadStream } from 'node:fs';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const HOUR = 3_600_000;
+const WINDOW = 7 * 24 * HOUR;
+const idPattern = /^sch_[0-9a-f]{24}$/;
+const runPattern = /^run_[0-9a-f]{24}$/;
+const ms = value => Date.parse(value || '');
+const iso = value => new Date(value).toISOString();
+const nativeList = (raw, key) => {
+  const list = Array.isArray(raw) ? raw : raw?.[key];
+  if (!Array.isArray(list) || !list.every(row => row && typeof row === 'object')) throw Error(`invalid_${key}_ledger`);
+  return list;
+};
+
+// Tokenize object boundaries without deserializing fields outside the native
+// platform metadata allowlist (e.g., task text, delivery targets and identities).
+const space = c => c === ' ' || c === '\n' || c === '\r' || c === '\t';
+function valueEnd(text, start) {
+  let quoted = false, escaped = false, depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') { quoted = false; if (!depth && text[start] === '"') return i + 1; }
+    } else if (c === '"') quoted = true;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') { if (!depth) return i; if (--depth === 0) return i + 1; }
+    else if (!depth && (space(c) || c === ',')) return i;
+  }
+  return text.length;
+}
+function selectObject(text, fields) {
+  const row = {};
+  let i = 1;
+  while (i < text.length) {
+    while (space(text[i])) i++;
+    if (text[i] === '}') return row;
+    if (text[i] !== '"') throw Error('invalid_metadata_record');
+    const keyEnd = valueEnd(text, i);
+    const key = JSON.parse(text.slice(i, keyEnd));
+    i = keyEnd;
+    while (space(text[i])) i++;
+    if (text[i++] !== ':') throw Error('invalid_metadata_record');
+    while (space(text[i])) i++;
+    const end = valueEnd(text, i);
+    if (end === i) throw Error('invalid_metadata_record');
+    if (Object.hasOwn(fields, key)) {
+      const value = text.slice(i, end);
+      row[key] = fields[key] === true || !value.startsWith('{') ? JSON.parse(value) : selectObject(value, fields[key]);
+    }
+    i = end;
+    while (space(text[i])) i++;
+    if (text[i] === '}') return row;
+    if (text[i++] !== ',') throw Error('invalid_metadata_record');
+  }
+  throw Error('invalid_metadata_record');
+}
+const leaf = (...keys) => Object.fromEntries(keys.map(k => [k, true]));
+const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','gateErrorCount','lastGateReason'),
+  cadence:leaf('everySeconds'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
+const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
+
+async function readStore(file, fields, keep, label) {
+  let mode = 'start', quote = false, escape = false, depth = 0, saved = '';
+  const output = [];
+  const invalid = () => { throw Error(`invalid_${label}_ledger`); };
+  for await (const chunk of createReadStream(file, { encoding:'utf8' })) {
+    let from = depth ? 0 : -1;
+    for (let i = 0; i < chunk.length; i++) {
+      const c = chunk[i];
+      if (depth) {
+        if (quote) {
+          if (escape) escape = false;
+          else if (c === '\\') escape = true;
+          else if (c === '"') quote = false;
+        } else if (c === '"') quote = true;
+        else if (c === '{') depth++;
+        else if (c === '}' && --depth === 0) {
+          let row;
+          try { row = selectObject(saved + chunk.slice(from, i + 1), fields); } catch { invalid(); }
+          if (keep(row)) output.push(row);
+          saved = ''; from = -1; mode = 'separator';
+        }
+      } else if (c === ' ' || c === '\n' || c === '\r' || c === '\t') continue;
+      else if (mode === 'start' && c === '[') mode = 'first';
+      else if ((mode === 'first' || mode === 'separator') && c === ']') mode = 'end';
+      else if (mode === 'separator' && c === ',') mode = 'item';
+      else if ((mode === 'first' || mode === 'item') && c === '{') { depth = 1; from = i; }
+      else invalid();
+    }
+    if (depth) {
+      saved += chunk.slice(from);
+      if (saved.length > 8 * 1024 * 1024) invalid();
+    }
+  }
+  if (mode !== 'end') invalid();
+  return output;
+}
+
+const relevantSchedule = s => idPattern.test(s.id)
+  && (s.enabled === true && s.status === 'active' || s.status === 'paused' && s.renewal?.awaitingAt);
+
+export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [] }) {
+  const relevant = nativeList(schedules, 'schedules').filter(relevantSchedule);
+  const taskIds = new Set(relevant.map(s => s.id));
+  const occurrences = new Map();
+  for (const t of nativeList(triggers, 'triggers')) {
+    if (!taskIds.has(t.scheduleId) || t.status !== 'delivered' || !runPattern.test(t.runId)) continue;
+    // One successful admission per Run identity. Admission is not a verified Harness start.
+    if (!occurrences.has(t.scheduleId)) occurrences.set(t.scheduleId, new Map());
+    const at = ms(t.deliveredAt || t.scheduledAt);
+    const rows = occurrences.get(t.scheduleId);
+    if (!rows.has(t.runId) || at > rows.get(t.runId)) rows.set(t.runId, at);
+  }
+  const prior = new Map(previousIssues.map(row => [row.code + ':' + row.taskId, row]));
+  const control = [], issues = [];
+  const add = (taskId, code) => issues.push({ taskId, code,
+    firstObservedAt: prior.get(code + ':' + taskId)?.firstObservedAt || iso(now) });
+  for (const s of relevant) {
+    const active = s.status === 'active';
+    const managed = Boolean(s.renewal);
+    const admissions = occurrences.get(s.id) || new Map();
+    const recentAdmissions = [...admissions.values()].filter(t => t <= now && now - t < WINDOW).length;
+    const ageOver = Number.isFinite(ms(s.createdAt)) && now - ms(s.createdAt) >= WINDOW;
+    const next = ms(s.nextRunAt);
+    const interval = Math.max(60, s.cadence?.everySeconds || 0) * 1000;
+    if (active && !managed && (ageOver || admissions.size >= 7)) add(s.id, 'no_renewal_after_review_threshold');
+    if (active && !managed && recentAdmissions >= 24) add(s.id, 'high_agent_admissions_7d');
+    if (active && Number.isFinite(next) && now - next >= Math.max(3 * interval, 15 * 60_000)) add(s.id, 'scheduler_overdue');
+    if (active && !Number.isFinite(next)) add(s.id, 'missing_next_schedule');
+    if (active && s.lastGateReason === 'gate_error'
+      && ((gateErrorDelta[s.id] || 0) >= 3 || prior.has('repeated_gate_failure:' + s.id))) add(s.id, 'repeated_gate_failure');
+    if (!active && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
+    control.push({ taskId: s.id, active, managed, ageOver, admissions: admissions.size, recentAdmissions,
+      gateErrorCount: Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= 0 ? s.gateErrorCount : 0 });
+  }
+  return { control, issues: issues.sort((a, b) => a.code.localeCompare(b.code) || a.taskId.localeCompare(b.taskId)) };
+}
+
+export function rollup(current, previous, now) {
+  const counts = {};
+  for (const {code} of current.issues) counts[code] = (counts[code] || 0) + 1;
+  const active = current.control.filter(x => x.active);
+  const oldKeys = new Set((previous?.issues || []).map(x => `${x.taskId}:${x.code}`));
+  const newKeys = new Set(current.issues.map(x => `${x.taskId}:${x.code}`));
+  return { observedAt: iso(now), active: active.length, managed: active.filter(x => x.managed).length,
+    activeOver7d: active.filter(x => x.ageOver).length, activeAtLeast7Admissions: active.filter(x => x.admissions >= 7).length,
+    waitingRenewal: current.control.length - active.length, issueCounts: counts,
+    newIssueCount: previous ? [...newKeys].filter(k => !oldKeys.has(k)).length : null,
+    noLongerDetectedCount: previous ? [...oldKeys].filter(k => !newKeys.has(k)).length : null };
+}
+
+export async function run({ root = join(homedir(), '.config', 'remotelab'), now = Date.now(), preview = false } = {}) {
+  const path = join(root, 'automation-supervision.json');
+  const read = async file => JSON.parse(await readFile(file, 'utf8'));
+  const previous = await read(path).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+  if (!preview && now - ms(previous?.summary?.observedAt) < 15 * 60_000) return null;
+  const schedules = await readStore(join(root, 'chat-recurring-schedules.json'), scheduleFields, relevantSchedule, 'schedules');
+  const activeIds = new Set(schedules.map(s => s.id));
+  const triggers = await readStore(join(root, 'chat-triggers.json'), occurrenceFields,
+    t => activeIds.has(t.scheduleId) && t.status === 'delivered' && runPattern.test(t.runId), 'triggers');
+  // Compare checkpoint counters covering up to 24 hours; no prompts, titles,
+  // destinations, identity fields or errors/excerpts enter the output state.
+  const checkpoints = (previous?.checkpoints || []).filter(p => ms(p.at) > now - 24 * HOUR && ms(p.at) <= now);
+  const oldest = checkpoints[0]?.errors || {};
+  const gateErrorDelta = Object.fromEntries(nativeList(schedules, 'schedules').filter(s => idPattern.test(s.id)
+    && Number.isSafeInteger(oldest[s.id]) && Number.isSafeInteger(s.gateErrorCount)).map(s => [s.id, s.gateErrorCount - oldest[s.id]]));
+  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues });
+  const summary = rollup(current, previous, now);
+  if (!preview) {
+    checkpoints.push({ at: iso(now), errors: Object.fromEntries(current.control.map(x => [x.taskId, x.gateErrorCount])) });
+    const tmp = path + `.${process.pid}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify({ summary, issues: current.issues, checkpoints: checkpoints.slice(-96) }) + '\n', { mode: 0o600, flag: 'wx' });
+      await rename(tmp, path);
+    } finally { await rm(tmp, { force: true }); }
+  }
+  return summary;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const summary = await run({ preview: process.argv.includes('--preview') });
+    if (summary) console.log(JSON.stringify(summary));
+  } catch (err) {
+    console.error('automation-supervision sampling failed:', err.code || (err.message.startsWith('invalid_') ? err.message : err.name));
+    process.exitCode = 1;
+  }
+}

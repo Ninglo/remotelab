@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { inspectAutomation, rollup, run } from '../scripts/automation-supervision.mjs';
+
+const now = Date.parse('2026-12-07T08:00:00Z');
+const iso = v => new Date(v).toISOString();
+const hour = 3_600_000;
+const [legacy, young, ok, skipped, delayed, pending, paused] = '1234567'.split('').map(c => 'sch_' + c.repeat(24));
+const shape = (id, extra) => ({ id, status: 'active', enabled: true, nextRunAt: iso(now + hour),
+  createdAt: iso(now - hour), title: 'do not project this title', text: 'do not project this text', ...extra });
+const rows = [shape(legacy,{createdAt:iso(now-168*hour),gateErrorCount:5,lastGateReason:'gate_error'}),
+  shape(young,{}), shape(ok,{renewal:{batch:1}}), shape(skipped,{lastGateReason:'condition_not_met',gateErrorCount:40}),
+  shape(delayed,{nextRunAt:iso(now-hour),cadence:{everySeconds:300}}),
+  shape(pending,{status:'paused',enabled:false,renewal:{awaitingAt:iso(now-hour)}}),
+  shape(paused,{status:'paused',enabled:false,createdAt:iso(now-300*hour)})];
+const occ = Array.from({length:24}, (_,i)=>({scheduleId:young,status:'delivered',runId:'run_'+(i+1).toString(16).padStart(24,'0'),deliveredAt:iso(now-hour)}));
+occ.push({...occ[0]},{...occ[1],status:'cancelled'});
+
+test('finds review gaps, cost candidates, scheduler and confirmation failures; excludes ordinary skips and inactive tasks', () => {
+  const initial=inspectAutomation(rows, occ, { now, gateErrorDelta:{[legacy]:3,[skipped]:100} });
+  const a=rollup(initial,null,now);
+  assert.equal(a.active,5);
+  assert.equal(a.managed,1);
+  assert.equal(a.activeAtLeast7Admissions,1);
+  assert.equal(initial.control.find(i=>i.taskId===young).admissions,24);
+  assert.deepEqual(a.issueCounts,{high_agent_admissions_7d:1,no_renewal_after_review_threshold:2,
+    renewal_readback_missing_over_1h:1,repeated_gate_failure:1,scheduler_overdue:1});
+  assert.equal(a.newIssueCount,null);
+  assert(!JSON.stringify(initial).includes('do not project'));
+  const next=inspectAutomation(rows,occ,{now:now+60_000,previousIssues:initial.issues});
+  assert.deepEqual(next.issues,initial.issues);
+  assert.equal(rollup(next,{issues:initial.issues},now+60_000).newIssueCount,0);
+  const after=inspectAutomation(rows.map(x=>x.id===legacy?{...x,lastGateReason:'condition_not_met'}:x),occ,{now,previousIssues:initial.issues});
+  assert.equal(rollup(after,{issues:initial.issues},now).noLongerDetectedCount,1);
+});
+
+test('persisted snapshot is throttled, preview is read-only, source failure preserves last good observation', async () => {
+  const root=await mkdtemp(join(tmpdir(),'automation-supervision-test-'));
+  const put=(name,x)=>writeFile(join(root,name),JSON.stringify(x));
+  const state=()=>readFile(join(root,'automation-supervision.json'),'utf8');
+  try {
+    await put('chat-recurring-schedules.json', rows);
+    await put('chat-triggers.json', [{...occ[0], context: '\\"}\n🧪'.repeat(30000)}, ...occ]);
+    const first=await run({root,now});
+    assert.equal(first.activeAtLeast7Admissions,1);
+    const before=await state();
+    assert(!before.includes('🧪'));
+    assert.equal(await run({root,now:now+60_000}),null);
+    assert((await run({root,now:now+1000,preview:true})).observedAt!==iso(now));
+    assert.equal(await state(),before);
+    await put('chat-triggers.json',{});
+    await assert.rejects(run({root,now:now+hour}), /invalid_triggers_ledger/);
+    assert.equal(await state(),before);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
