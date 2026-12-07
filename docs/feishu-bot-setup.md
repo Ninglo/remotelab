@@ -1223,6 +1223,12 @@ Feishu supporting Threads in that chat type.
 `sessionPolicy`, `sessionMode`, `/fork`, and `/continue` are intentionally not
 supported and fail configuration validation or remain ordinary message text.
 
+### Temporary Franka Demo check-in
+
+Operator handoff: “Enable `/demo` for this exact internal Feishu topic group until the Demo ends. Supply its chat ID, the verified sender tenant key, a private absolute state directory, the HTTPS employee desk URL, and the end time. Verify existing admission still applies and do not enable device operations.”
+
+Set the optional connector configuration `demoCheckin` with `chatId`, `tenantKey`, `directory`, `deskUrl` and ISO `endsAt`. It is off when omitted and expires automatically. In the configured topic group, `/demo` and `/demo <task>` register the existing topic once through ordinary authenticated intake. The durable record contains only opaque round ID, date and the original topic link, never task text or sender details. The normal same-topic reply includes the desk link. The separate operator desk must authorize reads of that directory; this connector adds no HTTP route or device behavior. Other groups and ordinary text retain existing routing. Verify duplicate enrollment, regular conversation, and topic URL using `tests/test-feishu-demo-checkin.mjs` and an actual human command in the target test group.
+
 - A mainline task follows the configured reply mode. `thread` creates a blank
   Thread Session; `inline` reuses the chat's main Session.
 - Human follow-ups in a bound Thread always reuse that Session. A leading Bot

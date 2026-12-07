@@ -14,6 +14,7 @@ import { freezeLargeSourceContext } from '../chat/source-context-pages.mjs';
 import { topicAnnouncementContext } from '../connectors/feishu/group-announcement.mjs';
 import { createProjectMemberSync, normalizeProjectMemberSync } from '../connectors/feishu/project-member-sync.mjs';
 import { buildFeishuTableCard } from '../connectors/feishu/table-card.mjs';
+import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin } from '../connectors/feishu/demo-checkin.mjs';
 
 import { startFeishuWorkboards } from '../connectors/feishu/workboard-component.mjs';
 import { defaultFeishuGroupParticipation, normalizeFeishuGroups, resolveFeishuGroupSettings } from '../connectors/feishu/group-settings.mjs';
@@ -448,6 +449,7 @@ async function loadConfig(pathname) {
     storageDir,
     responsePolicy: normalizeFeishuResponsePolicy(parsed?.responsePolicy),
     groups: normalizeFeishuGroups(parsed?.groups),
+    demoCheckin: normalizeDemoCheckin(parsed.demoCheckin),
     ...(claudeShortcutHarness ? { claudeShortcutHarness } : {}),
     defaultGroupParticipation: defaultFeishuGroupParticipation(parsed),
     jevReactions: parsed.jevReactions !== false,
@@ -1865,7 +1867,7 @@ function stripLeadingMentionTokens(text) {
   return String(text || '').replace(/^\s*(?:@_[A-Za-z0-9_]+\s*)+/, '');
 }
 
-function extractLocalCommand(summary) {
+function extractLocalCommand(summary, config) {
   const chatType = trimString(summary?.chatType).toLowerCase();
   if (!['group', 'topic', 'p2p', 'private'].includes(chatType)) return null;
   const rawText = summary?.messageText || summary?.textPreview || summary?.rawContent;
@@ -1877,6 +1879,8 @@ function extractLocalCommand(summary) {
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'
     : privateChat && ['我的设置', '个人设置', '使用说明', 'My settings', 'How to use'].includes(commandText.trim()) ? '/settings' : commandText;
+  const checkin = parseDemoCheckin(config?.demoCheckin, summary, commandText);
+  if (checkin) return checkin;
   const resetCommand = parsePoolBResetApprovalCommand(commandText);
   if (resetCommand) return { poolBReset: resetCommand };
   const parsed = parseFeishuCommandBlock(normalized);
@@ -2126,7 +2130,7 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
     if (control) return { receipt: control };
     summary = { ...summary, participationEpoch: String(snapshot?.epoch ?? intakeState.epoch) };
   }
-  const command = extractLocalCommand(summary);
+  const command = extractLocalCommand(summary, runtime.config);
   const commandNames = command?.commands?.map(entry => entry.name) || [];
   const hasTaskCommand = commandNames.some(name => commandDefinition(name)?.task);
   if (command && !command.error && !hasTaskCommand
@@ -2186,6 +2190,11 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
       { code: checked.json?.code, retryable: checked.response?.status !== 403 });
   };
   const groupSettings = resolveFeishuGroupSettings(runtime.config, summary);
+  if (command?.demoCheckin) {
+    const checkin = runtime.config.demoCheckin;
+    const record = await registerDemoCheckin(checkin, summary);
+    return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, demoCheckinReply(checkin, record, command.hasTaskText));
+  }
   if (command?.poolBReset) {
     const enqueue = helpers.queueFeishuReply || queueFeishuReply;
     const stateDir = resolvePoolBResetStateDir(
@@ -2732,7 +2741,7 @@ async function main() {
         (await participationController(runtime).state(summary)).receptionMode !== 'active'
         || parseParticipationText(summary.messageText || summary.textPreview))) return {};
       const routed = await shouldRouteFeishuMessageToRemoteLab(runtime, summary,
-        { explicitCommand: !!extractLocalCommand(summary) });
+        { explicitCommand: !!extractLocalCommand(summary, runtime.config) });
       if (routed && !resolveFeishuGroupSettings(config, summary).jevReactions) {
         quickParticipation.handle(summary, { receivedAt });
       }
