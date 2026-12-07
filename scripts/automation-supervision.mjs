@@ -37,11 +37,15 @@ function valueEnd(text, start) {
   return text.length;
 }
 function selectObject(text, fields) {
-  const row = {};
+  const row = {}, deferred = [];
+  const finish = () => {
+    for (const [key, start, end] of deferred) if (fields[key](row)) row[key] = JSON.parse(text.slice(start, end));
+    return row;
+  };
   let i = 1;
   while (i < text.length) {
     while (space(text[i])) i++;
-    if (text[i] === '}') return row;
+    if (text[i] === '}') return finish();
     if (text[i] !== '"') throw Error('invalid_metadata_record');
     const keyEnd = valueEnd(text, i);
     const key = JSON.parse(text.slice(i, keyEnd));
@@ -53,11 +57,13 @@ function selectObject(text, fields) {
     if (end === i) throw Error('invalid_metadata_record');
     if (Object.hasOwn(fields, key)) {
       const value = text.slice(i, end);
-      row[key] = fields[key] === true || !value.startsWith('{') ? JSON.parse(value) : selectObject(value, fields[key]);
+      const field = fields[key];
+      if (typeof field === 'function') deferred.push([key,i,end]);
+      else row[key] = field === true || !value.startsWith('{') ? JSON.parse(value) : selectObject(value, field);
     }
     i = end;
     while (space(text[i])) i++;
-    if (text[i] === '}') return row;
+    if (text[i] === '}') return finish();
     if (text[i++] !== ',') throw Error('invalid_metadata_record');
   }
   throw Error('invalid_metadata_record');
@@ -107,7 +113,23 @@ async function readStore(file, fields, keep, label) {
 const relevantSchedule = s => idPattern.test(s.id)
   && (s.enabled === true && s.status === 'active' || s.status === 'paused' && s.renewal?.awaitingAt);
 
-export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [] }) {
+export async function readOrganizationIds(policyPath) {
+  const raw = await readFile(policyPath, 'utf8').catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+  if (raw === null) return new Set();
+  const policy = JSON.parse(raw);
+  if (policy?.version !== 1 || !Array.isArray(policy.ids) || !policy.ids.every(id => typeof id === 'string' && idPattern.test(id))
+      || new Set(policy.ids).size !== policy.ids.length) throw Error('invalid_organization_automation_policy');
+  return new Set(policy.ids);
+}
+
+export async function readActiveScheduleMetadata(root, allowDetailsFor) {
+  const active = s => s.enabled === true && s.status === 'active' && idPattern.test(s.id);
+  const file = join(root, 'chat-recurring-schedules.json');
+  return readStore(file, { ...leaf('id','status','enabled'), title: row => allowDetailsFor.has(row.id),
+    createdByIdentityId: row => allowDetailsFor.has(row.id) }, active, 'schedules');
+}
+
+export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set() }) {
   const relevant = nativeList(schedules, 'schedules').filter(relevantSchedule);
   const taskIds = new Set(relevant.map(s => s.id));
   const occurrences = new Map();
@@ -131,14 +153,15 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
     const ageOver = Number.isFinite(ms(s.createdAt)) && now - ms(s.createdAt) >= WINDOW;
     const next = ms(s.nextRunAt);
     const interval = Math.max(60, s.cadence?.everySeconds || 0) * 1000;
-    if (active && !managed && (ageOver || admissions.size >= 7)) add(s.id, 'no_renewal_after_review_threshold');
-    if (active && !managed && recentAdmissions >= 24) add(s.id, 'high_agent_admissions_7d');
+    const organization = organizationIds.has(s.id);
+    if (active && !organization && !managed && (ageOver || admissions.size >= 7)) add(s.id, 'no_renewal_after_review_threshold');
+    if (active && (!managed || organization) && recentAdmissions >= 24) add(s.id, 'high_agent_admissions_7d');
     if (active && Number.isFinite(next) && now - next >= Math.max(3 * interval, 15 * 60_000)) add(s.id, 'scheduler_overdue');
     if (active && !Number.isFinite(next)) add(s.id, 'missing_next_schedule');
     if (active && s.lastGateReason === 'gate_error'
       && ((gateErrorDelta[s.id] || 0) >= 3 || prior.has('repeated_gate_failure:' + s.id))) add(s.id, 'repeated_gate_failure');
     if (!active && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
-    control.push({ taskId: s.id, active, managed, ageOver, admissions: admissions.size, recentAdmissions,
+    control.push({ taskId: s.id, active, managed, organization, ageOver, admissions: admissions.size, recentAdmissions,
       gateErrorCount: Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= 0 ? s.gateErrorCount : 0 });
   }
   return { control, issues: issues.sort((a, b) => a.code.localeCompare(b.code) || a.taskId.localeCompare(b.taskId)) };
@@ -151,17 +174,19 @@ export function rollup(current, previous, now) {
   const oldKeys = new Set((previous?.issues || []).map(x => `${x.taskId}:${x.code}`));
   const newKeys = new Set(current.issues.map(x => `${x.taskId}:${x.code}`));
   return { observedAt: iso(now), active: active.length, managed: active.filter(x => x.managed).length,
+    organizationActive: active.filter(x => x.organization).length,
     activeOver7d: active.filter(x => x.ageOver).length, activeAtLeast7Admissions: active.filter(x => x.admissions >= 7).length,
     waitingRenewal: current.control.length - active.length, issueCounts: counts,
     newIssueCount: previous ? [...newKeys].filter(k => !oldKeys.has(k)).length : null,
     noLongerDetectedCount: previous ? [...oldKeys].filter(k => !newKeys.has(k)).length : null };
 }
 
-export async function run({ root = join(homedir(), '.config', 'remotelab'), now = Date.now(), preview = false } = {}) {
+export async function run({ root = join(homedir(), '.config', 'remotelab'), now = Date.now(), preview = false,
+  policyPath = join(root, 'organization-automation-policy.json'), refresh = false } = {}) {
   const path = join(root, 'automation-supervision.json');
   const read = async file => JSON.parse(await readFile(file, 'utf8'));
   const previous = await read(path).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
-  if (!preview && now - ms(previous?.summary?.observedAt) < 15 * 60_000) return null;
+  if (!preview && !refresh && now - ms(previous?.summary?.observedAt) < 15 * 60_000) return null;
   const schedules = await readStore(join(root, 'chat-recurring-schedules.json'), scheduleFields, relevantSchedule, 'schedules');
   const activeIds = new Set(schedules.map(s => s.id));
   const triggers = await readStore(join(root, 'chat-triggers.json'), occurrenceFields,
@@ -172,7 +197,8 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
   const oldest = checkpoints[0]?.errors || {};
   const gateErrorDelta = Object.fromEntries(nativeList(schedules, 'schedules').filter(s => idPattern.test(s.id)
     && Number.isSafeInteger(oldest[s.id]) && Number.isSafeInteger(s.gateErrorCount)).map(s => [s.id, s.gateErrorCount - oldest[s.id]]));
-  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues });
+  const organizationIds = await readOrganizationIds(policyPath);
+  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues, organizationIds });
   const summary = rollup(current, previous, now);
   if (!preview) {
     checkpoints.push({ at: iso(now), errors: Object.fromEntries(current.control.map(x => [x.taskId, x.gateErrorCount])) });

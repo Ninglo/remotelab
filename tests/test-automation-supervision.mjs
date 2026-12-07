@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectAutomation, rollup, run } from '../scripts/automation-supervision.mjs';
+import { inspectAutomation, readActiveScheduleMetadata, readOrganizationIds, rollup, run } from '../scripts/automation-supervision.mjs';
 
 const now = Date.parse('2026-12-07T08:00:00Z');
 const iso = v => new Date(v).toISOString();
@@ -35,6 +35,24 @@ test('finds review gaps, cost candidates, scheduler and confirmation failures; e
   assert.equal(rollup(next,{issues:initial.issues},now+60_000).newIssueCount,0);
   const after=inspectAutomation(rows.map(x=>x.id===legacy?{...x,lastGateReason:'condition_not_met'}:x),occ,{now,previousIssues:initial.issues});
   assert.equal(rollup(after,{issues:initial.issues},now).noLongerDetectedCount,1);
+});
+
+test('organization policy only exempts routine renewal review; retains other monitoring and bounds title projection',async()=>{
+  const result=inspectAutomation(rows,occ,{now,organizationIds:new Set([legacy,young,delayed]),gateErrorDelta:{[legacy]:3}});
+  const summary=rollup(result,null,now);
+  assert.equal(summary.organizationActive,3);assert.equal(summary.active,5);
+  assert.deepEqual(summary.issueCounts,{high_agent_admissions_7d:1,renewal_readback_missing_over_1h:1,repeated_gate_failure:1,scheduler_overdue:1});
+  assert(inspectAutomation(rows,occ,{now,organizationIds:new Set([legacy])}).issues.some(i=>i.taskId===young&&i.code==='no_renewal_after_review_threshold'));
+  const root=await mkdtemp(join(tmpdir(),'org-policy-test-'));
+  try {
+    const policy=join(root,'policy.json');
+    assert.equal((await readOrganizationIds(policy)).size,0);
+    await writeFile(policy,JSON.stringify({version:1,ids:[legacy,legacy]}));
+    await assert.rejects(readOrganizationIds(policy),/invalid_organization_automation_policy/);
+    await writeFile(join(root,'chat-recurring-schedules.json'),JSON.stringify([{title:'known',createdByIdentityId:'owner',...shape(legacy,{title:'known'})},shape(young,{createdByIdentityId:'hidden'}),rows.at(-1)]));
+    const result=await readActiveScheduleMetadata(root,new Set([legacy]));
+    assert.deepEqual(result,[{id:legacy,status:'active',enabled:true,title:'known',createdByIdentityId:'owner'},{id:young,status:'active',enabled:true}]);
+  } finally {await rm(root,{recursive:true,force:true});}
 });
 
 test('persisted snapshot is throttled, preview is read-only, source failure preserves last good observation', async () => {
