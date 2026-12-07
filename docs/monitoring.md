@@ -994,7 +994,12 @@ failed, unfinished and native follow-up records are not silently made zero.
 Injected characters measure the RemoteLab manifest, not the Harness's full input
 or billed tokens. The reader keeps bounded numeric projections, not prompt copies,
 and exposes missing/limited/truncated source coverage. Incomplete bounded scans
-suppress population alarms until a complete scan is available.
+suppress population alarms until a complete scan is available. In metrics-only
+mode, filter out background execution and detached helper rows before applying the
+run cap; the coverage denominator uses that same scope. The private metrics-only
+cache is sized to hold the projected working set across diagnosis cycles, so a
+bounded cold scan can fill it over multiple cycles instead of repeatedly evicting
+prior reads. Neither change alters the source history, alert thresholds or recipients.
 
 Two comparisons remain distinct:
 

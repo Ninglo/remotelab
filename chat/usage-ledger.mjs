@@ -747,6 +747,7 @@ function matchesRecordFilters(record, filters = {}) {
   if (filters.sessionId && record.sessionId !== filters.sessionId) return false;
   if (filters.tool && record.tool !== filters.tool) return false;
   if (filters.model && record.model !== filters.model) return false;
+  if (filters.foregroundExecutions && (record.backgroundOperation || record.runId.startsWith('detached_'))) return false;
   return true;
 }
 
@@ -796,6 +797,7 @@ export async function queryUsageLedger(options = {}) {
     sessionId: trimString(options.sessionId),
     tool: trimString(options.tool),
     model: trimString(options.model),
+    foregroundExecutions: options.foregroundExecutions === true,
   };
 
   // Optional overview trend shares this scan, independently of the selected summary window.

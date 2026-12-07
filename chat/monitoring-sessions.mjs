@@ -139,7 +139,8 @@ export function measurementSignals(samples) {
 }
 
 export function createSessionMonitoringReader({ configDir=CONFIG_DIR, runsDir=CHAT_RUNS_DIR, sessionsFile=CHAT_SESSIONS_FILE,
-  getUsage=queryUsageLedger, getPeople=listPeopleForClient, now=Date.now, maxRuns=1000, maxReadBytes=64*1024*1024, includeInjection=true, includeSamples=false, projectionFile=null, storageOverrides={}, maxGroupProjectionFiles=50000 }={}) {
+  getUsage=queryUsageLedger, getPeople=listPeopleForClient, now=Date.now, maxRuns=1000, maxReadBytes=64*1024*1024, includeInjection=true, includeSamples=false, projectionFile=null, storageOverrides={}, maxGroupProjectionFiles=50000,
+  foregroundExecutions=false, maxProjectionFiles=20000 }={}) {
   const windows=new Map(), files=new Map(), groupFiles=new Map(); let loaded=false;
   async function loadProjections() {
     if (loaded) return; loaded=true;
@@ -154,14 +155,14 @@ export function createSessionMonitoringReader({ configDir=CONFIG_DIR, runsDir=CH
       if(s.size>limit || coverage.bytesRead+s.size>maxReadBytes) { coverage.limitedFiles++; return null; }
       coverage.bytesRead+=s.size;
       const value=project(JSON.parse(await readFile(file,'utf8')));
-      cache.set(file,{version,value}); if(cache.size>(cache === groupFiles ? maxGroupProjectionFiles : 20000))cache.delete(cache.keys().next().value);
+      cache.set(file,{version,value}); if(cache.size>(cache === groupFiles ? maxGroupProjectionFiles : maxProjectionFiles))cache.delete(cache.keys().next().value);
       return value;
     } catch(e) { if(e.code!=='ENOENT')coverage.readErrors++; return null; }
   }
   async function collect(days, dashboard) {
     await loadProjections();
     const started=now(), coverage={bytesRead:0,cacheHits:0,limitedFiles:0,readErrors:0,missingRuns:0,missingRequests:0,missingInjections:0};
-    const [usage, people, raw] = await Promise.all([getUsage({days,top:10000,...(dashboard ? { startMs: businessStart(started)-(days-1)*DAY, endMs: started, includeDailyTrend:true, dailyBoundaryOffsetMs:BUSINESS_OFFSET, dailyTimezoneOffsetMs:8*3600000, dailyTimezone:'Asia/Shanghai', includeTrendRuns:true, trendRunLimit:maxRuns } : {})}),getPeople(),readSessionCatalog(sessionsFile)]);
+    const [usage, people, raw] = await Promise.all([getUsage({days,top:foregroundExecutions ? maxRuns : 10000,...(foregroundExecutions ? {foregroundExecutions:true} : {}),...(dashboard ? { startMs: businessStart(started)-(days-1)*DAY, endMs: started, includeDailyTrend:true, dailyBoundaryOffsetMs:BUSINESS_OFFSET, dailyTimezoneOffsetMs:8*3600000, dailyTimezone:'Asia/Shanghai', includeTrendRuns:true, trendRunLimit:maxRuns } : {})}),getPeople(),readSessionCatalog(sessionsFile)]);
     let contextExperiment = null;
     try {
       const experiment = await currentExperiment(join(configDir, 'feature-experiments'));

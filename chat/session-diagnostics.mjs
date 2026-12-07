@@ -20,8 +20,11 @@ import { monitoringIm } from './monitoring-alert-message.mjs';
 export const SESSION_DIAGNOSIS_FILE = join(CONFIG_DIR, 'session-diagnostics.json');
 const reader = createSessionMonitoringReader({includeInjection:false,maxReadBytes:64*1024*1024,getPeople:async()=>[]});
 const metricReaderOptions={includeSamples:true,maxRuns:10000,maxReadBytes:128*1024*1024,getPeople:async()=>[]};
-const metricReader=createSessionMonitoringReader({...metricReaderOptions,projectionFile:join(CONFIG_DIR,'metric-projections-v2.json')});
-const dryMetricReader=createSessionMonitoringReader(metricReaderOptions);
+const trendReaderOptions={...metricReaderOptions,foregroundExecutions:true,maxRuns:16000,maxProjectionFiles:90000};
+const metricReader=createSessionMonitoringReader({...trendReaderOptions,projectionFile:join(CONFIG_DIR,'metric-projections-v3.json')});
+const dryMetricReader=createSessionMonitoringReader(trendReaderOptions);
+const accountMetricReader=createSessionMonitoringReader({...metricReaderOptions,projectionFile:join(CONFIG_DIR,'metric-projections-v2.json')});
+const dryAccountMetricReader=createSessionMonitoringReader(metricReaderOptions);
 const cooldown = 30*60000;
 const recipientKey = c => diagnosisKey([c.profile,c.configDir,c.feishuAppId,c.openId]);
 export function validDiagnosisRecipient(c) {
@@ -95,7 +98,7 @@ export async function readSessionDiagnostics(file = SESSION_DIAGNOSIS_FILE) {
 }
 
 export async function processSessionDiagnostics({config = {},snapshot = {},dryRun = false,baseline = false,
-  now = Date.now(),test = false,stateFile = SESSION_DIAGNOSIS_FILE,readSessions = reader,readMetrics = options => (options.dryRun ? dryMetricReader : metricReader)({days:14}), readAccounts = readTrustAccounts, deliver = deliverSessionDiagnosis} = {}) {
+  now = Date.now(),test = false,stateFile = SESSION_DIAGNOSIS_FILE,readSessions = reader,readMetrics = ({dryRun,reportActions}) => (reportActions ? (dryRun ? dryAccountMetricReader : accountMetricReader) : (dryRun ? dryMetricReader : metricReader))({days:14}), readAccounts = readTrustAccounts, deliver = deliverSessionDiagnosis} = {}) {
   if(config.enabled !== true || baseline) return {enabled:config.enabled === true,skipped:baseline?'baseline':'disabled'};
   const lease = dryRun ? null : await acquireProviderRuntimeLease({queueKey:'session-diagnostics',rootDir:join(dirname(stateFile),'diagnosis-locks'),wait:false});
   if(!dryRun && !lease) return {enabled:true,skipped:'busy'};
@@ -108,7 +111,7 @@ export async function processSessionDiagnostics({config = {},snapshot = {},dryRu
     if(!dryRun && now-Date.parse(state.checkedAt || '') < 5*60000) return {enabled:true,skipped:'interval'};
     const data = await readSessions({days:7});
     const candidates = sessionDiagnosisCandidates(data.sessions,now);
-    const metrics=config.metricPolicy?.enabled === true ? await readMetrics({dryRun}) : {samples:[],coverage:{}};
+    const metrics=config.metricPolicy?.enabled === true ? await readMetrics({dryRun,reportActions:config.reportActions===true}) : {samples:[],coverage:{}};
     const metricPolicy=config.metricPolicy || {},baselinePolicyKey=diagnosisKey(metricReferencePolicy(metricPolicy));
     const comparisons=metricComparisons(metrics.samples || [],now,metricPolicy);
     const complete=metrics.coverage?.truncated!==true && !(metrics.coverage?.limitedFiles>0) && !(metrics.coverage?.readErrors>0);
