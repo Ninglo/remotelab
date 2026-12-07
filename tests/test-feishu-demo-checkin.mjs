@@ -15,6 +15,9 @@ try {
   assert.equal(parseDemoCheckin(config,root,'/demo',config.endsAt),null);
   assert.equal(parseDemoCheckin(config,root,'/demo').hasTaskText,false);
   assert.equal(parseDemoCheckin(config,root,'/demo 擦板').hasTaskText,true);
+  for (const greeting of ['Hello!', '你好👋', '/demo hello', '/demo 你好！']) assert.equal(parseDemoCheckin(config,root,greeting)?.hasTaskText,false);
+  assert.equal(parseDemoCheckin(config,{...root,parentId:'om_other'},'hello'),null);
+  assert.equal(parseDemoCheckin(config,root,'hello 大家一起看这个 PR'),null);
   assert.equal(await registerDemoCheckin(config,{...root,chatMode:'group'}),null);
   assert.equal((await readdir(directory)).length,0);
   const child = {...root, rootId:'om_root',parentId:'om_root',messageId:'om_child'};
@@ -23,8 +26,13 @@ try {
   assert.deepEqual(original,repeat);
   assert.equal((await readdir(directory)).length,1);
   assert.match(original.topicUrl,/open_thread_id=omt_test$/);
-  assert.match(demoCheckinReply(config,original,true),new RegExp(original.id));
-  assert.deepEqual(Object.keys(original).sort(),['createdAt','id','topicUrl']);
+  const first = demoCheckinReply(config,original,false,original.firstMessageId);
+  assert.match(first,/欢迎来 Franka/);
+  assert.match(first,/想让 Franka 试着做什么/);
+  const duplicate = demoCheckinReply(config,original,true,'om_repeat');
+  assert.match(duplicate,new RegExp(original.id));
+  assert.doesNotMatch(duplicate,/欢迎来 Franka/);
+  assert.deepEqual(Object.keys(original).sort(),['createdAt','firstMessageId','id','topicUrl']);
   const separate = await registerDemoCheckin(config,{...root,threadId:'',messageId:'om_other'});
   assert.notEqual(separate.id,original.id);
   assert.match(separate.topicUrl,/message_id=om_other$/);

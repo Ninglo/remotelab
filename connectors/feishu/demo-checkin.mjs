@@ -6,6 +6,9 @@ import { isFeishuTopicChat } from './index.mjs';
 const validChat = /^oc_[a-zA-Z0-9]+$/;
 const validMessage = /^om_[a-zA-Z0-9]+$/;
 const validThread = /^omt_[a-zA-Z0-9]+$/;
+const greeting = /^(?:hello|hi|hey|你好|您好|哈[喽啰]|嗨|大家好|你好啊)[\s!！。.，,~～👋]*$/iu;
+const isTopicRoot = summary => (!summary.rootId || summary.rootId === summary.messageId)
+  && (!summary.parentId || summary.parentId === summary.messageId);
 
 export function normalizeDemoCheckin(value) {
   if (value == null) return null;
@@ -21,8 +24,14 @@ export function parseDemoCheckin(config, summary, text, now = Date.now()) {
   if (!config || now >= config.endsAt || summary.chatId !== config.chatId || summary.sender?.tenantKey !== config.tenantKey ||
       summary.sender?.senderType !== 'user' || summary.sender?.isInternal === false || !['group', 'topic'].includes(summary.chatType) ||
       !['text', 'post'].includes(summary.messageType)) return null;
-  const match = String(text || '').trim().match(/^\/demo(?:\s+([\s\S]*))?$/i);
-  return match ? { demoCheckin: true, hasTaskText: Boolean(match[1]?.trim()), commands: [] } : null;
+  const input = String(text || '').trim();
+  const match = input.match(/^\/demo(?:\s+([\s\S]*))?$/i);
+  if (match) {
+    const tail = match[1]?.trim();
+    return { demoCheckin: true, hasTaskText: Boolean(tail && !greeting.test(tail)), commands: [] };
+  }
+  return isFeishuTopicChat(summary) && isTopicRoot(summary) && greeting.test(input)
+    ? { demoCheckin: true, hasTaskText: false, commands: [] } : null;
 }
 
 export async function registerDemoCheckin(config, summary) {
@@ -35,7 +44,7 @@ export async function registerDemoCheckin(config, summary) {
     url.searchParams.set('open_thread_id', thread);
   } else url.searchParams.set('message_id', root);
   const id = createHash('sha256').update(`${config.tenantKey}\0${config.chatId}\0${root}`).digest('hex').slice(0, 20);
-  const record = {id, createdAt: new Date().toISOString(), topicUrl: url.href};
+  const record = {id, createdAt: new Date().toISOString(), topicUrl: url.href, firstMessageId: summary.messageId};
   await mkdir(config.directory, {recursive:true, mode:0o700});
   const dest = join(config.directory, `${id}.json`);
   const temp = join(config.directory, `.pending-${randomUUID()}`);
@@ -49,9 +58,12 @@ export async function registerDemoCheckin(config, summary) {
   } finally { await rm(temp, {force:true}); }
 }
 
-export function demoCheckinReply(config, record, hasTaskText) {
-  if (!record) return '请在本群新建一个话题，在该话题发送 /demo。当前没有登记。';
+export function demoCheckinReply(config, record, hasTaskText, messageId) {
+  if (!record) return '请在本群新建一个话题，发「Hello」或 /demo 来开始。当前没有登记。';
   const desk = new URL(config.deskUrl);
   desk.searchParams.set('round', record.id);
-  return `已接入 Franka Demo · ${record.id.slice(0,8)}\n${hasTaskText ? '原始任务写在这条话题里，场控会在这里确认。' : '请在本话题告诉我你想让 Franka 做什么。'}\n场控台：${desk.href}\n这一步只登记，不启动真机。`;
+  const receipt = `本轮 ${record.id.slice(0,8)} · 场控台：${desk.href}`;
+  if (record.firstMessageId !== messageId) return `这条话题已接入 Demo，继续在这里聊就好。\n${receipt}`;
+  const ask = hasTaskText ? '我看到你已经带了一个任务。我们先确认现场道具和工位，再一起试。你希望最后做到什么样？' : '想让 Franka 试着做什么？你可以描述一个小任务，比如擦黑板或把积木放进孔里；我会先确认现场能不能做。';
+  return `Hello，我是茵蒂克丝！欢迎来 Franka 真机评测工坊。\n${ask}\n\n${receipt}\n打招呼不会让机械臂启动。`;
 }

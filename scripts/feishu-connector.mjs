@@ -2193,7 +2193,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   if (command?.demoCheckin) {
     const checkin = runtime.config.demoCheckin;
     const record = await registerDemoCheckin(checkin, summary);
-    return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, demoCheckinReply(checkin, record, command.hasTaskText));
+    return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, demoCheckinReply(checkin, record, command.hasTaskText, summary.messageId));
   }
   if (command?.poolBReset) {
     const enqueue = helpers.queueFeishuReply || queueFeishuReply;
