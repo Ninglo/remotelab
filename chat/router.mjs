@@ -4,6 +4,7 @@ import { canAccessSession, canReadSession, hrBrowserRestricted, isSessionAdminis
 import { requireAttachmentAccess } from './session-attachment-access.mjs';
 import { handleSiteLogin } from './router-site-login.mjs';
 import { handleSiteUsageRoutes } from './router-site-usage.mjs';
+import { handleEmployeeAutomation } from './router-employee-automation.mjs';
 import { injectSiteUsageHtml } from './site-usage-html.mjs';
 import { siteUsageOrigin } from './site-usage-html.mjs';
 import { injectSiteIdentityHtml } from './site-identity-html.mjs';
@@ -1345,6 +1346,7 @@ export async function handleRequest(req, res) {
 
   if (await handleEmployeeHost(req, res)) return;
   if (await handleSiteLogin(req, res, pathname)) return;
+  if (await handleEmployeeAutomation(req, res, pathname)) return;
   if (pathname === '/api/site-usage/events' && await handleSiteUsageRoutes({ req, res, pathname })) return;
   if (await handleSiteDirectory(req, res, pathname)) return;
   if (await checkEmployeeStaticAccess(req, res, pathname)) return;
