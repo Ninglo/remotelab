@@ -22,5 +22,8 @@ assert.equal(data.tasks[1].usage.total,null);
 assert(!/另一个任务|hiddenGate|hiddenPrompt|web1/.test(JSON.stringify(data)));
 const unavailable=await readAutomationInventory({personId:'owner'},{...deps,getUsage:async()=>{throw Error('no ledger')},now:now+4_000_000});
 assert.equal(unavailable.tasks[0].usage.available,false); assert.equal(unavailable.tasks[0].usage.total,null); assert.deepEqual(unavailable.tasks[0].flags,[]);
+const daily = {...deps,read: async n => n==='automation-supervision.json' ? {summary:{cadence:'daily',observedAt:new Date(now).toISOString()},issues:[{taskId:'sch_1',code:'repeated_gate_failure'}]} : deps.read(n)};
+assert.deepEqual((await readAutomationInventory({personId:'owner'},{...daily,now:now+24*60*60_000})).tasks[0].flags,['repeated_gate_failure']);
+assert.deepEqual((await readAutomationInventory({personId:'owner'},{...daily,now:now+27*60*60_000})).tasks[0].flags,[]);
 assert.deepEqual((await readAutomationInventory({personId:'other-unresolved'},deps)).tasks,[]);
 console.log('automation inventory scope, metadata, attribution, missing usage and freshness passed');

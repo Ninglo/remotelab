@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HOUR = 3_600_000;
-const WINDOW = 7 * 24 * HOUR;
+const DAY = 24 * HOUR;
+const WINDOW = 7 * DAY;
+const beijingDay = t => Math.floor((t + 8 * HOUR) / DAY);
 const idPattern = /^sch_[0-9a-f]{24}$/;
 const runPattern = /^run_[0-9a-f]{24}$/;
 const ms = value => Date.parse(value || '');
@@ -129,7 +131,7 @@ export async function readActiveScheduleMetadata(root, allowDetailsFor) {
     createdByIdentityId: row => allowDetailsFor.has(row.id) }, active, 'schedules');
 }
 
-export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set() }) {
+export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set(), daily = false, reviewStart = now - DAY }) {
   const relevant = nativeList(schedules, 'schedules').filter(relevantSchedule);
   const taskIds = new Set(relevant.map(s => s.id));
   const occurrences = new Map();
@@ -150,6 +152,7 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
     const managed = Boolean(s.renewal);
     const admissions = occurrences.get(s.id) || new Map();
     const recentAdmissions = [...admissions.values()].filter(t => t <= now && now - t < WINDOW).length;
+    const reviewAdmissions = daily ? [...admissions.values()].filter(t => t > reviewStart && t <= now).length : 0;
     const ageOver = Number.isFinite(ms(s.createdAt)) && now - ms(s.createdAt) >= WINDOW;
     const next = ms(s.nextRunAt);
     const interval = Math.max(60, s.cadence?.everySeconds || 0) * 1000;
@@ -158,10 +161,11 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
     if (active && (!managed || organization) && recentAdmissions >= 24) add(s.id, 'high_agent_admissions_7d');
     if (active && Number.isFinite(next) && now - next >= Math.max(3 * interval, 15 * 60_000)) add(s.id, 'scheduler_overdue');
     if (active && !Number.isFinite(next)) add(s.id, 'missing_next_schedule');
-    if (active && s.lastGateReason === 'gate_error'
-      && ((gateErrorDelta[s.id] || 0) >= 3 || prior.has('repeated_gate_failure:' + s.id))) add(s.id, 'repeated_gate_failure');
+    const repeated = (gateErrorDelta[s.id] || 0) >= 3;
+    if (active && (daily && repeated || s.lastGateReason === 'gate_error'
+      && (repeated || prior.has('repeated_gate_failure:' + s.id)))) add(s.id, 'repeated_gate_failure');
     if (!active && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
-    control.push({ taskId: s.id, active, managed, organization, ageOver, admissions: admissions.size, recentAdmissions,
+    control.push({ taskId: s.id, active, managed, organization, ageOver, admissions: admissions.size, recentAdmissions, reviewAdmissions,
       gateErrorCount: Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= 0 ? s.gateErrorCount : 0 });
   }
   return { control, issues: issues.sort((a, b) => a.code.localeCompare(b.code) || a.taskId.localeCompare(b.taskId)) };
@@ -182,24 +186,38 @@ export function rollup(current, previous, now) {
 }
 
 export async function run({ root = join(homedir(), '.config', 'remotelab'), now = Date.now(), preview = false,
-  policyPath = join(root, 'organization-automation-policy.json'), refresh = false } = {}) {
+  policyPath = join(root, 'organization-automation-policy.json'), refresh = false, daily = false } = {}) {
   const path = join(root, 'automation-supervision.json');
   const read = async file => JSON.parse(await readFile(file, 'utf8'));
   const previous = await read(path).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
-  if (!preview && !refresh && now - ms(previous?.summary?.observedAt) < 15 * 60_000) return null;
+  const previousAt = ms(previous?.summary?.observedAt);
+  const alreadySampled = daily ? previous?.summary?.cadence === 'daily' && beijingDay(previousAt) === beijingDay(now)
+    : now - previousAt < 15 * 60_000;
+  if (!preview && !refresh && alreadySampled) return null;
   const schedules = await readStore(join(root, 'chat-recurring-schedules.json'), scheduleFields, relevantSchedule, 'schedules');
   const activeIds = new Set(schedules.map(s => s.id));
   const triggers = await readStore(join(root, 'chat-triggers.json'), occurrenceFields,
     t => activeIds.has(t.scheduleId) && t.status === 'delivered' && runPattern.test(t.runId), 'triggers');
-  // Compare checkpoint counters covering up to 24 hours; no prompts, titles,
-  // destinations, identity fields or errors/excerpts enter the output state.
-  const checkpoints = (previous?.checkpoints || []).filter(p => ms(p.at) > now - 24 * HOUR && ms(p.at) <= now);
-  const oldest = checkpoints[0]?.errors || {};
-  const gateErrorDelta = Object.fromEntries(nativeList(schedules, 'schedules').filter(s => idPattern.test(s.id)
-    && Number.isSafeInteger(oldest[s.id]) && Number.isSafeInteger(s.gateErrorCount)).map(s => [s.id, s.gateErrorCount - oldest[s.id]]));
+  // Daily samples are not exactly 24h apart. Use the closest checkpoint to
+  // yesterday's cutoff, and never claim zero when no comparable baseline exists.
+  const checkpoints = (previous?.checkpoints || []).filter(p => ms(p.at) > now - (daily ? 28 * HOUR : DAY) && ms(p.at) < now);
+  const baseline = daily ? checkpoints.reduce((best,p) => !best || Math.abs(ms(p.at)-(now-DAY)) < Math.abs(ms(best.at)-(now-DAY)) ? p : best, null)
+    : checkpoints[0];
+  const oldest = baseline?.errors || {};
+  const gateErrorDelta = Object.fromEntries(schedules.filter(s => Number.isSafeInteger(oldest[s.id])
+    && Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= oldest[s.id]).map(s => [s.id, s.gateErrorCount - oldest[s.id]]));
   const organizationIds = await readOrganizationIds(policyPath);
-  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues, organizationIds });
+  const reviewStart = daily && baseline && now-ms(baseline.at)>=20*HOUR ? ms(baseline.at) : now-DAY;
+  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues, organizationIds, daily, reviewStart });
   const summary = rollup(current, previous, now);
+  if (daily) {
+    const active = current.control.filter(s => s.active);
+    const comparable = active.filter(s => Object.hasOwn(gateErrorDelta,s.taskId));
+    summary.cadence = 'daily';
+    summary.reviewWindow = { start: iso(reviewStart), end: iso(now), observedAdmissions: active.reduce((n,s)=>n+s.reviewAdmissions,0),
+      countersFrom: baseline?.at || null, trackedGateCounters: comparable.length,
+      gateErrors: comparable.length ? comparable.reduce((n,s)=>n+gateErrorDelta[s.taskId],0) : null };
+  }
   if (!preview) {
     checkpoints.push({ at: iso(now), errors: Object.fromEntries(current.control.map(x => [x.taskId, x.gateErrorCount])) });
     const tmp = path + `.${process.pid}.tmp`;
@@ -213,7 +231,7 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const summary = await run({ preview: process.argv.includes('--preview') });
+    const summary = await run({ preview: process.argv.includes('--preview'), daily: process.argv.includes('--daily') });
     if (summary) console.log(JSON.stringify(summary));
   } catch (err) {
     console.error('automation-supervision sampling failed:', err.code || (err.message.startsWith('invalid_') ? err.message : err.name));

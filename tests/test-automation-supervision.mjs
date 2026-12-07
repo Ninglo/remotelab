@@ -55,6 +55,23 @@ test('organization policy only exempts routine renewal review; retains other mon
   } finally {await rm(root,{recursive:true,force:true});}
 });
 
+test('daily review counts errors even if the latest check is healthy, and keeps jittered day-to-day coverage',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'daily-supervision-test-'));
+  const put=(name,x)=>writeFile(join(root,name),JSON.stringify(x));
+  try {
+    await put('chat-recurring-schedules.json',rows.map(s=>({...s,gateErrorCount:0})));
+    await put('chat-triggers.json',occ);
+    const first=await run({root,now:now-24*hour-2000,daily:true});
+    assert.equal(first.reviewWindow.gateErrors,null);
+    await put('chat-recurring-schedules.json',rows.map(s=>s.id===legacy?{...s,gateErrorCount:4,lastGateReason:'condition_not_met'}:{...s,gateErrorCount:0}));
+    const second=await run({root,now,daily:true});
+    assert.equal(second.cadence,'daily');assert.equal(second.reviewWindow.countersFrom,first.observedAt);
+    assert.equal(second.reviewWindow.gateErrors,4);assert.equal(second.reviewWindow.observedAdmissions,24);
+    assert.equal(second.issueCounts.repeated_gate_failure,1);
+    assert.equal(await run({root,now:now+2*hour,daily:true}),null);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
 test('persisted snapshot is throttled, preview is read-only, source failure preserves last good observation', async () => {
   const root=await mkdtemp(join(tmpdir(),'automation-supervision-test-'));
   const put=(name,x)=>writeFile(join(root,name),JSON.stringify(x));

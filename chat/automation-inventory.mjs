@@ -43,7 +43,8 @@ export async function readAutomationInventory(actor, { getSchedules=listRecurrin
     } catch { usageAvailable = false; }
   }
   const observedAt = date(supervisor?.summary?.observedAt);
-  const fresh = Boolean(observedAt && now >= Date.parse(observedAt) && now-Date.parse(observedAt)<=30*60_000);
+  const validityMs = supervisor?.summary?.cadence === 'daily' ? 26*60*60_000 : 30*60_000;
+  const fresh = Boolean(observedAt && now >= Date.parse(observedAt) && now-Date.parse(observedAt)<=validityMs);
   const monitorIssues = new Map();
   if(fresh) for (const item of supervisor?.issues || []) if (byTask.has(item.taskId)) {
     if (!monitorIssues.has(item.taskId)) monitorIssues.set(item.taskId, []);
