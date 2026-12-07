@@ -155,10 +155,37 @@ async function main() {
     const overview = await request(port, 'GET', '/api/monitoring/overview?days=1', null, secondPersonCookie);
     assert.equal(overview.status, 403, overview.text);
 
+    const periodic = { owner: 'person_primary', class: 'periodic_output', reviewDays: 14, agentWake: 'cadence' };
     const fixedSession = await createSession(port, 'Fixed automation home');
+    if (process.argv.includes('--lifecycle-admission-only')) {
+      const schedule = { sessionId: fixedSession.id, text: 'Fixture', everySeconds: 60 };
+      const missing = await request(port, 'POST', '/api/schedules', schedule);
+      assert.equal(missing.status, 400, missing.text);
+      assert.match(missing.json.error, /lifecycle.owner/);
+      const wrongOwner = await request(port, 'POST', '/api/schedules',
+        { ...schedule, lifecycle: { ...periodic, owner: 'person_second' } });
+      assert.equal(wrongOwner.status, 400, wrongOwner.text);
+      const accepted = await request(port, 'POST', '/api/schedules', { ...schedule, lifecycle: periodic });
+      assert.equal(accepted.status, 201, accepted.text);
+      assert.deepEqual(accepted.json.schedule.lifecycle, { ...periodic, childBudget: 0 });
+      const bounded = await request(port, 'POST', '/api/automation-tasks', {
+        kind: 'recurring', title: 'Bounded fixture', prompt: 'Fixture', everySeconds: 60,
+        target: { mode: 'new_session', sessionId: fixedSession.id },
+        lifecycle: { owner: periodic.owner, class: 'bounded_wait', agentWake: 'cadence', expectedSeconds: 600 },
+      });
+      assert.equal(bounded.status, 201, bounded.text);
+      assert.equal(Date.parse(bounded.json.task.lifetime.endsAt) - Date.parse(bounded.json.task.createdAt), 900_000);
+      const continuation = await request(port, 'POST', '/api/triggers',
+        { sessionId: fixedSession.id, text: 'Fixture', scheduledAt: new Date(Date.now() + 86400_000).toISOString() });
+      assert.equal(continuation.status, 201, continuation.text);
+      assert.equal(continuation.json.trigger.lineage, undefined);
+      outputPassed = true;
+      console.log('HTTP lifecycle admission: missing and wrong owner rejected; valid schedules and ordinary human continuation accepted.');
+      return;
+    }
     if (process.argv.includes('--inventory-only')) {
       const created = await request(port,'POST','/api/automation-tasks', {
-        kind:'recurring',title:'Inventory fixture',prompt:'Do not expose this prompt',
+        kind:'recurring',lifecycle:periodic,title:'Inventory fixture',prompt:'Do not expose this prompt',
         cron:'30 4 * * *',timezone:'Asia/Shanghai',target:{mode:'new_session',sessionId:fixedSession.id},
       });
       assert.equal(created.status,201,created.text);
@@ -191,7 +218,7 @@ async function main() {
     for (const [route, body, key] of [
       ['/api/automation-tasks', { kind: 'one_time', title: 'Web default', prompt: 'Fixture', scheduledAt: future, target: { mode: 'new_session', sessionId: fixedSession.id } }, 'task'],
       ['/api/triggers', { sessionId: fixedSession.id, text: 'Fixture', scheduledAt: future }, 'trigger'],
-      ['/api/schedules', { sessionId: fixedSession.id, text: 'Fixture', everySeconds: 86400 }, 'schedule'],
+      ['/api/schedules', { sessionId: fixedSession.id, text: 'Fixture', everySeconds: 86400, lifecycle: periodic }, 'schedule'],
     ]) {
       const pinned = await request(port, 'POST', route, body);
       assert.equal(pinned.status, 201, pinned.text);
@@ -287,7 +314,7 @@ async function main() {
 
     // A home is a task-brief source branch and never starts a model or changes delivery.
     const homeCreate = await request(port, 'POST', '/api/automation-tasks', {
-      kind: 'recurring', title: 'Stable home fixture', prompt: 'Only inspect fixture data.',
+      kind: 'recurring', lifecycle: periodic, title: 'Stable home fixture', prompt: 'Only inspect fixture data.',
       schedule: { type: 'interval', everySeconds: 86400 }, lifetime: { mode: 'continuous' },
       target: { mode: 'new_session', sessionId: templateSession.id }, automationHome: true,
       notification: { mode: 'remotelab' },
@@ -375,6 +402,7 @@ async function main() {
 
     const recurring = await request(port, 'POST', '/api/automation-tasks', {
       kind: 'recurring',
+      lifecycle: periodic,
       title: 'Weekday review',
       prompt: 'Review the project and choose the next action.',
       cron: '0 9 * * 1-5',
@@ -406,6 +434,7 @@ async function main() {
 
     const gated = await request(port, 'POST', '/api/automation-tasks', {
       kind: 'recurring',
+      lifecycle: { owner: 'person_primary', class: 'bounded_wait', agentWake: 'gate_match', expectedSeconds: 600 },
       title: 'High-frequency gated monitor',
       prompt: 'Inspect the condition that matched.',
       schedule: { type: 'interval', everySeconds: 10 },

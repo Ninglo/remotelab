@@ -17,6 +17,8 @@ try {
     reasoning: { kind: 'enum', levels: ['low', 'medium', 'xhigh'], default: 'medium' } }]));
   const { updateAuthDocument } = await import('../lib/auth-config.mjs');
   await updateAuthDocument(doc => {
+    doc.people.push({ id: 'person_bob', name: 'Bob', credentials: [],
+      identities: [{ id: 'identity_bob', kind: 'feishu', realm: 'fixture', subjectId: 'bob' }] });
     doc.people.push({ id: 'person_alice', name: 'Alice', credentials: [],
       identities: [{ id: 'identity_alice', kind: 'feishu', realm: 'fixture', subjectId: 'alice' }] });
   });
@@ -38,6 +40,8 @@ try {
   const request = async (pathname, options = {}, authKind = 'service') => {
     const req = Readable.from(options.body === undefined ? [] : [JSON.stringify(options.body)]);
     req.method = options.method || 'GET';
+    req.url = pathname;
+    pathname = pathname.split('?')[0];
     let result;
     const handled = await handleAutomationConfirmationRoutes({ req, res: {}, pathname, authSession: { authKind },
       writeJson: (_res, status, json) => { result = { response: { ok: status < 300, status }, json }; } });
@@ -47,8 +51,12 @@ try {
   await writeFile(gateState, JSON.stringify({ trigger: false, reason: 'unchanged' }));
   const input = { key: 'ordinary', sourceSessionId: session.id, sourceRequestId: 'human', kind: 'recurring',
     title: 'Fixture automation', text: 'Inspect fixture and report.', output: '任务话题', everySeconds: 3600,
+    lifecycle: { owner: 'person_alice', class: 'periodic_output', reviewDays: 14, agentWake: 'gate_match' },
     runtimePolicy: 'fixed', tool: 'codex', model: 'gpt-6.1-sol', effort: 'medium',
     gate: { mode: 'script', runtime: 'node', source: `require('node:fs/promises').readFile(${JSON.stringify(gateState)}, 'utf8').then(text => process.stdout.write(text));` } };
+  const missing = { ...input };
+  delete missing.lifecycle;
+  assert.match((await request('/api/automation-confirmations', { method: 'POST', body: missing })).json.error, /lifecycle.owner/);
   assert.equal((await request('/api/automation-confirmations', { method: 'POST', body: input }, 'web')).response.status, 403);
   assert.equal((await request('/api/automation-confirmations', { method: 'POST', body: { ...input, sourceRequestId: 'forged' } })).response.status, 400);
   assert.equal((await request('/api/automation-confirmations', { method: 'POST', body: { ...input, gate: { mode: 'script' } } })).response.status, 400);
@@ -210,6 +218,9 @@ try {
   // One-time tasks bind only via their internal confirmation operation. Public
   // trigger PATCH still cannot redirect an existing trigger.
   const { gate: _gate, ...onceInput } = input;
+  onceInput.kind = 'one_time';
+  onceInput.scheduledAt = new Date(Date.now() + 3600000).toISOString();
+  onceInput.lifecycle = { owner: 'person_alice', class: 'bounded_wait', agentWake: 'at_time' };
   const once = await propose({ ...onceInput, key: 'once', kind: 'one_time', scheduledAt: new Date(Date.now() + 3600000).toISOString() });
   assert.equal((await getTrigger(once.taskId)).status, 'paused');
   assert.equal((await getTrigger(once.taskId)).model, 'gpt-6.1-sol');
@@ -240,7 +251,18 @@ try {
   const { createScheduledTrigger, getScheduleRenewalBatch } = await import('../chat/triggers.mjs');
   const { markScheduledAgentStart, updateRun } = await import('../chat/runs.mjs');
   const { publishScheduleRenewal } = await import('../chat/automation-confirmations.mjs');
-  const renewal = await propose({ ...onceInput, key: 'batch-renewal', kind: 'recurring', everySeconds: 3600 });
+  // Seed a pre-upgrade proposal to verify the legacy seven-start policy through its original entry point.
+  const { lifecycle: _lifecycle, key: _key, sourceSessionId, sourceRequestId, scheduledAt: _at, ...legacyDefinition } = onceInput;
+  const { createHash } = await import('node:crypto');
+  const { canonicalJson } = await import('../lib/durable-records.mjs');
+  const key = createHash('sha256').update(canonicalJson([sourceSessionId, sourceRequestId, 'batch-renewal'])).digest('hex').slice(0, 24);
+  const definition = { ...legacyDefinition, kind: 'recurring', everySeconds: 3600, cost: '暂无实测', details: '', thinking: false };
+  await writeFile(join(CONFIG_DIR, 'automation-confirmations', `${key}.json`), JSON.stringify({
+    key, revision: 1, phase: 'pending', definition, sourceSessionId, sourceRequestId, sourcePlan: plan,
+    identityId: 'identity_alice', personId: 'person_alice', ownerOpenId: 'alice', createdAt: new Date().toISOString(),
+    cards: [], taskId: `sch_${key}`,
+  }));
+  const renewal = await propose({ ...definition, sourceSessionId, sourceRequestId, key: 'batch-renewal' });
   const rootCard = await sendAutomationCard(runtime, (await deliveries(renewal, 'source'))[0], { request });
   await action(renewal, 'confirm', { messageId: rootCard.messageId });
   await sendAutomationCard(runtime, (await deliveries(renewal, 'entry'))[0], { request });
@@ -343,6 +365,32 @@ try {
   assert.equal((await getRecurringSchedule(id)).status, 'cancelled');
   assert.equal((await action(renewal, 'renew', press)).toast.type, 'error');
   assert.equal((await getScheduleRenewalBatch(id, 2)).started, 7, 'stop preserves all started history');
+  const critical = await propose({ ...input, key: 'critical-review',
+    lifecycle: { owner: 'person_alice', class: 'critical_monitor', reviewDays: 28, agentWake: 'gate_match', backupOwner: 'person_bob' } });
+  const criticalCard = await sendAutomationCard(runtime, (await deliveries(critical, 'source'))[0], { request });
+  await action(critical, 'confirm', { messageId: criticalCard.messageId });
+  await sendAutomationCard(runtime, (await deliveries(critical, 'entry'))[0], { request });
+  const activeCritical = await getRecurringSchedule(critical.taskId);
+  const start = Date.parse(activeCritical.renewal.startedAt);
+  const { publishLifecycleNotice } = await import('../chat/automation-confirmations.mjs');
+  const tickCritical = days => materializeDueRecurringSchedulesNow({
+    now: start + days * 86400_000, createScheduledTrigger, getScheduleRenewalBatch,
+    publishScheduleRenewal, publishLifecycleNotice,
+  });
+  await tickCritical(28);
+  const reviewDelivery = (await deliveries(critical, 'renewal'))[0];
+  const reviewCard = await sendAutomationCard(runtime, reviewDelivery, { request });
+  assert.match(messages.get(reviewCard.messageId).content, /若不回复.*关闭 Agent 唤起/);
+  await tickCritical(35);
+  const degradedNotices = await deliveries(critical, 'renewal');
+  const backupNotice = degradedNotices.find(d => d.automationControl.notice === 'degraded');
+  assert.equal(backupNotice.target.privateOpenId, 'bob');
+  const sentBackup = await sendAutomationCard(runtime, backupNotice, { request });
+  assert.equal(messages.get(sentBackup.messageId).recipient, 'bob');
+  assert.equal((await getRecurringSchedule(critical.taskId)).renewal.degradedAt !== undefined, true);
+  assert.equal((await action(critical, 'renew', { messageId: reviewCard.messageId, chatId: reviewCard.chatId,
+    version: reviewDelivery.automationControl.version })).toast.type, 'success');
+  assert.equal((await getRecurringSchedule(critical.taskId)).lifecycle.class, 'periodic_output');
   assert(patched > 0);
   assert.match(JSON.stringify(buildAutomationCard(await readAutomationConfirmation(once.key))), /已停止/);
   console.log('Automation cards: two seven-start batches, concurrency/restart, pause before DM, failed readback, owner and stale-card fences, idempotent renewal and stop passed, with original confirmation flow (provider mocked).');

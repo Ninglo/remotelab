@@ -10,10 +10,14 @@ export { runScheduleGate, parseGateOutput } from '../lib/automation-script.mjs';
 import { CHAT_RECURRING_SCHEDULES_FILE } from '../lib/config.mjs';
 import { createSerialTaskQueue, statOrNull } from './fs-utils.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
+import { normalizeLifecycle, lifecycleReview } from '../lib/automation-lifecycle.mjs';
+import { resolveAutomationParent, reserveAutomationChild, reservedChildLimits } from './automation-lineage.mjs';
+import { findSessionMeta } from './session-meta-store.mjs';
 import { onAutomationWake, notifyAutomationWake } from '../lib/automation-events.mjs';
 
 export const SCHEDULE_BATCH_SIZE = 7;
 const renewalVersion = () => randomBytes(12).toString('hex');
+const newReview = (startedAt, batch = 1) => ({ batch, version: renewalVersion(), startedAt });
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_MAX_OPEN_OCCURRENCES = 1;
@@ -92,7 +96,7 @@ function normalizeLifetime(value, { strict = false } = {}) {
     if (raw.maxChecks !== undefined && !maxChecks) throw new Error('lifetime.maxChecks must be a positive integer');
     if (trimString(raw.endsAt) && !endsAt) throw new Error('lifetime.endsAt must be a valid timestamp');
   }
-  if (!maxExecutions && !maxChecks && !endsAt) {
+  if (!maxExecutions && !maxChecks && !endsAt && raw.terminal !== true) {
     throw new Error('bounded lifetime requires maxExecutions, maxChecks, or endsAt');
   }
   return {
@@ -100,6 +104,7 @@ function normalizeLifetime(value, { strict = false } = {}) {
     ...(maxExecutions ? { maxExecutions } : {}),
     ...(maxChecks ? { maxChecks } : {}),
     ...(endsAt ? { endsAt } : {}),
+    ...(raw.terminal === true ? { terminal: true } : {}),
   };
 }
 
@@ -330,6 +335,8 @@ function normalizeStoredSchedule(value) {
     misfirePolicy: 'latest_once',
     overlapPolicy: 'latest_once',
     ...(raw.renewal ? { renewal: raw.renewal } : {}),
+    ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}),
+    ...(raw.lineage ? { lineage: raw.lineage } : {}),
     maxOpenOccurrences: raw.renewal ? 1 : Math.max(1, Number.parseInt(raw.maxOpenOccurrences, 10) || DEFAULT_MAX_OPEN_OCCURRENCES),
     ...scheduledRuntimeIntent(raw),
     nextRunAt: normalizeTimestamp(raw.nextRunAt),
@@ -425,6 +432,10 @@ export async function getRecurringSchedule(scheduleId) {
   });
 }
 
+export function withCurrentSchedule(scheduleId, use) {
+  return withScheduleMutation(schedules => use(clone(schedules.find(row => row.id === scheduleId))));
+}
+
 export async function createRecurringSchedule(input = {}, options = {}) {
   const sourceSessionId = trimString(input.sourceSessionId);
   const text = trimString(input.text);
@@ -435,11 +446,22 @@ export async function createRecurringSchedule(input = {}, options = {}) {
   }
   if (!text) throw new Error('text is required');
   const cadence = normalizeCadence(input, { strict: true });
-  const lifetime = normalizeLifetime(input.lifetime, { strict: true });
+  const createdAt = nowIso(options.now);
   const gate = normalizeGate(input.gate, { strict: true });
   const wakeOn = normalizeWakeOn(input.wakeOn, gate, { strict: true });
   const alerts = normalizeAlerts(input.alerts);
-  const createdAt = nowIso(options.now);
+  const parent = Object.hasOwn(options, 'parent') ? options.parent : (options.admit ? await resolveAutomationParent(await findSessionMeta(input.originSessionId || sourceSessionId),
+    input.originRequestId || input.sourceRequestId, { service: options.service }) : null);
+  const config = input.lifecycle || options.admit
+    ? normalizeLifecycle({ ...input, gate }, { now: options.lifecycleNow ?? Date.parse(createdAt) }) : null;
+  if (parent && config.lifecycle.class !== 'bounded_wait') throw Error('A derived schedule must use bounded_wait');
+  const id = options.id || createScheduleId();
+  // Validate all limits before reserving a parent allocation.
+  if (config) normalizeLifetime({ ...config.lifetime, ...(config.lifecycle.terminal ? { terminal: true } : {}) }, { strict: true });
+  const lineage = parent ? await reserveAutomationChild(parent, id, config, { now: Date.parse(createdAt) }) : null;
+  const lifetime = normalizeLifetime(config ? { ...config.lifetime,
+    ...(config.lifecycle.terminal ? { terminal: true } : {}),
+    ...(lineage ? { ...lineage.limits, endsAt: config.lifetime.endsAt || lineage.endsAt } : {}) } : input.lifetime, { strict: true });
   const seed = {
     cadence,
     cron: cadence.type === 'cron' ? cadence.cron : '',
@@ -447,7 +469,7 @@ export async function createRecurringSchedule(input = {}, options = {}) {
   };
   if (options.id && !/^sch_[a-f0-9]{24}$/.test(options.id)) throw new Error('Invalid schedule creation identity');
   let schedule = normalizeStoredSchedule({
-    id: options.id || createScheduleId(),
+    id,
     status: options.paused === true ? 'paused' : input.enabled === false ? 'cancelled' : 'active',
     enabled: options.paused !== true && input.enabled !== false,
     sourceSessionId,
@@ -468,7 +490,9 @@ export async function createRecurringSchedule(input = {}, options = {}) {
     effort: input.effort,
     thinking: input.thinking,
     maxOpenOccurrences: input.maxOpenOccurrences,
-    ...(options.requireRenewal ? { renewal: { batch: 1, version: renewalVersion() } } : {}),
+    ...(config ? { lifecycle: config.lifecycle, renewal: newReview(createdAt) }
+      : options.requireRenewal ? { renewal: { batch: 1, version: renewalVersion() } } : {}),
+    ...(lineage ? { lineage } : {}),
     nextRunAt: getNextScheduleOccurrence(seed, createdAt),
     createdAt,
     updatedAt: createdAt,
@@ -526,10 +550,10 @@ export async function updateRecurringSchedule(scheduleId, patch = {}, options = 
         && patch.enabled !== (requestedStatus === 'active')) {
       throw new Error('enabled conflicts with status');
     }
-    const extendsBoundedTrial = current.status === 'completed' && current.lifetime?.mode === 'bounded'
+    const extendsBoundedTrial = !current.lifecycle && current.status === 'completed' && current.lifetime?.mode === 'bounded'
       && patch.lifetime?.mode === 'bounded'
       && Number(patch.lifetime.maxExecutions) > Number(current.lifetime.maxExecutions || 0);
-    if ((requestedStatus === 'active' || patch.enabled === true) && current.renewal?.awaitingAt) {
+    if ((requestedStatus === 'active' || patch.enabled === true) && current.renewal?.awaitingAt && !current.lifecycle) {
       throw new Error('This schedule requires its owner to renew from the current Feishu card');
     }
     if ((requestedStatus === 'active' || patch.enabled === true) && ['cancelled', 'completed'].includes(current.status) && !extendsBoundedTrial) {
@@ -572,12 +596,25 @@ export async function updateRecurringSchedule(scheduleId, patch = {}, options = 
       : current.gate;
     const wakeOn = normalizeWakeOn(Object.hasOwn(patch, 'wakeOn') ? patch.wakeOn : current.wakeOn, gate, { strict: true });
     const alerts = Object.hasOwn(patch, 'alerts') ? normalizeAlerts(patch.alerts) : current.alerts;
+    if (current.lifecycle) {
+      if (['lifecycle', 'lineage', 'renewal', 'lifetime', 'checkCount', 'createdAt'].some(field => Object.hasOwn(patch, field))) {
+        throw Error('Lifecycle and inherited budgets are immutable; create a new task');
+      }
+      if (gate.mode !== current.gate.mode) throw Error('Changing the Agent wake condition requires a new task');
+      if (enabled && !current.enabled && lifetime.endsAt && Date.parse(lifetime.endsAt) <= Date.parse(updatedAt)) {
+        throw Error('The task deadline has passed');
+      }
+    }
     const cadenceChanged = JSON.stringify(cadence) !== JSON.stringify(current.cadence);
     const next = normalizeStoredSchedule({
       ...current,
       ...patch,
       id: current.id,
-      renewal: current.renewal ? { batch: current.renewal.batch, version: renewalVersion(),
+      lifecycle: current.lifecycle, lineage: current.lineage,
+      renewal: current.lifecycle ? (enabled && !current.enabled && current.renewal.expiredAt
+        ? newReview(updatedAt, current.renewal.batch + 1) : { ...current.renewal,
+          ...(!current.enabled && enabled && !current.renewal.awaitingAt ? { startedAt: updatedAt } : {}) })
+        : current.renewal ? { batch: current.renewal.batch, version: renewalVersion(),
         ...(current.renewal.awaitingAt ? { awaitingAt: current.renewal.awaitingAt } : {}) } : undefined,
       ...patchScheduledRuntime(current, patch),
       purpose: normalizeAutomationPurpose(patch.purpose === undefined ? current.purpose : patch.purpose, { strict: true }),
@@ -631,7 +668,44 @@ export async function applyScheduleRenewal(scheduleId, version, operation, optio
     const current = rows[index], renewal = current?.renewal;
     if (!renewal || renewal.version !== version) return null;
     const next = clone(current);
-    if (operation === 'pause') {
+    if (current.lifecycle) {
+      const kind = current.lifecycle.class;
+      if (operation === 'remind') {
+        if (!current.enabled || renewal.awaitingAt) return null;
+        next.renewal.awaitingAt = now;
+        next.renewal.expiresAt = options.expiresAt;
+      } else if (operation === 'expire') {
+        if (!current.enabled || renewal.expiredAt || kind === 'bounded_wait'
+            || !renewal.awaitingAt || Date.parse(now) < Date.parse(renewal.expiresAt)) return null;
+        next.renewal.expiredAt = now;
+        if (kind === 'critical_monitor') next.renewal.degradedAt = now;
+        else { next.status = 'paused'; next.enabled = false; }
+      } else if (operation === 'publish' || operation === 'escalated') {
+        if (operation === 'publish' ? !renewal.awaitingAt : !renewal.degradedAt) return null;
+        next.renewal[operation === 'publish' ? 'published' : 'escalated'] = true;
+      } else if (operation === 'receipt') {
+        if (!renewal.awaitingAt) return null;
+        next.renewal.card = { chatId: options.chatId, messageId: options.messageId };
+      } else if (operation === 'renew' || operation === 'stop') {
+        const verifiedCard = renewal.card && renewal.card.chatId === options.chatId && renewal.card.messageId === options.messageId;
+        const verifiedWeb = operation === 'renew' && kind === 'periodic_output' && options.actorPersonId === current.lifecycle.owner;
+        if (!renewal.awaitingAt || !(verifiedCard || verifiedWeb) || ['cancelled', 'completed'].includes(current.status)) return null;
+        if (operation === 'stop') {
+          next.status = 'cancelled'; next.enabled = false; next.cancelledAt = now; next.nextRunAt = '';
+        } else {
+          if (kind === 'bounded_wait') throw Error('有界等待按原终点结束');
+          if (kind === 'critical_monitor' && !options.handled && !trimString(options.reason)) {
+            next.lifecycle = { owner: current.lifecycle.owner, class: 'periodic_output', agentWake: current.lifecycle.agentWake,
+              childBudget: current.lifecycle.childBudget, reviewDays: 14 };
+          }
+          next.status = 'active'; next.enabled = true;
+          next.nextRunAt = collectDueOccurrences(current, Date.parse(now)).nextRunAt || getNextScheduleOccurrence(current, now);
+          next.renewal = { ...newReview(now, renewal.batch + 1),
+            ...(options.handled ? { handledAt: now } : {}),
+            ...(trimString(options.reason) ? { retentionReason: trimString(options.reason).slice(0, 500) } : {}) };
+        }
+      } else throw Error('Invalid lifecycle review operation');
+    } else if (operation === 'pause') {
       if (current.status !== 'active') return null;
       next.status = 'paused'; next.enabled = false; next.renewal.awaitingAt = now;
     } else {
@@ -657,7 +731,7 @@ export async function applyScheduleRenewal(scheduleId, version, operation, optio
     await save(rows);
     return clone(next);
   });
-  if (result && ['pause', 'renew', 'stop'].includes(operation)) notifyAutomationWake('schedule_configuration');
+  if (result && ['pause', 'renew', 'stop', 'expire'].includes(operation)) notifyAutomationWake('schedule_configuration');
   return result;
 }
 
@@ -690,12 +764,12 @@ function collectDueOccurrences(schedule, nowMs) {
 }
 
 
-function lifetimeCompletionReason(schedule, nowMs, counts = {}) {
+function lifetimeCompletionReason(schedule, nowMs, counts = {}, reserved = {}) {
   if (schedule.lifetime?.mode !== 'bounded') return '';
   if (schedule.lifetime.endsAt && nowMs >= Date.parse(schedule.lifetime.endsAt)) return 'end_time_reached';
-  if (schedule.lifetime.maxChecks && schedule.checkCount >= schedule.lifetime.maxChecks) return 'check_limit_reached';
+  if (schedule.lifetime.maxChecks && schedule.checkCount + (reserved.maxChecks || 0) >= schedule.lifetime.maxChecks) return 'check_limit_reached';
   if (schedule.lifetime.maxExecutions
-      && Number(counts.admittedExecutions || 0) >= schedule.lifetime.maxExecutions) {
+      && Number(counts.admittedExecutions || 0) + (reserved.maxExecutions || 0) >= schedule.lifetime.maxExecutions) {
     return 'execution_limit_reached';
   }
   return '';
@@ -715,6 +789,17 @@ async function completeSchedule(scheduleId, reason, now) {
     schedules[index] = normalizeStoredSchedule(current);
     await save(schedules);
   });
+}
+
+async function notifyDegradedAlert(publish, schedule, signature, at) {
+  if (schedule.renewal.lastAlert === signature) return;
+  try {
+    if (!publish) throw Error('Script alert delivery is unavailable');
+    await publish(schedule, 'alert', at);
+    schedule.renewal.lastAlert = signature;
+  } catch (error) {
+    await observeRecentError('schedule-gate', { operation: [schedule.id, 'script_alert', at], error, at });
+  }
 }
 
 export async function materializeDueRecurringSchedulesNow(options = {}) {
@@ -740,7 +825,36 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
     if (!batchReads.has(key)) batchReads.set(key, options.getScheduleRenewalBatch(id, batch));
     return batchReads.get(key);
   });
-  for (let schedule of schedules.filter(entry => entry.renewal && ['active', 'paused'].includes(entry.status))) {
+  for (let schedule of schedules.filter(entry => entry.lifecycle
+      && ['active', 'paused', 'completed'].includes(entry.status))) {
+    try {
+      const change = (operation, fields) => applyScheduleRenewal(schedule.id, schedule.renewal.version, operation, { now, ...fields });
+      if (schedule.enabled && !schedule.renewal.awaitingAt) {
+        const counts = schedule.lifetime.maxExecutions ? await getScheduleTriggerCounts(schedule.id) : {};
+        const review = lifecycleReview(schedule, nowMs, counts.admittedExecutions);
+        if (review.due) {
+          schedule = await change('remind', review);
+          if (!schedule) continue;
+        }
+      }
+      if (schedule.enabled && schedule.renewal.awaitingAt && !schedule.renewal.expiredAt
+          && Date.parse(schedule.renewal.expiresAt) <= nowMs && schedule.lifecycle.class !== 'bounded_wait') {
+        schedule = await change('expire');
+        if (!schedule) continue;
+      }
+      if (schedule.enabled && schedule.renewal.degradedAt && !schedule.renewal.escalated && options.publishLifecycleNotice) {
+        await options.publishLifecycleNotice(schedule, 'degraded', schedule.renewal.degradedAt);
+        await change('escalated');
+      }
+      if (schedule.renewal.awaitingAt && !schedule.renewal.published && options.publishScheduleRenewal) {
+        await options.publishScheduleRenewal(schedule);
+        await change('publish');
+      }
+    } catch (error) {
+      await observeRecentError('schedule-gate', { operation: [schedule?.id, 'lifecycle'], error, at: now });
+    }
+  }
+  for (let schedule of schedules.filter(entry => !entry.lifecycle && entry.renewal && ['active', 'paused'].includes(entry.status))) {
     if (schedule.status === 'paused' && (!schedule.renewal.awaitingAt || schedule.renewal.published)) continue;
     if (!readRenewal) continue; // No renewal dependencies: never materialize unmetered work.
     try {
@@ -759,7 +873,9 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
   }
   for (const schedule of schedules.filter((entry) => entry.status === 'active' && entry.lifetime?.mode === 'bounded')) {
     const counts = schedule.lifetime.maxExecutions ? await getScheduleTriggerCounts(schedule.id) : {};
-    const reason = lifetimeCompletionReason(schedule, nowMs, counts);
+    const reserved = schedule.lifecycle && (schedule.lifetime.maxChecks || schedule.lifetime.maxExecutions)
+      ? await reservedChildLimits(schedule.id, schedule.lineage?.rootId) : {};
+    const reason = lifetimeCompletionReason(schedule, nowMs, counts, reserved);
     if (reason) await completeSchedule(schedule.id, reason, now);
   }
   schedules = await listRecurringSchedules();
@@ -775,7 +891,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
         : collectDueOccurrences(candidate, nowMs);
       if (!occurrences.latestAt) continue;
       occurrenceAt = occurrences.latestAt;
-      if (candidate.automationPolicy?.minIdleSeconds) {
+      if (!candidate.renewal?.degradedAt && candidate.automationPolicy?.minIdleSeconds) {
         const resources = await (options.getResourceSnapshot
           ? options.getResourceSnapshot() : import('./automation-resources.mjs').then(m => m.getAutomationResourceSnapshot()));
         const since = Date.parse(resources?.idleSince || '');
@@ -796,11 +912,13 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
       }
       const counts = await getScheduleTriggerCounts(candidate.id);
       const reservedExecutions = Number(counts.admittedExecutions || 0) + Number(counts.pendingAdmissions || 0);
-      const batch = candidate.renewal && readRenewal ? await readRenewal(candidate.id, candidate.renewal.batch) : null;
-      const atExecutionCapacity = candidate.renewal
+      const batch = candidate.renewal && !candidate.lifecycle && readRenewal ? await readRenewal(candidate.id, candidate.renewal.batch) : null;
+      const reserved = candidate.lifecycle && (candidate.lifetime.maxChecks || candidate.lifetime.maxExecutions)
+        ? await reservedChildLimits(candidate.id, candidate.lineage?.rootId) : {};
+      let atExecutionCapacity = candidate.renewal && !candidate.lifecycle
         ? !batch || batch.open > 0 || batch.reserved >= SCHEDULE_BATCH_SIZE
-        : candidate.lifetime?.maxExecutions && reservedExecutions >= candidate.lifetime.maxExecutions;
-      const openCount = await countOpenScheduleTriggers(candidate.id);
+        : candidate.lifetime?.maxExecutions && reservedExecutions + (reserved.maxExecutions || 0) >= candidate.lifetime.maxExecutions;
+      const openCount = candidate.renewal?.degradedAt ? 0 : await countOpenScheduleTriggers(candidate.id);
       let gateResult = { trigger: true, reason: '', dedupeKey: '' };
       let gateError = null;
       if (!atExecutionCapacity && openCount < candidate.maxOpenOccurrences) {
@@ -826,10 +944,19 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           ? { latestAt: now, dueCount: 1, nextRunAt: current.nextRunAt }
           : collectDueOccurrences(current, nowMs);
         if (!currentOccurrences.latestAt || currentOccurrences.latestAt !== occurrences.latestAt) return;
+        const latestReserved = current.lifecycle && (current.lifetime.maxChecks || current.lifetime.maxExecutions)
+          ? await reservedChildLimits(current.id, current.lineage?.rootId) : reserved;
+        if (current.lifetime.maxChecks && current.checkCount + (latestReserved.maxChecks || 0) >= current.lifetime.maxChecks
+            || current.lifetime.maxExecutions && reservedExecutions + (latestReserved.maxExecutions || 0) >= current.lifetime.maxExecutions) {
+          atExecutionCapacity = true;
+        }
         if (atExecutionCapacity || openCount >= current.maxOpenOccurrences) {
           current.skippedCount += 1;
           skipped += 1;
         } else if (gateError) {
+          if (current.renewal?.degradedAt) {
+            await notifyDegradedAlert(options.publishLifecycleNotice, current, 'gate_error', occurrences.latestAt);
+          }
           await observeRecentError('schedule-gate', { operation: [current.id, occurrences.latestAt], error: gateError, gateTimeoutSeconds:current.gate?.timeoutSeconds,
             at: now, sessionId: current.sourceSessionId, reference: current.id });
           current.checkCount += 1;
@@ -840,7 +967,20 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           current.lastError = gateError.message || 'Gate execution failed';
           current.lastErrorAt = now;
           failed += 1;
+        } else if (current.lifecycle?.terminal && gateResult.terminal) {
+          current.checkCount += 1;
+          current.status = 'completed'; current.enabled = false; current.completedAt = now;
+          current.lastCheckAt = occurrences.latestAt;
+          current.lastGateMatched = false; current.lastGateReason = 'terminal_condition_met';
+        } else if (current.renewal?.degradedAt && gateResult.trigger) {
+          const signature = gateResult.dedupeKey
+            ? createHash('sha256').update(gateResult.dedupeKey).digest('hex') : 'matched';
+          await notifyDegradedAlert(options.publishLifecycleNotice, current, signature, occurrences.latestAt);
+          current.checkCount += 1; current.matchCount += 1;
+          current.lastCheckAt = occurrences.latestAt; current.lastMatchedAt = occurrences.latestAt;
+          current.lastGateMatched = true; current.lastGateReason = 'script_alert';
         } else if (!gateResult.trigger) {
+          if (current.renewal?.degradedAt) delete current.renewal.lastAlert;
           current.checkCount += 1;
           current.gateSkipCount += 1;
           current.lastCheckAt = occurrences.latestAt;
@@ -868,6 +1008,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
             scheduleId: current.id,
             occurrenceId: `${current.id}:${dedupeSuffix}`,
             ...(current.renewal ? { renewalBatch: current.renewal.batch } : {}),
+            ...(current.lifecycle && current.lifetime.endsAt ? { occurrenceDeadline: current.lifetime.endsAt } : {}),
           });
           current.checkCount += 1;
           current.matchCount += 1;
@@ -888,9 +1029,9 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
         }
         if (!atExecutionCapacity && openCount < current.maxOpenOccurrences) current.lastCheckCause = checkCause;
         current.missedCount += Math.max(0, occurrences.dueCount - 1);
-        current.nextRunAt = occurrences.nextRunAt;
+        current.nextRunAt = current.enabled ? occurrences.nextRunAt : '';
         current.updatedAt = now;
-        const completionReason = lifetimeCompletionReason(current, nowMs, counts);
+        const completionReason = lifetimeCompletionReason(current, nowMs, counts, latestReserved);
         if (completionReason) {
           current.status = 'completed';
           current.enabled = false;

@@ -50,6 +50,12 @@ Agent 创建时使用已接好的入口，不手工拼装一条提前启用的 S
   "kind": "recurring",
   "title": "任务名称",
   "text": "明确的执行内容、输入位置、输出与接收方、约束及必要SOP",
+  "lifecycle": {
+    "owner": "person_原交办人的实际ID",
+    "class": "periodic_output",
+    "reviewDays": 14,
+    "agentWake": "cadence"
+  },
   "cron": "0 8 * * *",
   "timezone": "Asia/Shanghai",
   "runtimePolicy": "fixed",
@@ -62,7 +68,7 @@ Agent 创建时使用已接好的入口，不手工拼装一条提前启用的 S
 }
 ```
 
-间隔任务用 `everySeconds` 替换 cron/timezone；一次性任务用 `kind: "one_time"` 和未来的 ISO `scheduledAt`。用 `remotelab api POST /api/automation-confirmations --body-file <JSON路径>` 提交，`GET /api/automation-confirmations/:key` 回读 `phase`、原生任务、执行 Session 和真实入口。请求键会与原输入绑定；改动未确认的定义须取消旧任务并发新卡。`/action` 与 `/receipt` 仅供已核连接器回调，不得由 Agent 伪造人的点击。该确认是交办人要求的一次启用动作，不在每轮自动化前追加确认。新建周期任务另受下文的 7 次续期规则约束。
+间隔任务用 `everySeconds` 替换 cron/timezone；一次性任务用 `kind: "one_time"` 和未来的 ISO `scheduledAt`。用 `remotelab api POST /api/automation-confirmations --body-file <JSON路径>` 提交，`GET /api/automation-confirmations/:key` 回读 `phase`、原生任务、执行 Session 和真实入口。请求键会与原输入绑定；改动未确认的定义须取消旧任务并发新卡。`/action` 与 `/receipt` 仅供已核连接器回调，不得由 Agent 伪造人的点击。该确认是交办人要求的一次启用动作，不在每轮自动化前追加确认。新建任务同时遵守下文的生命周期规则。
 
 创建入口接受 `runtimePolicy`、`tool`、`model`、`effort`、`thinking`，同时用于独立执行 Session 和原生任务；显式 `auto` 使用自动模型选择。未提供运行配置时，优先采用[本实例的自动化默认配置](task-center-v1.md#model-policy)；实例未配置时仍继承原会话。创建时将选定默认值保存到待确认记录，旧卡和重试不随默认值变动。循环任务还接受原生 `gate`（`mode: "script"`、`runtime`、`source`，以及可选 `timeoutSeconds`、`cooldownSeconds`）：脚本输出 `yes`／`no` 或含布尔 `trigger` 的 JSON，按需提供 `reason`、`dedupeKey`。脚本由原生调度器先执行，条件满足才创建模型执行；一次性任务不接受 gate，等待条件的一次性接续沿原生条件 Schedule 处理。模型配置与 gate 都纳入已确认定义，不能在确认后偷换；修改沿原有任务修改流程。
 
@@ -72,13 +78,33 @@ Agent 创建时使用已接好的入口，不手工拼装一条提前启用的 S
 
 暂停、恢复和停止沿原生任务生命周期处理并核对实际状态。卡片停止会取消未来触发并请求结束已经接纳、尚未终态的自动化 Run；“请求停止”不表示外部训练、设备等业务作业也已结束，相关作业仍按其实际控制和授权处理。故障继续关联到原执行与修复记录，独立观察器仍负责发现异常。
 
-## 周期任务：启动 7 次后由交办人续期
+## 新建自动化的生命周期
 
-首版只覆盖通过 `/api/automation-confirmations` **新建的飞书周期任务**；不迁移已有任务，不改变一次性任务、日报或底层的显式 Schedule API。每条周期任务每批最多启动 7 个 Agent Run：排队占位但不计次；运行器在调用 Harness 前持久记录一次启动尝试，之后失败或中断也算一次。条件脚本不触发 Run、拒绝访问、未到启动边界的失败不计。调度重试重用原 Request，Harness 内部恢复仍属于同一个 Run；受管任务不另起自动补救 Run，也不从其执行 Session 另建延时任务。独立进程或外部 cron 不在此规则的控制范围。
+交办时填写实际 RemoteLab Person ID、类别、结束条件和 Agent 唤起方式。创建入口核对真实交办人。`agentWake` 填 `cadence`（按时点执行）、`gate_match`（脚本命中）或 `at_time`（一次性执行）。普通真人交办的单次接续由指定时间与一次执行构成终点，仍可直接用 Trigger。Feishu 确认流程里的一次性任务显式填写 `bounded_wait` 与 `at_time`。
 
-第 7 次占用最后一个额度，不再创建下一轮；Run 收尾后，原 Bot 只给已核验交办人发一张私聊卡。卡显示本批成功、失败、取消数，最近结果/异常入口和已有 Token 记录的覆盖；缺数据明确标示，不另跑 Agent 汇总。只有已回读的当期卡能操作：本人点「继续运行 7 次」按原节奏续一批，不补跑；点「停止任务」取消后续触发并保留历史。没回答、发送失败、身份无法核验都保持暂停。修改任务使旧卡作废，新的有效卡重新发出；重复点击不会叠加额度。任务中心查询中的 `renewal.awaiting` / `renewal.delivered` 分别表示待续期、该批卡片已回读，普通 Resume 不会跳过续期。
+| 类别 | 创建条件 | 提醒 | 到期未回应 |
+| --- | --- | --- | --- |
+| `bounded_wait` | 给 `lifecycle.until`、`expectedSeconds` 或脚本终态说明 `terminal`。可同时给 `lifetime.maxChecks` 和 `lifetime.maxExecutions` | 时间或任一可量化预算用到一半 | 到首次满足的终态、期限或预算时结束，无续期 |
+| `periodic_output` | `reviewDays: 14` | 自启用或上次确认起第 14 天 | 再过 7 天暂停，保留历史。责任人可从卡片或任务中心恢复 |
+| `critical_monitor` | `reviewDays: 28`，填写 `backupOwner`；已有可独立运行的脚本 gate。沿飞书确认入口绑定同一 Bot 上两人的已核私聊身份 | 自启用或上次确认起第 28 天 | 再过 7 天停止新 Agent 唤起，原 gate 继续。使用固定模板通知备份责任人，并在脚本命中或报错时通知责任人与备份 |
 
-部署需同时更新核心服务和飞书连接器。隔离验收用 `node scripts/run-with-clean-instance-env.mjs node --test tests/test-automation-confirmation-cards.mjs`，真实状态持久化、模拟飞书收发与 SDK 回调；生产验收仍以首次真实私信与本人回调为准。若需回滚到不识别续期字段的旧版本，先通过原生任务入口暂停受管任务并查清在途 Run 和卡片投递，再回滚；不能让旧调度器接管仍处于 active 的受管任务。已有历史和产物不删除。
+`expectedSeconds` 按创建时刻加上预计时长 × 1.5 计算缺省截止。显式 `until` 优先。脚本终态用 `{"trigger":false,"terminal":true}` 表示，由调度本身结束。仅有终态条件而无期限或计数预算时，首次满足终态前没有可计算的中点。补充预计时长或有限预算即可获得中期提醒。
+
+关键监控责任人在复查卡上可确认已有告警得到处理，或填写继续作为关键监控的理由。普通「确认继续」缺少两类证据时转为 `periodic_output`。完全未回应仍按关键监控降级，保留检测。降级期间按 gate 的 `dedupeKey` 合并连续相同告警，无 key 时，同一连续命中区间发一次。既有在途 Run 按原流程收尾。
+
+复查沿用 `renewal` 版本、飞书私聊出箱、可靠回读和本人操作。提醒列出执行、已证实 Agent 启动、可得新增结论数、人工处置、已有 Token 与实测/估算费用覆盖，明确无人回应的日期及动作。缺失字段显示缺失。Web 原生周期任务在来源会话收提醒，可从任务中心确认下个周期。此前已经受 7 次规则管理的任务沿原状态和卡片处理，其他既有任务的注册表、已排定执行和投递沿原策略。旧任务如需创建新的派生任务，必须先有可继承的预算。启用、恢复与续期均不补跑错过的周期。
+
+### 派生预算
+
+自动化执行 Request 创建后继 Trigger 或 Schedule 时，系统从真实执行 Request 及原生任务注册表取得父任务，保存 `lineage.parentId`、根 ID 和父截止。派生周期任务使用 `bounded_wait`。持续型父任务的本次复查到期日是其子任务最长截止，有界父任务沿原 `endsAt`。结束时间不足或超出继承边界会拒绝创建。脚本终态任务若需要派生任务，也须提供可继承的时间截止。
+
+`lifecycle.childBudget` 是一棵任务树可创建的派生任务总数，默认 0。并发创建共享持久预留。父任务设置 `maxChecks` 或 `maxExecutions` 时，后继从剩余检查或执行额度中预留（单次接续按一单位）。已分给后继的部分从父任务可用预算中扣除，停用或重试不返还。普通人类执行 Request 不继承自动化预算。CLI 和通用 API 客户端携带当前执行 Session 与 Request，切换目标 Session 不影响父任务来源。
+
+### 只读价值信号
+
+`automation-supervision` 读取原生元数据和已确认投递指纹。脚本 gate 近 7 天命中率大于 30%、运行至少 7 天且累计 100 次以上检查仍零命中、最近连续 3 轮已投递文本指纹相同，分别报 issue。缺少可比快照时留空。指纹在已有投递成功回执处生成，观察器仅接收 SHA-256。含附件、未投递、旧记录和非连续证据留空。报错日报中持续复发且最近连续 3 日有同签名观察时补充「建议固化为脚本」。
+
+部署同时涉及核心服务、飞书连接器及独立观察器的现行脚本。先核对线上在途 Run、共享源码状态与实际服务路径。隔离入口为 `node scripts/run-with-clean-instance-env.mjs node --test tests/test-automation-lifecycle.mjs tests/test-automation-confirmation-cards.mjs`。线上验收需实际私信回读及本人回执。若需回滚到不识别生命周期字段的旧版，需先核对受管任务和待投递卡片，避免旧调度器接管受管任务。
 
 ## 创建时
 

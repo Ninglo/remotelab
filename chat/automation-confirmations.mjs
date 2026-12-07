@@ -2,18 +2,19 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
 import { canonicalJson, readRecord, writeDurableJson } from '../lib/durable-records.mjs';
-import { loadAuthDocument, findIdentity } from '../lib/auth-config.mjs';
+import { loadAuthDocument, findIdentity, findPerson } from '../lib/auth-config.mjs';
 import { createKeyedTaskQueue } from './fs-utils.mjs';
 import { requests } from './requests.mjs';
-import { createSession, getSession } from './session-manager.mjs';
+import { createSession, getSession, appendAssistantMessage } from './session-manager.mjs';
 import { findSessionByExternalTriggerId } from './session-meta-store.mjs';
 import { updateSessionConversation } from './session-conversations.mjs';
-import { createTrigger, getTrigger, updateTrigger, cancelScheduleTriggers, stopTriggerExecution, getScheduleRenewalBatch } from './triggers.mjs';
+import { createTrigger, getTrigger, updateTrigger, cancelScheduleTriggers, stopTriggerExecution, getScheduleRenewalBatch, getLifecycleReviewEvidence, markTriggerReview } from './triggers.mjs';
 import { createRecurringSchedule, getRecurringSchedule, updateRecurringSchedule, normalizeRecurringCadence, applyScheduleRenewal, SCHEDULE_BATCH_SIZE } from './recurring-schedules.mjs';
 import { queryUsageLedger } from './usage-ledger.mjs';
 import { getAutomationTask } from './automation-tasks.mjs';
 import { enqueueSourceDelivery } from './source-deliveries.mjs';
 import { appendEvent } from './history.mjs';
+import { normalizeLifecycle, lifecycleAction } from '../lib/automation-lifecycle.mjs';
 import { normalizeGate } from '../lib/automation-script.mjs';
 import { scheduledRuntimeIntent } from '../lib/scheduled-runtime-policy.mjs';
 import { hasAutomationRuntimeSelection, readAutomationRuntimeDefault } from '../lib/automation-runtime-default.mjs';
@@ -35,7 +36,8 @@ const updateTask = (record, patch, options) => record.taskId.startsWith('sch_')
   ? updateRecurringSchedule(record.taskId, patch, options) : updateTrigger(record.taskId, patch, options);
 const definitionHash = task => hash([task.title, task.text, task.scheduledAt || '', task.cadence || null,
   task.lifetime || null, task.gate || null, task.wakeOn || null, task.automationPolicy || null, task.alerts || null,
-  task.sessionTemplate, task.runtimePolicy, task.tool, task.model, task.effort, task.thinking]);
+  task.sessionTemplate, task.runtimePolicy, task.tool, task.model, task.effort, task.thinking,
+  ...(task.lifecycle ? [task.lifecycle, task.lineage || null] : [])]);
 
 export function automationTopicUrl(target) {
   const topic = target?.threadId || target?.rootId || target?.messageId;
@@ -69,6 +71,8 @@ function taskDefinition(input) {
     ...(input.kind === 'recurring' ? (input.cron
       ? { cron: trim(input.cron), timezone: trim(input.timezone) || 'Asia/Shanghai' }
       : { everySeconds: input.everySeconds }) : { scheduledAt: trim(input.scheduledAt) }),
+    ...(input.lifecycle ? { lifecycle: input.lifecycle } : {}),
+    ...(input.lifetime ? { lifetime: input.lifetime } : {}),
     ...(hasRuntime ? scheduledRuntimeIntent(input) : {}),
     ...(Object.hasOwn(input, 'gate') ? { gate: normalizeGate(input.gate, { strict: true }) } : {}),
   };
@@ -103,6 +107,9 @@ export async function proposeAutomationConfirmation(input) {
     let record = await readRecord(pathFor(key));
     if (record && canonicalJson(record.definition) !== canonicalJson(definition)) throw Error('这张确认卡的定义已固定；修改后请用新 key 发新卡，并取消旧任务。');
     if (!record) {
+      const policy = normalizeLifecycle(definition, { oneTime: definition.kind === 'one_time' });
+      if (policy.lifecycle.owner !== owner.person.id) throw Error('lifecycle.owner must be the verified requesting Person');
+      if (policy.lifecycle.backupOwner) requireBackupIdentity(auth, policy.lifecycle.backupOwner, plan.sourceRouteId);
       if (definition.kind === 'one_time' && Date.parse(definition.scheduledAt) <= Date.now()) throw Error('执行时间必须在未来。');
       const runtimeDefault = definition.runtimePolicy ? null : await readAutomationRuntimeDefault();
       record = { key, revision: 1, phase: 'pending', definition, ...(runtimeDefault ? { runtimeDefault } : {}), sourceSessionId, sourceRequestId,
@@ -136,7 +143,8 @@ export async function proposeAutomationConfirmation(input) {
       const create = definition.kind === 'recurring' ? createRecurringSchedule : createTrigger;
       const task = await create({ ...definition, ...record.runtimeDefault, sourceSessionId, createdByIdentityId: record.identityId,
         sessionTemplate: template, ...runtime },
-      { id: record.taskId, paused: true, requireRenewal: definition.kind === 'recurring' });
+      { id: record.taskId, paused: true, lifecycleNow: Date.parse(record.createdAt),
+        requireRenewal: !definition.lifecycle && definition.kind === 'recurring' });
       record.definitionHash = definitionHash(task);
       await save(record);
     } else if (!record.definitionHash) {
@@ -152,12 +160,47 @@ async function verifyRenewalOwner(record) {
   const owner = findIdentity(await loadAuthDocument({ persistMigration: false }), record.identityId);
   if (owner?.person?.id !== record.personId || owner?.identity?.kind !== 'feishu'
       || owner.identity.realm !== record.sourcePlan.sourceRouteId || owner.identity.subjectId !== record.ownerOpenId) {
-    throw Error('原交办人的飞书身份无法验证；任务保持暂停。');
+    throw Error('原交办人的飞书身份无法验证。');
   }
+}
+
+function requireBackupIdentity(auth, personId, sourceRouteId) {
+  const matches = findPerson(auth, personId)?.identities?.filter(identity =>
+    identity.kind === 'feishu' && identity.realm === sourceRouteId && identity.subjectId) || [];
+  if (matches.length !== 1) throw Error('backupOwner must have one verified Feishu identity on the same bot');
+  return matches[0];
+}
+
+async function lifecycleEvidence(schedule, until = new Date().toISOString()) {
+  const evidence = await getLifecycleReviewEvidence(schedule.id, schedule.renewal.startedAt, until);
+  const usage = evidence.runIds.length && await queryUsageLedger({ startMs: Date.parse(schedule.renewal.startedAt),
+    runIds: evidence.runIds, top: evidence.runIds.length });
+  const rows = usage?.topRuns || [];
+  const measured = rows.filter(row => Number.isSafeInteger(row.totalTokens) && row.totalTokens > 0);
+  const exact = rows.filter(row => Number.isFinite(row.costUsd));
+  const estimated = rows.filter(row => Number.isFinite(row.estimatedCostUsd));
+  return { ...evidence, handled: schedule.renewal.handledAt ? '责任人已确认' : null, runIds: undefined, checks: schedule.checkCount,
+    tokens: measured.reduce((sum, row) => sum + row.totalTokens, 0), tokenCoverage: measured.length,
+    cost: exact.reduce((sum, row) => sum + row.costUsd, 0), costCoverage: exact.length,
+    estimatedCost: estimated.reduce((sum, row) => sum + row.estimatedCostUsd, 0), estimatedCoverage: estimated.length };
+}
+
+function evidenceText(e) {
+  return `执行 ${e.executions} 次${Number.isSafeInteger(e.checks) ? ` · 累计门禁检查 ${e.checks} 次` : ''} · Agent 唤起 ${e.started} 次${e.startUnknown ? `（另有 ${e.startUnknown} 次缺少启动证据）` : ''}
+新增结论：${e.novelty ?? '缺失'} · 告警后有人处理：${e.handled ?? '缺失'}
+Token：${e.tokenCoverage ? `${e.tokens}（覆盖 ${e.tokenCoverage} 次）` : '缺失'}
+费用：${e.costCoverage ? `USD ${e.cost.toFixed(4)}（覆盖 ${e.costCoverage} 次）` : '缺失'}${e.estimatedCoverage ? ` · 估算 USD ${e.estimatedCost.toFixed(4)}（覆盖 ${e.estimatedCoverage} 次）` : ''}`;
 }
 
 export async function publishScheduleRenewal(schedule) {
   const key = schedule.id.slice(4), record = await readRecord(pathFor(key));
+  if (!record && schedule.lifecycle) {
+    const evidence = await lifecycleEvidence(schedule);
+    return appendAssistantMessage(schedule.sourceSessionId, `自动化复查 · ${schedule.title || schedule.id}
+${evidenceText(evidence)}
+${schedule.renewal.expiresAt ? `若不回复，将于 ${schedule.renewal.expiresAt} ${lifecycleAction[schedule.lifecycle.class]}。`
+  : '任务将在脚本报告终态或用尽预算时自然结束。'}`, [], { source: 'automation_lifecycle', responseId: `review:${schedule.id}:${schedule.renewal.version}` });
+  }
   if (!record || record.taskId !== schedule.id || record.identityId !== schedule.createdByIdentityId) throw Error('续期缺少原交办记录。');
   await verifyRenewalOwner(record);
   const { sourceRouteId, target } = record.sourcePlan;
@@ -168,12 +211,25 @@ export async function publishScheduleRenewal(schedule) {
     text: '定时任务待续期', automationControl: { key, surface: 'renewal', version: schedule.renewal.version } });
 }
 
-export async function readScheduleRenewal(key) {
+export async function readScheduleRenewal(key, audience = 'owner') {
   const record = await readRecord(pathFor(key));
-  const schedule = record?.taskId?.startsWith('sch_') ? await getRecurringSchedule(record.taskId) : null;
+  const schedule = record?.taskId ? await rawTask(record) : null;
   const renewal = schedule?.renewal;
-  if (schedule?.status !== 'paused' || !renewal?.awaitingAt) return null;
+  if (!renewal?.awaitingAt || (schedule.lifecycle
+    ? !['paused', 'active', 'completed', 'pending', 'delivering', 'delivered'].includes(schedule.status) : schedule.status !== 'paused')) return null;
   await verifyRenewalOwner(record);
+  if (schedule.lifecycle) {
+    const common = { key, version: renewal.version, sourceRouteId: record.sourcePlan.sourceRouteId,
+      tenantKey: record.sourcePlan.target.tenantKey, title: schedule.title || record.definition.title,
+      class: schedule.lifecycle.class, expiresAt: renewal.expiresAt, expired: Boolean(renewal.expiredAt),
+      entryUrl: automationTopicUrl(record.entryTarget || record.sourcePlan.target) };
+    if (audience === 'backup' || audience === 'notice') {
+      if (!renewal.degradedAt) return null;
+      return { ...common, openId: audience === 'backup' ? requireBackupIdentity(
+        await loadAuthDocument({ persistMigration: false }), schedule.lifecycle.backupOwner, common.sourceRouteId).subjectId : record.ownerOpenId };
+    }
+    return { ...common, openId: record.ownerOpenId, evidence: evidenceText(await lifecycleEvidence(schedule)) };
+  }
   const { executions, open, started } = await getScheduleRenewalBatch(schedule.id, renewal.batch);
   if (open || started !== SCHEDULE_BATCH_SIZE) return null;
   // Read exact Run IDs, not totals for the Session (which also has human inputs).
@@ -197,15 +253,36 @@ export async function readScheduleRenewal(key) {
     entryUrl: automationTopicUrl(record.entryTarget || record.sourcePlan.target) };
 }
 
+export async function publishLifecycleNotice(schedule, notice, at) {
+  const key = schedule.id.slice(4);
+  const record = await readRecord(pathFor(key));
+  if (!record || record.taskId !== schedule.id || record.personId !== schedule.lifecycle.owner) throw Error('Critical monitor has no verified delivery binding');
+  await verifyRenewalOwner(record);
+  const { sourceRouteId, target } = record.sourcePlan;
+  const backup = requireBackupIdentity(await loadAuthDocument({ persistMigration: false }), schedule.lifecycle.backupOwner, sourceRouteId);
+  const recipients = notice === 'degraded' ? [['backup', backup.subjectId]]
+    : [['notice', record.ownerOpenId], ['backup', backup.subjectId]];
+  for (const [audience, privateOpenId] of recipients) {
+    await enqueueSourceDelivery({ sessionId: record.executionSessionId,
+      responseId: `automation-lifecycle:${key}:${schedule.renewal.version}:${notice}:${at}:${audience}`,
+      sourceDelivery: { connector: 'feishu', sourceRouteId,
+        target: { chatType: 'p2p', tenantKey: target.tenantKey, privateOpenId } },
+      text: notice === 'degraded' ? '关键监控已降级，脚本检测仍在运行。' : '关键监控脚本检测到异常，请查看监控任务。',
+      automationControl: { key, surface: 'renewal', version: schedule.renewal.version, audience, notice } });
+  }
+}
+
 async function applyRenewalCard(record, input, operation) {
   await verifyRenewalOwner(record);
-  if (!record.taskId.startsWith('sch_') || record.sourcePlan.sourceRouteId !== input.sourceRouteId
+  if (record.sourcePlan.sourceRouteId !== input.sourceRouteId
       || record.ownerOpenId !== input.openId || record.sourcePlan.target.tenantKey !== input.tenantKey
       || !trim(input.chatId) || !trim(input.messageId)) throw Error('请由交办人在收到的私聊卡片上操作。');
-  const applied = await applyScheduleRenewal(record.taskId, input.version, operation, input);
+  const applied = record.taskId.startsWith('sch_') ? await applyScheduleRenewal(record.taskId, input.version, operation, input)
+    : operation === 'receipt' ? await markTriggerReview(record.taskId, input.version,
+      { card: { chatId: input.chatId, messageId: input.messageId } }) : null;
   if (!applied) throw Error('这张续期卡已失效或已经处理。');
   if (operation === 'stop') await cancelScheduleTriggers(record.taskId, { includeActive: true });
-  return { status: applied.status, batch: applied.renewal.batch };
+  return { status: applied.status, batch: applied.renewal.batch, class: applied.lifecycle?.class };
 }
 
 function requireCardActor(record, action) {
@@ -219,8 +296,9 @@ export async function actOnAutomationConfirmation(key, action) {
   return queue(key, async () => {
     const record = await readRecord(pathFor(key));
     if (!record) throw Error('找不到这条自动化。');
-    if (action.action === 'renew' || action.action === 'renewal_stop') {
-      return applyRenewalCard(record, action, action.action === 'renew' ? 'renew' : 'stop');
+    if (['renew', 'renew_handled', 'renew_keep_critical', 'renewal_stop'].includes(action.action)) {
+      if (action.action === 'renew_keep_critical' && !trim(action.reason)) throw Error('请输入继续作为关键监控的理由。');
+      return applyRenewalCard(record, { ...action, handled: action.action === 'renew_handled' }, action.action === 'renewal_stop' ? 'stop' : 'renew');
     }
     requireCardActor(record, action);
     if (!['confirm', 'stop', 'refresh', 'details'].includes(action.action)) throw Error('未知操作。');

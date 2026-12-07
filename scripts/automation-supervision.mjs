@@ -71,11 +71,12 @@ function selectObject(text, fields) {
   throw Error('invalid_metadata_record');
 }
 const leaf = (...keys) => Object.fromEntries(keys.map(k => [k, true]));
-const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','gateErrorCount','lastGateReason'),
+const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','gateErrorCount','lastGateReason'),
+  gate:leaf('mode','snapshotSha256'),
   cadence:leaf('everySeconds'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
-const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
+export const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
 
-async function readStore(file, fields, keep, label) {
+export async function readStore(file, fields, keep, label) {
   let mode = 'start', quote = false, escape = false, depth = 0, saved = '';
   const output = [];
   const invalid = () => { throw Error(`invalid_${label}_ledger`); };
@@ -131,7 +132,7 @@ export async function readActiveScheduleMetadata(root, allowDetailsFor) {
     createdByIdentityId: row => allowDetailsFor.has(row.id) }, active, 'schedules');
 }
 
-export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set(), daily = false, reviewStart = now - DAY }) {
+export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set(), daily = false, reviewStart = now - DAY, gateWeek = {}, deliveryFingerprints = new Map(), unchangedRounds = 3 }) {
   const relevant = nativeList(schedules, 'schedules').filter(relevantSchedule);
   const taskIds = new Set(relevant.map(s => s.id));
   const occurrences = new Map();
@@ -164,6 +165,21 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
     const repeated = (gateErrorDelta[s.id] || 0) >= 3;
     if (active && (daily && repeated || s.lastGateReason === 'gate_error'
       && (repeated || prior.has('repeated_gate_failure:' + s.id)))) add(s.id, 'repeated_gate_failure');
+    if (active && s.gate?.mode === 'script') {
+      const week = gateWeek[s.id];
+      if (week?.checks > 0 && week.matches / week.checks > 0.3) add(s.id, 'gate_high_match_rate_7d');
+      if (ageOver && s.cadence?.everySeconds && s.checkCount >= 100 && s.matchCount === 0) {
+        add(s.id, 'gate_long_running_zero_matches');
+      }
+    }
+    const lastRuns = [...admissions].filter(([, at]) => at <= now && now - at <= 30 * DAY)
+      .sort((a, b) => b[1] - a[1]).slice(0, unchangedRounds);
+    if (active && lastRuns.length === unchangedRounds) {
+      const fingerprints = lastRuns.map(([id]) => deliveryFingerprints.get(id));
+      if (fingerprints[0] && fingerprints.every(fingerprint => fingerprint === fingerprints[0])) {
+        add(s.id, 'delivery_fingerprint_unchanged');
+      }
+    }
     if (!active && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
     control.push({ taskId: s.id, active, managed, organization, ageOver, admissions: admissions.size, recentAdmissions, reviewAdmissions,
       gateErrorCount: Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= 0 ? s.gateErrorCount : 0 });
@@ -206,9 +222,37 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
   const oldest = baseline?.errors || {};
   const gateErrorDelta = Object.fromEntries(schedules.filter(s => Number.isSafeInteger(oldest[s.id])
     && Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= oldest[s.id]).map(s => [s.id, s.gateErrorCount - oldest[s.id]]));
+  // Retain one snapshot per Beijing date, independent of the short error window.
+  const gateDays = (previous?.gateDays || []).filter(p => ms(p.at) >= now - 9 * DAY && ms(p.at) < now);
+  const weekOffset = p => Math.abs(ms(p.at) - (now - WINDOW));
+  const week = gateDays.filter(p => weekOffset(p) <= 3 * HOUR)
+    .reduce((best, p) => !best || weekOffset(p) < weekOffset(best) ? p : best, null);
+  const gateWeek = Object.fromEntries(schedules.flatMap(s => {
+    const before = week?.counters?.[s.id];
+    if (!before || before.gate !== s.gate?.snapshotSha256 || !Number.isSafeInteger(s.checkCount)
+        || !Number.isSafeInteger(s.matchCount) || s.checkCount < before.checks || s.matchCount < before.matches
+        || s.matchCount - before.matches > s.checkCount - before.checks) return [];
+    return [[s.id, { checks: s.checkCount - before.checks, matches: s.matchCount - before.matches }]];
+  }));
+  const latest = new Map();
+  for (const trigger of triggers) {
+    const at = ms(trigger.deliveredAt || trigger.scheduledAt);
+    if (!(at <= now && now - at <= 30 * DAY)) continue;
+    const rows = latest.get(trigger.scheduleId) || [];
+    if (rows.some(row => row.runId === trigger.runId)) continue;
+    rows.push({ runId: trigger.runId, at });
+    rows.sort((a, b) => b.at - a.at || b.runId.localeCompare(a.runId));
+    latest.set(trigger.scheduleId, rows.slice(0, 3));
+  }
+  const deliveryFingerprints = new Map();
+  for (const { runId } of [...latest.values()].flat()) {
+    const evidence = await read(join(root, 'chat-runs', runId, 'automation-delivery-evidence.json'))
+      .catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    if (/^[a-f0-9]{64}$/.test(evidence?.fingerprint || '')) deliveryFingerprints.set(runId, evidence.fingerprint);
+  }
   const organizationIds = await readOrganizationIds(policyPath);
   const reviewStart = daily && baseline && now-ms(baseline.at)>=20*HOUR ? ms(baseline.at) : now-DAY;
-  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues, organizationIds, daily, reviewStart });
+  const current = inspectAutomation(schedules, triggers, { now, gateErrorDelta, previousIssues: previous?.issues, organizationIds, daily, reviewStart, gateWeek, deliveryFingerprints });
   const summary = rollup(current, previous, now);
   if (daily) {
     const active = current.control.filter(s => s.active);
@@ -220,9 +264,14 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
   }
   if (!preview) {
     checkpoints.push({ at: iso(now), errors: Object.fromEntries(current.control.map(x => [x.taskId, x.gateErrorCount])) });
+    if (!gateDays.some(p => beijingDay(ms(p.at)) === beijingDay(now))) {
+      gateDays.push({ at: iso(now), counters: Object.fromEntries(schedules.filter(s => s.gate?.mode === 'script'
+        && Number.isSafeInteger(s.checkCount) && Number.isSafeInteger(s.matchCount))
+        .map(s => [s.id, { gate: s.gate.snapshotSha256, checks: s.checkCount, matches: s.matchCount }])) });
+    }
     const tmp = path + `.${process.pid}.tmp`;
     try {
-      await writeFile(tmp, JSON.stringify({ summary, issues: current.issues, checkpoints: checkpoints.slice(-96) }) + '\n', { mode: 0o600, flag: 'wx' });
+      await writeFile(tmp, JSON.stringify({ summary, issues: current.issues, gateDays, checkpoints: checkpoints.slice(-96) }) + '\n', { mode: 0o600, flag: 'wx' });
       await rename(tmp, path);
     } finally { await rm(tmp, { force: true }); }
   }

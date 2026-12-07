@@ -1,3 +1,4 @@
+import { lifecycleAction } from '../../lib/automation-lifecycle.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createKeyedTaskQueue } from '../../chat/fs-utils.mjs';
@@ -41,7 +42,11 @@ export function buildAutomationCard(record, surface = 'source', renewed = false)
   const rows = elements => ({ tag: 'column_set', columns: elements.map(element => ({ tag: 'column', width: 'weighted', weight: 1, elements: [element] })) });
   const sourceUrl = topicUrl(record.sourcePlan.target), entryUrl = topicUrl(record.entryTarget);
   const elements = [md(`**${statusText(record)}**\n执行时间：${timeLabel(d)}\n输出与接收方：${d.output}\n预计成本：${d.cost}`),
-    ...(record.task?.renewal ? [md('每启动 7 次后暂停；由交办人在飞书私信决定是否继续。')] : []),
+    ...(d.lifecycle ? [md(`类别：${d.lifecycle.class} · 唤起条件：${d.lifecycle.agentWake}
+终点：${record.task?.lifetime?.endsAt || d.lifecycle.until || d.lifetime?.endsAt || d.lifecycle.terminal
+      || (d.lifecycle.expectedSeconds ? `预计 ${d.lifecycle.expectedSeconds} 秒 × 1.5`
+        : d.lifecycle.reviewDays ? `每 ${d.lifecycle.reviewDays} 天复查` : '执行一次')}
+到期动作：${lifecycleAction[d.lifecycle.class]}`)] : record.task?.renewal ? [md('每启动 7 次后暂停；由交办人在飞书私信决定是否继续。')] : []),
     ...(renewed ? [md(CARD_RENEWAL_NOTICE)] : []),
     ...(entryUrl && surface === 'source' ? [md(`[进入任务话题，继续修改或跟进](${entryUrl})`)] : []),
     ...(surface === 'entry' && sourceUrl ? [md(`[查看原交办](${sourceUrl})`)] : []),
@@ -65,6 +70,28 @@ async function call(request, path, body) {
 export function buildScheduleRenewalCard(record) {
   const action = (content, name, type) => ({ tag: 'button', text: plain(content), type,
     behaviors: [{ type: 'callback', value: { namespace: 'automation-control', key: record.key, action: name, version: record.version } }] });
+  if (record.class) {
+    const when = record.expiresAt ? new Date(record.expiresAt).toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai', hour12: false,
+    }) + '（北京时间）' : null;
+    const buttons = record.class === 'bounded_wait' ? [] : [
+      action(record.expired && record.class === 'periodic_output' ? '恢复运行' : '确认继续', 'renew', 'primary'),
+      ...(record.class === 'critical_monitor' ? [action('确认已有告警处理', 'renew_handled', 'default'),
+        { tag: 'form', name: 'critical_review', elements: [
+          { tag: 'input', name: 'retention_reason', input_type: 'multiline_text', max_length: 500, width: 'fill',
+            placeholder: plain('继续作为关键监控的理由') },
+          { ...action('说明理由并保留', 'renew_keep_critical', 'default'), name: 'submit_retention_reason', form_action_type: 'submit' },
+        ] }] : []),
+    ];
+    return { schema: '2.0', config: { update_multi: true, enable_forward: false },
+      header: { template: 'orange', title: plain(`${record.title} · 生命周期复查`) }, body: { elements: [
+        { tag: 'div', text: plain(record.evidence) },
+        md(record.expired ? `已到期，已执行：${lifecycleAction[record.class]}。`
+          : when ? `若不回复，将于 ${when} ${lifecycleAction[record.class]}。` : '任务在脚本报告终态或用尽预算时自然结束。'),
+        ...(record.class === 'critical_monitor' ? [md('没有告警处理记录时，点「确认继续」将转为周期产出。')] : []),
+        ...(record.entryUrl ? [md(`[查看原任务](${record.entryUrl})`)] : []), ...buttons,
+      ] } };
+  }
   const tokens = record.tokenCoverage ? `${record.tokens.toLocaleString('zh-CN')}（已记录 ${record.tokenCoverage}/${record.started} 次）` : '暂无实测';
   return { schema: '2.0', config: { update_multi: true, enable_forward: false },
     header: { template: 'orange', title: plain(`${record.title} · 待续期`) }, body: { elements: [
@@ -78,10 +105,10 @@ export function buildScheduleRenewalCard(record) {
 }
 
 async function sendScheduleRenewalCard(runtime, delivery, request) {
-  const { key, version } = delivery.automationControl;
+  const { key, version, audience, notice } = delivery.automationControl;
   const path = join(runtime.config.storageDir, 'automation-cards', `${key}-renewal-${version}.json`);
   return queue(path, async () => {
-    const result = await request(`/api/automation-confirmations/${key}/renewal`);
+    const result = await request(`/api/automation-confirmations/${key}/renewal${audience ? `?audience=${audience}` : ''}`);
     if (!result.response.ok) throw Error(result.json?.error || '续期状态暂不可读。');
     const record = result.json?.renewal;
     if (!record || record.version !== version) return { skipped: true };
@@ -90,6 +117,15 @@ async function sendScheduleRenewalCard(runtime, delivery, request) {
         || record.openId !== target.privateOpenId || record.tenantKey !== target.tenantKey
         || target.chatType !== 'p2p' || target.chatId || target.messageId) throw Error('Renewal requires the verified owner’s private address');
     const app = runtime.appClient.im.v1.message;
+    if (notice) {
+      const content = notice === 'degraded' ? '关键监控已降级，脚本检测仍在运行。' : '关键监控脚本检测到异常，请查看监控任务。';
+      const result = await app.create({ params: { receive_id_type: 'open_id' }, data: {
+        receive_id: record.openId, msg_type: 'text', content: JSON.stringify({ text: `${content} 任务 ID ${key}` }),
+        uuid: buildFeishuApiUuid(delivery.responseId, target),
+      } });
+      if (result?.code !== 0 || !result.data?.message_id) throw feishuResponseError(result, '监控通知发送失败。');
+      return { messageId: result.data.message_id, message_id: result.data.message_id, chatId: result.data.chat_id };
+    }
     let saved = await readRecord(path);
     if (!saved?.messageId) {
       if (saved?.creating) throw Object.assign(Error('续期卡发送结果待核实，未重复发送。'), { definiteFailure: true });
@@ -196,14 +232,14 @@ export async function handleAutomationCardAction(runtime, raw, { request, author
     if (!openId || !tenantKey || !await authorize?.({ chatId, messageId, tenantKey,
       sender: { openId, tenantKey, senderType: 'user' } })) throw Error('当前身份无权操作这条自动化。');
     const record = await call(request, `/api/automation-confirmations/${value.key}/action`, {
-      action: value.action, version: value.version, expanded: value.expanded === true, openId, tenantKey, chatId, messageId,
+      action: value.action, version: value.version, reason: event.action?.form_value?.retention_reason, expanded: value.expanded === true, openId, tenantKey, chatId, messageId,
       sourceRouteId: runtime.config.sourceRouteId, eventId: raw.header?.event_id || event.event_id || '',
     });
     // Durable outbox updates both cards; no network message update delays the
     // callback acknowledgement or rolls back a successful cancellation.
-    if (value.action === 'renew' || value.action === 'renewal_stop') {
+    if (['renew', 'renew_handled', 'renew_keep_critical', 'renewal_stop'].includes(value.action)) {
       const resumed = record.status === 'active';
-      const content = resumed ? '已续期，按原频率继续，最多再启动 7 次。' : '任务已停止，历史记录保留。';
+      const content = resumed ? (record.class ? `已确认，按 ${record.class} 继续运行。` : '已续期，按原频率继续，最多再启动 7 次。') : '任务已停止，历史记录保留。';
       return { ...reply(content, 'success'), card: { type: 'raw', data: {
         schema: '2.0', config: { update_multi: true, enable_forward: false },
         header: { template: resumed ? 'blue' : 'grey', title: plain(resumed ? '已续期' : '已停止') },

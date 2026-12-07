@@ -1,3 +1,4 @@
+import { loadAuthDocument, findPerson } from '../../lib/auth-config.mjs';
 import { refreshRuntimeHrPolicy } from '../../lib/hr-policy.mjs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -74,8 +75,13 @@ async function authorizePrivateAutomationCard(runtime, delivery) {
       || !record.ownerOpenId || delivery.target.tenantKey !== record.sourcePlan.target.tenantKey) return null;
   const entry = control.surface === 'entry';
   const renewal = control.surface === 'renewal';
+  const backup = renewal && control.audience === 'backup';
+  const backupId = backup && record.definition?.lifecycle?.backupOwner;
+  const backupIdentities = backupId ? findPerson(await loadAuthDocument({ persistMigration: false }), backupId)?.identities
+    ?.filter(i => i.kind === 'feishu' && i.realm === delivery.sourceRouteId && i.subjectId) : null;
+  if (backup && backupIdentities?.length !== 1) return null;
   const target = renewal ? { chatType: 'p2p', tenantKey: record.sourcePlan.target.tenantKey,
-    privateOpenId: record.ownerOpenId } : (entry ? record.entryPlan : record.sourcePlan)?.target;
+    privateOpenId: backup ? backupIdentities[0].subjectId : record.ownerOpenId } : (entry ? record.entryPlan : record.sourcePlan)?.target;
   if (!target || entry && !record.confirmedAt
       || delivery.sessionId !== (entry || renewal ? record.executionSessionId : record.sourceSessionId)
       || canonicalJson(renewal ? target : normalizeConversationTarget(target)) !== canonicalJson(delivery.target)) return null;
@@ -97,5 +103,6 @@ async function authorizePrivateAutomationCard(runtime, delivery) {
   const summary = { ...source, appId: runtime.config.appId,
     sender: { ...source.sender, tenantKey: source.tenantKey } };
   const role = feishuAccessRole(policy, summary);
+  if (backup && feishuAccessRole(policy, { ...summary, sender: { ...summary.sender, openId: target.privateOpenId } }) !== role) return null;
   return ['hr', 'collaborator'].includes(role) ? { role, summary: {} } : null;
 }

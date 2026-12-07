@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { normalizeLifecycle } from '../lib/automation-lifecycle.mjs';
+import { resolveAutomationParent, reserveAutomationChild, automationParentAllowsDelivery } from './automation-lineage.mjs';
 import { automationDeliveryOptions } from './automation-delivery.mjs';
 import { buildAutomationAttribution } from '../lib/automation-attribution.mjs';
 import { prepareAutomationHomeRun } from './automation-home.mjs';
@@ -191,6 +194,9 @@ function normalizeStoredTrigger(value) {
     automationPolicy: normalizeAutomationPolicy(raw.automationPolicy),
     scheduleId: trimString(raw.scheduleId),
     ...(Number.isSafeInteger(raw.renewalBatch) && raw.renewalBatch > 0 ? { renewalBatch: raw.renewalBatch } : {}),
+    ...(raw.lifecycle ? { lifecycle: raw.lifecycle, lifetime: raw.lifetime, renewal: raw.renewal } : {}),
+    ...(raw.lineage ? { lineage: raw.lineage } : {}),
+    ...(raw.occurrenceDeadline ? { occurrenceDeadline: raw.occurrenceDeadline } : {}),
     occurrenceId: trimString(raw.occurrenceId),
     executionSessionId,
   };
@@ -366,6 +372,14 @@ export async function createTrigger(input = {}, options = {}) {
   if (options.id && !validTriggerId(options.id)) throw new Error('Invalid trigger creation identity');
   const id = options.id || createTriggerId();
   const createdAt = nowIso();
+  const parent = Object.hasOwn(options, 'parent') ? options.parent : (!options.scheduled && options.admit
+    ? await resolveAutomationParent(await getSession(input.originSessionId || sourceSessionId), input.originRequestId || input.sourceRequestId,
+      { service: options.service }) : null);
+  if (parent && !parent.lifecycle) throw Error('Automation parent has no continuation budget configured');
+  const config = input.lifecycle || parent
+    ? normalizeLifecycle(input.lifecycle ? input : { ...input, lifecycle: { owner: parent.lifecycle?.owner,
+      class: 'bounded_wait', agentWake: 'at_time' } }, { now: options.lifecycleNow ?? Date.parse(createdAt), oneTime: true }) : null;
+  const lineage = parent ? await reserveAutomationChild(parent, id, { ...config, scheduledAt }, { oneTime: true }) : null;
   const enabled = options.paused === true ? false : normalizeBoolean(input.enabled, true);
   const trigger = {
     id,
@@ -388,6 +402,10 @@ export async function createTrigger(input = {}, options = {}) {
     automationPolicy: normalizeAutomationPolicy(input.automationPolicy),
     scheduleId: trimString(input.scheduleId),
     ...(options.scheduled && input.renewalBatch ? { renewalBatch: input.renewalBatch } : {}),
+    ...(config ? { lifecycle: config.lifecycle, lifetime: config.lifetime,
+      renewal: { version: createHash('sha256').update(id).digest('hex').slice(0, 24), startedAt: createdAt } } : {}),
+    ...(lineage ? { lineage } : {}),
+    ...(options.scheduled && input.occurrenceDeadline ? { occurrenceDeadline: input.occurrenceDeadline } : {}),
     occurrenceId: trimString(input.occurrenceId),
     executionSessionId: '',
   };
@@ -445,6 +463,26 @@ export async function getScheduleRenewalBatch(scheduleId, batch) {
   }
   executions.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   return { started: executions.length, open, reserved: executions.length + open, executions };
+}
+
+export async function getLifecycleReviewEvidence(scheduleId, since, until) {
+  const entries = (await loadTriggers()).filter(t => (t.scheduleId === scheduleId || t.id === scheduleId)
+    && t.createdAt >= since && t.createdAt <= until);
+  const runIds = new Set();
+  let startUnknown = 0, novelty = 0, noveltyKnown = 0;
+  for (const trigger of entries) {
+    if (trigger.status !== TRIGGER_STATUS_DELIVERED || trigger.deliveryMode === 'access_denied') continue;
+    const receipt = await requests.byRequest(trigger.executionSessionId, trigger.requestId);
+    const runId = receipt?.nativeDispatchRunId || trigger.runId;
+    if (!runId || !await readScheduledAgentStart(runId)) { startUnknown++; continue; }
+    if (runIds.has(runId)) continue;
+    runIds.add(runId);
+    const newConclusion = receipt?.result?.automationEvidence?.newConclusion;
+    if (typeof newConclusion === 'boolean') { noveltyKnown++; if (newConclusion) novelty++; }
+  }
+  const executions = entries.filter(t => t.deliveryAttempts > 0 || [TRIGGER_STATUS_DELIVERED, TRIGGER_STATUS_FAILED].includes(t.status)).length;
+  return { executions, started: runIds.size, startUnknown, runIds: [...runIds],
+    novelty: noveltyKnown && noveltyKnown === runIds.size ? novelty : null, handled: null };
 }
 
 export async function countOpenScheduleTriggers(scheduleId) {
@@ -561,6 +599,10 @@ export async function updateTrigger(triggerId, patch = {}, options = {}) {
     const current = triggers[index];
     if (current.renewalBatch) throw new Error('Manage this occurrence through its parent schedule');
     options.validateCurrent?.(current);
+    if ((requestedStatus === TRIGGER_STATUS_PENDING || patch.enabled === true)
+        && [current.lineage?.endsAt, current.lifetime?.endsAt].some(at => Date.parse(at) <= Date.now())) {
+      throw Error('The automation deadline has passed');
+    }
     if (current.status === TRIGGER_STATUS_DELIVERING && !isClaimStale(current)) {
       throw new Error('Trigger is currently delivering');
     }
@@ -608,6 +650,8 @@ export async function updateTrigger(triggerId, patch = {}, options = {}) {
 
     if (Object.prototype.hasOwnProperty.call(patch, 'scheduledAt')) {
       const scheduledAt = requireTimestamp(patch.scheduledAt, 'scheduledAt');
+      const deadline = current.lineage?.endsAt || current.lifetime?.endsAt;
+      if (deadline && Date.parse(scheduledAt) >= Date.parse(deadline)) throw Error('scheduledAt exceeds the automation deadline');
       if (scheduledAt !== current.scheduledAt) {
         next.scheduledAt = scheduledAt;
         changed = true;
@@ -1049,6 +1093,19 @@ async function attemptTriggerDelivery(triggerId) {
   if (!trigger) return null;
 
   try {
+    const deadline = [trigger.lineage?.endsAt, trigger.lifetime?.endsAt, trigger.occurrenceDeadline]
+      .filter(Boolean).some(at => Date.parse(at) <= Date.now());
+    const accepted = trigger.executionSessionId && await requests.byRequest(trigger.executionSessionId, trigger.requestId);
+    if (!accepted && (deadline || !await automationParentAllowsDelivery(trigger))) {
+      return withTriggerMutation(async (rows, save) => {
+        const current = rows.find(row => row.id === trigger.id);
+        if (current?.status !== TRIGGER_STATUS_DELIVERING || current.claimedAt !== trigger.claimedAt) return null;
+        Object.assign(current, { status: TRIGGER_STATUS_CANCELLED, enabled: false, claimedAt: '',
+          deliveryMode: 'lifecycle_closed', updatedAt: nowIso() });
+        await save(rows);
+        return cloneTrigger(current);
+      });
+    }
     await deliverTrigger(trigger);
     return await getTrigger(trigger.id);
   } catch (error) {
@@ -1065,12 +1122,45 @@ async function attemptTriggerDelivery(triggerId) {
   }
 }
 
+export async function markTriggerReview(id, version, patch) {
+  return withTriggerMutation(async (rows, save) => {
+    const current = rows.find(row => row.id === id);
+    if (!current?.lifecycle || current.renewal?.version !== version) return null;
+    if (patch.awaitingAt && (current.status !== TRIGGER_STATUS_PENDING || current.renewal.awaitingAt)) return null;
+    if (patch.card && !current.renewal.awaitingAt) return null;
+    current.renewal = { ...current.renewal, ...patch };
+    await save(rows);
+    return cloneTrigger(current);
+  });
+}
+
+async function publishTriggerReviews(triggers, now) {
+  for (const candidate of triggers) {
+    if (candidate.status !== TRIGGER_STATUS_PENDING || !candidate.renewal || candidate.renewal.published) continue;
+    const version = candidate.renewal.version;
+    const start = Date.parse(candidate.renewal.startedAt);
+    const end = Date.parse(candidate.scheduledAt);
+    if (!candidate.renewal.awaitingAt && !(now >= start + (end - start) / 2 && now < end)) continue;
+    try {
+      const prepared = candidate.renewal.awaitingAt ? candidate : await markTriggerReview(candidate.id, version,
+        { awaitingAt: new Date(now).toISOString(), expiresAt: candidate.scheduledAt });
+      if (!prepared) continue;
+      const { publishScheduleRenewal } = await import('./automation-confirmations.mjs');
+      await publishScheduleRenewal(prepared);
+      await markTriggerReview(candidate.id, version, { published: true });
+    } catch (error) {
+      await observeRecentError('schedule-gate', { operation: [candidate.id, 'lifecycle_review'], error });
+    }
+  }
+}
+
 export async function processDueTriggersNow() {
   if (triggerTickPromise) return triggerTickPromise;
 
   triggerTickPromise = (async () => {
     const nowMs = Date.now();
     const triggers = await loadTriggers();
+    await publishTriggerReviews(triggers, nowMs);
     const due = sortTriggers(triggers).filter((trigger) => isDueTrigger(trigger, nowMs));
     for (const trigger of due) {
       await attemptTriggerDelivery(trigger.id);

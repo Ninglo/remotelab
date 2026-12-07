@@ -9,9 +9,11 @@ import { findSessionMeta } from './session-meta-store.mjs';
 import { updateSessionConversation } from './session-conversations.mjs';
 import { normalizeConversation as normalizeSourceDeliveryPlan, normalizeConversationTarget as normalizeTarget, normalizeConversationRouteId as normalizeSourceRouteId } from '../lib/conversation-target.mjs';
 export { normalizeConversation as normalizeSourceDeliveryPlan } from '../lib/conversation-target.mjs';
-import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { runDir } from './runs.mjs';
+import { createHash, randomBytes } from 'node:crypto';
 import { requests, requestKey, appendDeliveries } from './requests.mjs';
-import { serialQueue } from '../lib/durable-records.mjs';
+import { serialQueue, writeDurableJson } from '../lib/durable-records.mjs';
 import { broadcastAll } from './ws-clients.mjs';
 import { appendSourceDeliveryReceipt, findSourceDeliveryReceipt, loadHistory } from './history.mjs';
 import { projectWorkboards } from '../lib/workboard-state.mjs';
@@ -355,7 +357,7 @@ export async function completeSourceDelivery(id, leaseId, input = {}, executionP
     if (!entry) throw new Error('Delivery not found');
     const duplicate = entry.state === 'delivered' && entry.receiptLeaseId === leaseId;
     if (!duplicate && (!['sending', 'unknown'].includes(entry.state) || !leaseId || entry.leaseId !== leaseId)) throw new Error('Source delivery lease mismatch');
-    if (!duplicate && input.messageId && await findSessionMeta(entry.sessionId)) {
+    if (!duplicate && input.messageId && entry.automationControl?.surface !== 'renewal' && await findSessionMeta(entry.sessionId)) {
       await updateSessionConversation(entry.sessionId, entry, { receipt: input });
     }
     return mutateDelivery(id, entry => {
@@ -376,6 +378,19 @@ export async function completeSourceDelivery(id, leaseId, input = {}, executionP
       attempt: 'confirmed', error: latencyFacts[stage][0], at: delivered.deliveredAt, sessionId: mutation.record.sessionId });
   }
   await publishDeliveryMutation(mutation);
+  const { record } = mutation;
+  if (record.options.scheduleId && record.options.internalOperation === 'trigger_delivery'
+      && /^run_[a-f0-9]{24}$/.test(record.runId) && record.result?.state === 'completed') {
+    const parts = record.deliveries.filter(part => ['content', 'attachment'].includes(part.kind));
+    if (parts.length && parts.every(part => part.kind === 'content' && part.state === 'delivered')) {
+      const fingerprint = createHash('sha256').update(JSON.stringify(parts.map(part => part.text))).digest('hex');
+      try {
+        await writeDurableJson(join(runDir(record.runId), 'automation-delivery-evidence.json'), { fingerprint });
+      } catch (error) {
+        await observeRecentError('source-delivery', { operation: [delivered.id, 'fingerprint'], error });
+      }
+    }
+  }
   // Resume only after releasing the delivery lock; plan admission enqueues its
   // own source notice. A failed continuation can be retried with this receipt.
   if (delivered.responseId?.startsWith('plan-topic:')) {

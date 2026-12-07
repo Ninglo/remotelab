@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectAutomation, readActiveScheduleMetadata, readOrganizationIds, rollup, run } from '../scripts/automation-supervision.mjs';
@@ -90,4 +90,34 @@ test('persisted snapshot is throttled, preview is read-only, source failure pres
     await assert.rejects(run({root,now:now+hour}), /invalid_triggers_ledger/);
     assert.equal(await state(),before);
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('reads gate and confirmed delivery metadata from the native ledgers without retaining payload text', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'automation-value-signals-'));
+  const put = (name, data) => writeFile(join(root, name), JSON.stringify(data));
+  try {
+    const gate = { mode: 'script', snapshotSha256: 'f'.repeat(64), source: 'private gate body' };
+    const monitored = shape(legacy, { gate, checkCount: 140, matchCount: 45, createdAt: iso(now - 200 * hour) });
+    await put('chat-recurring-schedules.json', [monitored, shape(ok, { gate, checkCount: 100, matchCount: 0,
+      cadence: { everySeconds: 60 }, createdAt: iso(now - 200 * hour) })]);
+    const triggers = occ.slice(0, 3).map((trigger, i) => ({ ...trigger, scheduleId: legacy, deliveredAt: iso(now - i * hour) }));
+    await put('chat-triggers.json', triggers);
+    for (const trigger of triggers) {
+      const folder = join(root, 'chat-runs', trigger.runId);
+      await mkdir(folder, { recursive: true });
+      await put(join('chat-runs', trigger.runId, 'automation-delivery-evidence.json'), { fingerprint: 'a'.repeat(64) });
+    }
+    const stateFile = 'automation-supervision.json';
+    await put(stateFile, { gateDays: [{ at: iso(now - 168 * hour), counters: {
+      [legacy]: { checks: 40, matches: 14, gate: gate.snapshotSha256 },
+    } }] });
+    const result = await run({ root, now, daily: true });
+    for (const code of ['gate_high_match_rate_7d', 'gate_long_running_zero_matches', 'delivery_fingerprint_unchanged']) {
+      assert.equal(result.issueCounts[code], 1);
+    }
+    const state = await readFile(join(root, stateFile), 'utf8');
+    assert.doesNotMatch(state, /private gate body|do not project/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

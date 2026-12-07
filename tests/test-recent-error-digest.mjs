@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRecentErrorMonitor } from '../lib/recent-errors.mjs';
+import { renderRecentErrorDigest } from '../lib/recent-error-digest.mjs';
 import { dispatchRecentErrorAlerts } from '../chat/recent-error-alerts.mjs';
 
 const dir=await mkdtemp(join(tmpdir(),'recent-error-digest-'));
@@ -43,6 +44,16 @@ try {
   await tick(); now+=day; await tick();
   assert.equal((await monitor.digestState(target,'2026-11-30')).row.state,'empty');
   assert.equal(sent.length,2);
+  const signature = 'a'.repeat(64);
+  const persistent = { sig: signature, source: 'schedule-gate', label: '前置检查失败', first: now - 10,
+    last: now - 1, origin: now - 3 * day, count: 3, shareable: true, events: [], thresholds: [], recurringDays: 3 };
+  const repair = { signature, state: 'recurring', commit: 'b'.repeat(40), startedAt: now - 3 * day };
+  const recurringDigest = await renderRecentErrorDigest({ now, since: now - day, until: now, publicBase: '',
+    groups: [persistent], repairs: [repair] });
+  assert.match(recurringDigest, /连续 3 天复发，建议固化为脚本/);
+  const shorter = await renderRecentErrorDigest({ since: now - day, until: now, publicBase: '',
+    groups: [{ ...persistent, recurringDays: 2 }], repairs: [repair] });
+  assert.doesNotMatch(shorter, /建议固化为脚本/);
   flags.groupAlerts.mode='instant';
   for(const i of [1,2,3]) await rec('schedule-gate',`instant-${i}`,now-i,'Gate timed out after 5s');
   await tick(); assert.match(sent.at(-1).text,/同类报错 · 3 次/);

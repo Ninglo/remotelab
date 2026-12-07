@@ -4,6 +4,10 @@ The sidebar entry is **Monitor** (监控器), with Overview, Usage analysis, Aut
 
 This is the authenticated control surface for RemoteLab's durable automated tasks. It is a top-level application workspace, separate from the ordinary Session transcript. The first version is deliberately a projection and control facade over the existing trigger and recurring-schedule stores; it does not add another scheduler, systemd producer, or workflow engine.
 
+## Lifecycle when creating recurring work
+
+Choose periodic output with a 14-day review, or bounded wait with an end time and an Agent admission limit. The form records the signed-in Person as owner and selects the wake condition from the configured gate. The owner can confirm the next review period on the task card and resume a task after review expiry. Critical monitors use the Feishu confirmation entry to verify both private recipients. The full admission and review contract is in [Automation trial](automation-trial.md#新建自动化的生命周期).
+
 ## Compact flow explanations
 
 Inside **Monitor → Automations**, an instance can show a small flow panel above the existing task list. System monitoring, memory, progress tracking and knowledge discovery each show input and reuse explanations, then peer task rows with start → processing → write destination → delivery timing and recipient. Links open the original resources. “Related tasks” filters the original list by task ID, including packaged members; it does not create a duplicate list or alter a producer. Lifecycle filters or “Show all tasks” clear this local selection. Records, runtime settings and lifecycle controls remain on the original cards; result-relay controls also appear alongside delivery explanations. Task purposes are grouped for display into monitoring, memory, progress and knowledge, with an unclassified fallback; persisted purposes are unchanged.

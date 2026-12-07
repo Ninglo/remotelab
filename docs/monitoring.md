@@ -24,6 +24,8 @@
 
 SQLite 按条保存，原报错记录及推送判定保留 30 天；保留旧版复验记录的既定留存期。读接口 `/api/monitoring/recent-errors` 聚合分页，个人管理员可请求 `?samples=1` 随列表取少量明细，`?cluster=<id>` 读取后续明细。隔离验收：`tests/test-recent-errors.mjs`、`tests/test-recent-error-alerts.mjs` 和 `tests/test-recent-errors-browser.mjs`。
 
+带有复发回执的签名若连续 3 天有报错记录，日报附「建议固化为脚本」。签名和报错日期取自现有记录。
+
 ## Organization usage and outcomes
 
 The Monitor's `?tab=organization` view combines independent business work, recorded outcomes and source coverage. The Overview quick link and `?tab=tasks&monitor=organization` use the same configured portal. The protected preview preserves `/monitoring-preview/`; the employee portal remains read-only. This view does not start analysis, machine probes or jobs when opened or refreshed.

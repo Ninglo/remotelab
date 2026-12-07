@@ -9,6 +9,7 @@ import {
 } from './triggers.mjs';
 import {
   createRecurringSchedule,
+  applyScheduleRenewal,
   getRecurringSchedule,
   listRecurringSchedules,
   updateRecurringSchedule,
@@ -170,8 +171,9 @@ function oneTimeActions(trigger, execution) {
 }
 
 function recurringActions(schedule) {
-  if (schedule.status === 'active') return ['pause', 'cancel'];
-  if (schedule.status === 'paused') return schedule.renewal?.awaitingAt ? ['cancel'] : ['resume', 'cancel'];
+  if (schedule.status === 'active') return [...(schedule.lifecycle?.class === 'periodic_output'
+    && schedule.renewal?.awaitingAt ? ['review'] : []), 'pause', 'cancel'];
+  if (schedule.status === 'paused') return schedule.renewal?.awaitingAt && !schedule.lifecycle ? ['cancel'] : ['resume', 'cancel'];
   return [];
 }
 
@@ -197,7 +199,8 @@ async function projectOneTimeTask(trigger) {
       type: 'once',
       scheduledAt: trigger.scheduledAt,
     },
-    lifetime: { mode: 'bounded', maxExecutions: 1 },
+    lifetime: { mode: 'bounded', maxExecutions: 1, ...trigger.lifetime },
+    ...(trigger.lifecycle ? { lifecycle: trigger.lifecycle } : {}),
     gate: { mode: 'direct' },
     target: projectTarget(trigger),
     sessionCollection: trigger.sessionTemplate?.sessionCollection || '',
@@ -266,6 +269,7 @@ async function projectRecurringTask(schedule, occurrences) {
       skippedCount: schedule.skippedCount,
     },
     lifetime: schedule.lifetime,
+    ...(schedule.lifecycle ? { lifecycle: schedule.lifecycle } : {}),
     ...(schedule.renewal ? { renewal: { batch: schedule.renewal.batch, awaiting: Boolean(schedule.renewal.awaitingAt),
       delivered: Boolean(schedule.renewal.card) } } : {}),
     wakeOn: schedule.wakeOn || [],
@@ -519,31 +523,38 @@ export async function getAutomationTask(taskId) {
   return null;
 }
 
-export async function createAutomationTask(input = {}) {
+export async function createAutomationTask(input = {}, admission = {}) {
   const kind = trimString(input.kind).toLowerCase();
   if (kind === 'recurring') {
-    const schedule = await createRecurringSchedule(input);
+    const schedule = await createRecurringSchedule(input, admission);
     return getAutomationTask(schedule.id);
   }
   if (kind === 'one_time') {
-    const trigger = await createTrigger(input);
+    const trigger = await createTrigger(input, admission);
     return getAutomationTask(trigger.id);
   }
   throw new Error('kind must be one_time or recurring');
 }
 
-export async function applyAutomationTaskAction(taskId, action) {
+export async function applyAutomationTaskAction(taskId, action, { actorPersonId } = {}) {
   const id = trimString(taskId);
   const normalizedAction = trimString(action).toLowerCase();
-  if (!['pause', 'resume', 'cancel'].includes(normalizedAction)) {
-    throw new Error('action must be pause, resume, or cancel');
+  if (!['pause', 'resume', 'cancel', 'review'].includes(normalizedAction)) {
+    throw new Error('action must be pause, resume, cancel, or review');
   }
 
   let cancellation = null;
   if (id.startsWith('sch_')) {
     const current = await getRecurringSchedule(id);
     if (!current) return null;
-    if (normalizedAction === 'resume') {
+    if (normalizedAction === 'review') {
+      if (current.lifecycle?.class !== 'periodic_output' || !actorPersonId || actorPersonId !== current.lifecycle.owner) {
+        throw Error('The periodic task owner must confirm this review');
+      }
+      if (!await applyScheduleRenewal(id, current.renewal.version, 'renew', { actorPersonId })) {
+        throw Error('This review is no longer active');
+      }
+    } else if (normalizedAction === 'resume') {
       if (current.status === 'cancelled') throw new Error('Cancelled tasks cannot be resumed');
       if (current.status !== 'active') await updateRecurringSchedule(id, { status: 'active' });
     } else {
@@ -552,6 +563,7 @@ export async function applyAutomationTaskAction(taskId, action) {
       cancellation = await cancelScheduleTriggers(id, { includeActive: false });
     }
   } else if (id.startsWith('trg_')) {
+    if (normalizedAction === 'review') throw Error('A one-time task has no periodic review');
     const current = await getTrigger(id);
     if (!current) return null;
     if (normalizedAction === 'resume') {

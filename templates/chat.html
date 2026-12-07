@@ -200,11 +200,15 @@
           </div>
           <div class="task-center-grid" id="taskCenterLifetimeFields" hidden>
             <label class="task-center-field">
-              <span data-i18n="tasks.form.lifetime">Lifetime</span>
+              <span data-i18n="tasks.form.lifecycle">Lifecycle</span>
               <select id="taskCenterLifetime">
-                <option value="continuous" data-i18n="tasks.form.continuous">Continuous</option>
-                <option value="bounded" data-i18n="tasks.form.finite">Finite</option>
+                <option value="continuous" data-i18n="tasks.form.periodicLifecycle">Periodic output (review every 14 days)</option>
+                <option value="bounded" data-i18n="tasks.form.boundedLifecycle">Bounded wait</option>
               </select>
+            </label>
+            <label class="task-center-field" id="taskCenterDeadlineField" hidden>
+              <span data-i18n="tasks.form.deadline">End time</span>
+              <input id="taskCenterDeadline" type="datetime-local">
             </label>
             <label class="task-center-field" id="taskCenterMaxExecutionsField" hidden>
               <span data-i18n="tasks.form.agentAdmissions">Agent admissions</span>

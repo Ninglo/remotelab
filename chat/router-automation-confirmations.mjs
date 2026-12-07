@@ -15,7 +15,7 @@ export async function handleAutomationConfirmationRoutes({ req, res, pathname, a
     const match = /^\/api\/automation-confirmations\/([a-f0-9]{24})(?:\/(action|receipt|renewal))?$/.exec(pathname);
     if (!match) { writeJson(res, 404, { error: 'Not found' }); return true; }
     if (req.method === 'GET' && !match[2]) writeJson(res, 200, { confirmation: await readAutomationConfirmation(match[1]) });
-    else if (req.method === 'GET' && match[2] === 'renewal') writeJson(res, 200, { renewal: await readScheduleRenewal(match[1]) });
+    else if (req.method === 'GET' && match[2] === 'renewal') writeJson(res, 200, { renewal: await readScheduleRenewal(match[1], new URL(req.url || pathname, 'http://localhost').searchParams.get('audience') || 'owner') });
     else if (req.method === 'POST' && ['action', 'receipt'].includes(match[2])) {
       const input = JSON.parse(await readBody(req, 8192));
       const operation = match[2] === 'action' ? actOnAutomationConfirmation : recordAutomationCardReceipt;

@@ -1,3 +1,6 @@
+import { requests } from './requests.mjs';
+import { loadAuthDocument, findIdentity } from '../lib/auth-config.mjs';
+import { resolveAutomationParent } from './automation-lineage.mjs';
 import { canAccessSession, canReadAutomation, isSessionAdministrator } from './session-access.mjs';
 import { readAutomationInventory } from './automation-inventory.mjs';
 import { requireAttachmentAccess } from './session-attachment-access.mjs';
@@ -231,13 +234,7 @@ async function resolveDerivedSessionCreatorIdentity(authSession, sourceSession, 
   };
 }
 
-async function rejectUnmeteredContinuation(session) {
-  if (session?.automationTaskId?.startsWith('sch_') && (await getRecurringSchedule(session.automationTaskId))?.renewal) {
-    throw new Error('This task has a renewal budget; use its existing schedule instead of creating a continuation');
-  }
-}
-
-async function prepareScheduledTask(payload, { authSession = null } = {}) {
+async function prepareScheduledTask(payload, { authSession = null, recurring = false, req = null } = {}) {
   if (payload.scheduleId || payload.renewalBatch) throw new Error('Only the scheduler can create recurring occurrences');
   const sourceSessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : String(payload.sourceSessionId || '').trim();
   const sourceSession = sourceSessionId ? await getSession(sourceSessionId) : null;
@@ -245,7 +242,6 @@ async function prepareScheduledTask(payload, { authSession = null } = {}) {
   if (!await canAccessSession(authSession, sourceSessionId)) throw Object.assign(new Error('Source session access denied'), { statusCode: 403 });
   if (authSession?.authKind !== 'service' && (payload.conversation || payload.sourceDelivery || payload.sessionTemplate?.conversation)) throw new Error('External delivery requires service authentication');
   if (sourceSession.archived) throw new Error('Source session is archived');
-  await rejectUnmeteredContinuation(sourceSession);
   let input = await applyScheduledRuntimeProfile(await withAutomationRuntimeDefault(payload), sourceSession, getAutoRuntimeSelection());
   if (!Object.hasOwn(payload, 'conversation') && !Object.hasOwn(payload, 'sourceDelivery')
       && !Object.hasOwn(payload.sessionTemplate || {}, 'conversation')
@@ -260,14 +256,26 @@ async function prepareScheduledTask(payload, { authSession = null } = {}) {
   const template = buildScheduledSessionTemplate(input, sourceSession);
   if (template?.sessionId) {
     if (!await canAccessSession(authSession, template.sessionId)) throw Object.assign(new Error('Target session access denied'), { statusCode: 403 });
-    await rejectUnmeteredContinuation(await getSession(template.sessionId));
   }
-  return {
-    ...input,
-    sourceSessionId,
-    createdByIdentityId: resolveTaskCreatorIdentity(authSession, sourceSession),
-    sessionTemplate: template,
-  };
+  const originId = trimString(req?.headers?.['x-remotelab-source-session-id']);
+  const origin = authSession?.authKind === 'service' && originId ? await getSession(originId) : sourceSession;
+  if (!origin || !await canAccessSession(authSession, origin.id)) throw Error('Automation origin Session access denied');
+  const requestId = trimString(req?.headers?.['x-remotelab-source-request-id']) || payload.sourceRequestId;
+  const service = authSession?.authKind === 'service';
+  const parent = service ? await resolveAutomationParent(origin, requestId) : null;
+  const request = service && requestId ? await requests.byRequest(origin.id, requestId) : null;
+  const createdByIdentityId = parent?.createdByIdentityId || request?.options?.initiatedByIdentityId
+    || resolveTaskCreatorIdentity(authSession, origin);
+  if (payload.lifecycle || recurring) {
+    const identity = findIdentity(await loadAuthDocument({ persistMigration: false }), createdByIdentityId);
+    const owner = service ? identity?.person?.id : authSession?.personId;
+    if (!owner || payload.lifecycle?.owner !== owner) throw Error('lifecycle.owner must be the verified requesting Person');
+    if (payload.lifecycle.class === 'critical_monitor') {
+      throw Error('critical_monitor requires the Feishu confirmation entry to bind the verified private owner and backup');
+    }
+  }
+  return { input: { ...input, sourceSessionId, createdByIdentityId, sessionTemplate: template },
+    admission: { admit: true, parent } };
 }
 
 async function prepareScheduledRuntimePatch(current, payload, authSession) {
@@ -281,7 +289,7 @@ async function prepareScheduledRuntimePatch(current, payload, authSession) {
   return { ...payload, ...resolved };
 }
 
-async function prepareAutomationTask(payload = {}, authSession = null) {
+async function prepareAutomationTask(payload = {}, authSession = null, req = null) {
   const kind = trimString(payload.kind).toLowerCase();
   if (!['one_time', 'recurring'].includes(kind)) {
     throw new Error('kind must be one_time or recurring');
@@ -296,7 +304,6 @@ async function prepareAutomationTask(payload = {}, authSession = null) {
   const sourceSession = await getSession(sourceSessionId);
   if (!sourceSession) throw new Error('Target Session not found');
   if (!await canAccessSession(authSession, sourceSessionId)) throw Object.assign(new Error('Target Session access denied'), { statusCode: 403 });
-  await rejectUnmeteredContinuation(sourceSession);
   if (authSession?.authKind !== 'service' && payload.resultDelivery?.mode === 'conversation') throw new Error('External delivery requires service authentication');
   if (sourceSession.archived) throw new Error('Target Session is archived');
 
@@ -341,16 +348,15 @@ async function prepareAutomationTask(payload = {}, authSession = null) {
   };
   delete input.conversation;
   delete input.sourceDelivery;
-  delete input.sourceRequestId;
   delete input.deliverTo;
   if (targetMode === 'new_session') delete input.sessionTemplate;
   if (resultDeliveryMode === 'source_conversation') input.deliverTo = 'session_source';
-  const prepared = await prepareScheduledTask(input, { authSession });
+  const prepared = await prepareScheduledTask(input, { authSession, recurring: kind === 'recurring', req });
   if (payload.automationHome === true) {
     if (targetMode !== 'new_session') throw new Error('Automation homes require independent execution');
-    prepared.sessionTemplate.sessionCollection = 'automations';
+    prepared.input.sessionTemplate.sessionCollection = 'automations';
   }
-  return { ...prepared, kind };
+  return prepared;
 }
 
 export async function handleControlRoutes({
@@ -694,7 +700,8 @@ export async function handleControlRoutes({
       return true;
     }
     try {
-      const task = await createAutomationTask(await prepareAutomationTask(payload, authSession));
+      const { input, admission } = await prepareAutomationTask(payload, authSession, req);
+      const task = await createAutomationTask(input, admission);
       let homeError = '';
       if (payload.automationHome === true) {
         try { task.homeSessionId = (await ensureAutomationHome(task.id, { auth: authSession, brief: payload.homeBrief })).sessionId; }
@@ -751,7 +758,7 @@ export async function handleControlRoutes({
     return true;
   }
 
-  const automationTaskMatch = /^\/api\/automation-tasks\/((?:trg|sch)_[a-f0-9]{24})(?:\/(pause|resume|cancel))?$/.exec(pathname);
+  const automationTaskMatch = /^\/api\/automation-tasks\/((?:trg|sch)_[a-f0-9]{24})(?:\/(pause|resume|cancel|review))?$/.exec(pathname);
   if (automationTaskMatch && req.method === 'GET' && !automationTaskMatch[2]) {
     const task = await getAutomationTask(automationTaskMatch[1]);
     if (!task) writeJson(res, 404, { error: 'Automation task not found' });
@@ -782,7 +789,8 @@ export async function handleControlRoutes({
     try {
       const recurring = automationTaskMatch[1].startsWith('sch_');
       const before = await (recurring ? getRecurringSchedule(automationTaskMatch[1]) : getTrigger(automationTaskMatch[1]));
-      const result = await applyAutomationTaskAction(automationTaskMatch[1], automationTaskMatch[2]);
+      const result = await applyAutomationTaskAction(automationTaskMatch[1], automationTaskMatch[2],
+        { actorPersonId: authSession?.authKind !== 'service' ? authSession?.personId : '' });
       if (!result) {
         writeJson(res, 404, { error: 'Automation task not found' });
         return true;
@@ -848,7 +856,8 @@ export async function handleControlRoutes({
         writeJson(res, 400, { error: 'enabled must be a boolean' });
         return true;
       }
-      const trigger = await createTrigger(await prepareScheduledTask(payload, { authSession }));
+      const { input, admission } = await prepareScheduledTask(payload, { authSession, req });
+      const trigger = await createTrigger(input, admission);
       let homeError = '';
       if (!trigger.scheduleId && trigger.sessionTemplate?.sessionCollection === 'automations') {
         try { await ensureAutomationHome(trigger.id, { auth: authSession }); }
@@ -937,7 +946,8 @@ export async function handleControlRoutes({
       return true;
     }
     try {
-      const schedule = await createRecurringSchedule(await prepareScheduledTask(payload, { authSession }));
+      const { input, admission } = await prepareScheduledTask(payload, { authSession, recurring: true, req });
+      const schedule = await createRecurringSchedule(input, admission);
       let homeError = '';
       if (schedule.sessionTemplate?.sessionCollection === 'automations') {
         try { await ensureAutomationHome(schedule.id, { auth: authSession }); }

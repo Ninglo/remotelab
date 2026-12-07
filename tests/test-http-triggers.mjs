@@ -528,6 +528,7 @@ async function main() {
     const scheduleRes = await request(port, 'POST', '/api/schedules', {
       sessionId: sourceSession.id,
       title: 'Weekday date',
+      lifecycle: { owner: 'person_default', class: 'periodic_output', reviewDays: 14, agentWake: 'cadence' },
       cron: '0 9 * * 1-5',
       timezone: 'Asia/Shanghai',
       text: 'Send the date',
@@ -559,6 +560,7 @@ async function main() {
     const defaultProfileSchedule = await request(port, 'POST', '/api/schedules', {
       sessionId: alternateSource.id,
       title: 'Immutable Auto profile',
+      lifecycle: { owner: 'person_default', class: 'periodic_output', reviewDays: 14, agentWake: 'cadence' },
       cron: '0 10 * * *',
       timezone: 'Asia/Shanghai',
       text: 'Use Auto for the new execution Session',
@@ -579,6 +581,7 @@ async function main() {
     const switchedHarnessSchedule = await request(port, 'POST', '/api/schedules', {
       sessionId: sourceSession.id,
       title: 'Explicit Harness profile',
+      lifecycle: { owner: 'person_default', class: 'periodic_output', reviewDays: 14, agentWake: 'cadence' },
       cron: '0 11 * * *',
       timezone: 'Asia/Shanghai',
       text: 'Resolve this Harness profile atomically',

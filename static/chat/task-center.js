@@ -20,6 +20,8 @@
   const timezoneField = document.getElementById("taskCenterTimezoneField");
   const timezoneInput = document.getElementById("taskCenterTimezone");
   const lifetimeFields = document.getElementById("taskCenterLifetimeFields");
+  const deadlineField = document.getElementById("taskCenterDeadlineField");
+  const deadlineInput = document.getElementById("taskCenterDeadline");
   const lifetimeSelect = document.getElementById("taskCenterLifetime");
   const maxExecutionsField = document.getElementById("taskCenterMaxExecutionsField");
   const maxExecutionsInput = document.getElementById("taskCenterMaxExecutions");
@@ -188,6 +190,8 @@
 
   function syncLifetimeFields() {
     const bounded = kindSelect?.value === "recurring" && lifetimeSelect?.value === "bounded";
+    if (deadlineField) deadlineField.hidden = !bounded;
+    if (deadlineInput) deadlineInput.required = bounded;
     if (maxExecutionsField) maxExecutionsField.hidden = !bounded;
     if (maxExecutionsInput) maxExecutionsInput.required = bounded;
   }
@@ -1343,6 +1347,13 @@
             cron: cronInput?.value?.trim() || "",
             timezone: timezoneInput?.value?.trim() || "Asia/Shanghai",
           },
+        lifecycle: {
+          owner: typeof currentPerson !== "undefined" ? currentPerson?.id : "",
+          agentWake: gateModeSelect?.value === "script" ? "gate_match" : "cadence",
+          ...(lifetimeSelect?.value === "bounded"
+            ? { class: "bounded_wait", until: new Date(deadlineInput.value).toISOString() }
+            : { class: "periodic_output", reviewDays: 14 }),
+        },
         lifetime: lifetimeSelect?.value === "bounded"
           ? { mode: "bounded", maxExecutions: Number(maxExecutionsInput?.value || 0) }
           : { mode: "continuous" },
