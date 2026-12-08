@@ -81,6 +81,10 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(value));
   };
+  if (req.url === '/api/tools') return json(200, { tools: [{ id: 'agy-us', available: true }] });
+  if (req.url === '/api/models?tool=agy-us') return json(200, { defaultModel: 'gemini-4-hydrogen-high',
+    models: [{ id: 'gemini-4-hydrogen-high' }] });
+  if (req.url === '/api/model-sources/check') return json(200, { allowed: true });
   if (req.method === 'POST' && req.url === '/api/session-conversations/resolve') {
     const found = sessions.find(session => sameConversation(session.conversation, body.conversation));
     return json(200, found ? { sessionId: found.id } : continuation || { sessionId: null });
@@ -287,6 +291,19 @@ try {
   assert.equal(inlineQuickSession.executionProfile, 'quick');
   assert.equal(inlineQuickSession.conversation.target.conversationKind, 'main',
     'Quick selects an execution profile without forcing Thread placement');
+
+  const agyRoot = { ...base, chatId: 'agy-chat', threadId: 'agy-thread', chatMode: 'topic',
+    sender: { senderType: 'user', openId: 'source-user' }, mentions: [{ openId: 'bot-self' }] };
+  const literal = " --model literal\n/thread\nhello 'quoted'  ";
+  const us = await handleMessage(runtime, { ...agyRoot, messageId: 'agy-root', messageText: '/agy-us ' + literal }, 'test',
+    { addProcessingReaction: async () => null });
+  assert.equal(sessions.find(s => s.id === us.sessionId).tool, 'agy-us');
+  assert.equal(submitted.at(-1).body.text, literal);
+  assert.equal(submitted.at(-1).body.sourceContext.agyUsText, literal);
+  const same = await handleMessage(runtime, { ...agyRoot, rootId: 'agy-root', messageId: 'agy-next', messageText: '再算一次' }, 'test',
+    { addProcessingReaction: async () => null });
+  assert.equal(us.sessionId, same.sessionId);
+  assert.equal(submitted.at(-1).body.sourceContext.agyUsText, '再算一次');
 
   console.log('ok - chat-style topology and Quick execution profile remain independent');
 } finally {

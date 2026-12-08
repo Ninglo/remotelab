@@ -96,7 +96,7 @@ export function buildRuntimeInvocation(runtimeFamily, prompt, options = {}, tool
       runtimeFamily: normalizedRuntimeFamily,
     };
   } else if (normalizedRuntimeFamily === 'antigravity-stream-json') {
-    adapter = createAntigravityAdapter();
+    adapter = createAntigravityAdapter({ useResultResponse: toolId === 'agy-us' });
     args = buildAntigravityArgs(prompt, {
       conversationId: options.antigravityConversationId,
       model: options.model,

@@ -714,6 +714,12 @@ assert.equal(feishuReplyPayload?.data?.msg_type, 'post');
 assert.match(feishuReplyPayload?.data?.content || '', /topic answer/);
 assert.equal(feishuCreatePayload, null, 'topic-group replies should not fall back to chat-level create sends');
 
+const usLiteral = '<private>literal markup</private>\nArtifacts:\n- /literal/example';
+await sendFeishuText(fakeSendRuntime, { ...topicSummary, literalText: true }, usLiteral, 'uuid-agy-literal');
+assert.equal(feishuReplyPayload.data.msg_type, 'text');
+assert.equal(JSON.parse(feishuReplyPayload.data.content).text, usLiteral);
+assert.equal(feishuReplyPayload.data.reply_in_thread, true);
+
 feishuReplyPayload = null;
 await sendFeishuText(fakeSendRuntime, {
   chatId: 'chat_topic_1',

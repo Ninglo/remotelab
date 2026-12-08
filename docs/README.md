@@ -23,6 +23,8 @@ This repo now keeps documentation in four layers:
 - `notes/` — internal design notes, grouped by status so current truth does not get mixed with future direction or historical rationale
 - `AGENTS.md` — repo-local operating rules and high-signal context for coding agents
 
+The [US Antigravity Feishu command](feishu-bot-setup.md#configure-us-antigravity) sends text and topic follow-ups directly to a configured US CLI.
+
 ## Canonical Spine
 
 Read these first when you need the current truth:

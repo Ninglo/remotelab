@@ -662,7 +662,7 @@ function ensureSessionRuntimeState(sessionId) {
 }
 
 function allowsSessionTurnCompletionEffects(manifest) {
-  return !manifest?.internalOperation;
+  return !manifest?.internalOperation && manifest?.tool !== 'agy-us';
 }
 
 
@@ -774,7 +774,7 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
   if (normalizedEvents.length > 0) {
     await appendEvents(sessionId, normalizedEvents);
     historyChanged = true;
-    if (normalizedEvents.some(event => event.type === 'message' && event.role === 'assistant')) {
+    if (manifest.tool !== 'agy-us' && normalizedEvents.some(event => event.type === 'message' && event.role === 'assistant')) {
       const record = await requests.byRunId(run.id);
       await forwardExecutionQuestions(record, normalizedEvents);
       const plan = normalizeSourceDeliveryPlan(record?.deliveryPlan || record?.options?.sourceDelivery);
@@ -856,6 +856,7 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
       run.claudeSessionId,
       run.codexThreadId,
       run.antigravityConversationId,
+      run.tool,
     ) || sessionChanged;
   }
 
@@ -1146,7 +1147,12 @@ const {
   updateRun,
 });
 
-async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antigravityConversationId) {
+function antigravityResumeField(tool) {
+  return tool === 'agy-us' ? 'agyUsConversationId' : 'antigravityConversationId';
+}
+
+async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antigravityConversationId, tool) {
+  const agyField = antigravityResumeField(tool);
   return (await mutateSessionMeta(sessionId, (session) => {
     let changed = false;
     if (claudeSessionId && session.claudeSessionId !== claudeSessionId) {
@@ -1159,9 +1165,9 @@ async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antig
     }
     if (
       antigravityConversationId
-      && session.antigravityConversationId !== antigravityConversationId
+      && session[agyField] !== antigravityConversationId
     ) {
-      session.antigravityConversationId = antigravityConversationId;
+      session[agyField] = antigravityConversationId;
       changed = true;
     }
     if (changed) {
@@ -1180,6 +1186,10 @@ async function clearPersistedResumeIds(sessionId) {
     }
     if (session.codexThreadId) {
       delete session.codexThreadId;
+      changed = true;
+    }
+    if (session.agyUsConversationId) {
+      delete session.agyUsConversationId;
       changed = true;
     }
     if (session.antigravityConversationId) {
@@ -1516,7 +1526,7 @@ function resolveResumeState(toolId, session, options = {}, runtimeFamily = '') {
   }
 
   if (tool === 'antigravity' || family === 'antigravity-stream-json') {
-    const antigravityConversationId = session?.antigravityConversationId || null;
+    const antigravityConversationId = session?.[antigravityResumeField(tool)] || null;
     return {
       hasResume: !!antigravityConversationId,
       claudeSessionId: null,
@@ -1689,6 +1699,18 @@ function normalizeRunEvents(run, events) {
 async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
   let record = await requests.byRunId(run.id);
   if (!record || record.result) return;
+  if (manifest.tool === 'agy-us') {
+    // This remote text client has no local artifacts or connector controls.
+    // Its final response belongs only to the immutable origin of this request.
+    const final = run.state === 'completed' ? await findLatestAssistantMessageForRun(sessionId, run.id) : null;
+    const state = run.state === 'completed' && !final?.content ? 'failed' : run.state;
+    const error = state === 'completed' ? null : run.failureReason || (state === 'cancelled' ? '任务已取消。' : 'US Antigravity 未返回完整答复。');
+    const payload = { text: error || final.content, attachments: [] };
+    const plan = !record.options.suppressSourceDelivery && normalizeSourceDeliveryPlan(record.deliveryPlan || record.options.sourceDelivery);
+    await requests.settle(record.key, { state, payload, error }, plan?.connector === 'feishu'
+      ? [{ ...plan, kind: 'content', surfaceKind: 'final', literalText: true, text: payload.text }] : []);
+    return;
+  }
   if (hasFeishuInputReplyContract(record)) record = await recoverPilotReplies(record);
   if (run.state === 'completed') await maybePublishRunResultAssets(sessionId, run, manifest, normalizedEvents);
   const history = await loadHistory(sessionId, { includeBodies: true });
@@ -1928,11 +1950,12 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
         session.codexThreadId = run.codexThreadId;
         changed = true;
       }
+      const agyField = antigravityResumeField(run.tool);
       if (
         run.antigravityConversationId
-        && session.antigravityConversationId !== run.antigravityConversationId
+        && session[agyField] !== run.antigravityConversationId
       ) {
-        session.antigravityConversationId = run.antigravityConversationId;
+        session[agyField] = run.antigravityConversationId;
         changed = true;
       }
     }

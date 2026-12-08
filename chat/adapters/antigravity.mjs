@@ -50,7 +50,7 @@ function addStepUsage(total, usage) {
  * Project Antigravity CLI's documented stream-json protocol into RemoteLab's
  * provider-neutral event model.
  */
-export function createAntigravityAdapter() {
+export function createAntigravityAdapter({ useResultResponse = false } = {}) {
   let assistantSteps = new Map();
   let emittedToolStarts = new Set();
   let countedUsageSteps = new Set();
@@ -87,7 +87,9 @@ export function createAntigravityAdapter() {
       assistantSteps.set(key, combined);
       if (step.state === 'DONE') {
         assistantSteps.delete(key);
-        if (combined) {
+        if (combined && useResultResponse) {
+          events.push(reasoningEvent(combined));
+        } else if (combined) {
           events.push(messageEvent('assistant', combined));
           turnHadAssistantMessage = true;
         }

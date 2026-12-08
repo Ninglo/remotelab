@@ -1298,6 +1298,21 @@ async function submitRemoteLabRequest(runtime, summary, {
     payload.sourceContext.feishuReactionReceipt = await outcomes.snapshot(effectiveSummary.messageId)
       .catch(() => ({ status: 'unavailable', checkedAt: new Date().toISOString() }));
   }
+  // Admission uses the bound Session on follow-ups even when the bot default is Codex.
+  const selectedTool = effectiveSummary.runtimeSelectionOverride?.tool || session.feishuRuntimeSelection?.tool || session.tool;
+  if (selectedTool === 'agy-us') {
+    const sourceText = messageSummary.commandBlock?.commands?.length
+      ? messageSummary.commandBlock.body : messageSummary.messageText;
+    if (!['text', 'post'].includes(messageSummary.messageType) || !sourceText?.trim() || isFeishuBotSender(messageSummary)
+        || messageSummary.resources?.length || messageSummary.imageKeys?.length || attachmentResolution.attachments.length) {
+      throw Object.assign(new Error('/agy-us 只接受用户发送的纯文本。'), { retryable: false });
+    }
+    payload.text = sourceText;
+    payload.sourceContext.agyUsText = sourceText;
+    // The connector has already fixed the destination. Gemini returns plain text.
+    delete payload.sourceContext.feishuResponseProtocolVersion;
+    delete payload.sourceContext.feishuReplyPlacementVersion;
+  }
   payload.sourceContext = await freezeLargeSourceContext(session.id, payload.sourceContext);
   const handoff = { mode: 'execute', sessionId: session.id, summary: effectiveSummary, payload, receipt: {
     externalTriggerId, attachmentCount: attachmentResolution.attachments.length,
@@ -1443,7 +1458,8 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
   // Decide before the legacy post normalizer can clip the source. Keep this
   // one durable delivery and one visible send: upload is preparation, and the
   // existing receipt/lease/error path still owns retries and restart recovery.
-  const fullText = summary.deliveryNotice ? text : cleanFeishuReplyText(text);
+  const plainText = summary.deliveryNotice || summary.literalText;
+  const fullText = plainText ? text : cleanFeishuReplyText(text);
   const sendFullReplyFile = () => sendFeishuAttachment(runtime, summary, {
     originalName: '完整答复.md',
     mimeType: 'text/markdown; charset=utf-8',
@@ -1452,7 +1468,7 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
   if (!summary.deliveryNotice && fullText.length > MAX_FEISHU_TEXT_LENGTH) {
     return sendFullReplyFile();
   }
-  const content = summary.deliveryNotice ? JSON.stringify({ text }) : await buildFeishuPostContent(text, mentions, {
+  const content = plainText ? JSON.stringify({ text }) : await buildFeishuPostContent(text, mentions, {
     resolveFormulaImage: (formula) => resolveFeishuFormulaImage(runtime, formula),
     onFormulaError: (error, formula) => {
       console.warn(
@@ -1461,7 +1477,7 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
     },
   });
   let cardContent = null;
-  if (!summary.deliveryNotice) {
+  if (!plainText) {
     try { cardContent = await buildFeishuTableCard(content, { foldedDetails: summary.foldedDetails }); }
     catch (error) { console.warn(`[feishu-connector] table card conversion fallback: ${error.message}`); }
   }
@@ -1501,7 +1517,7 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
   });
   let response;
   try {
-    response = await send(cardContent ? 'interactive' : summary.deliveryNotice ? 'text' : 'post', cardContent || content);
+    response = await send(cardContent ? 'interactive' : plainText ? 'text' : 'post', cardContent || content);
   } catch (error) {
     const rejection = error?.response?.data || error;
     if (!cardContent || Number(rejection?.code) !== 230099 || rejection?.data?.message_id) throw error;
@@ -1671,6 +1687,7 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
   const privateAutomationControl = ['renewal', 'gate_failure'].includes(delivery.automationControl?.surface) && Boolean(delivery.target.privateOpenId);
   const summary = privateAutomationControl ? delivery.target : await (helpers.enrichSummaryWithChatMetadata || resolveFeishuGroupSource)(runtime, {
     chatType: 'group', ...delivery.target, mentions: [], deliveryNotice: delivery.kind === 'delivery_notice',
+    ...(delivery.literalText ? { literalText: true } : {}),
     ...(delivery.foldedDetails ? { foldedDetails: delivery.foldedDetails } : {}) });
   let publishedReceipt;
   const publicationResult = await withPublicationFence(delivery.kind, summary, async () => {
@@ -1737,7 +1754,7 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
           { stage: delivery.reactionStage || 1 })
         : delivery.attachment
           ? await (helpers.sendFeishuAttachment || sendFeishuAttachment)(runtime, summary, delivery.attachment, delivery.id)
-          : (await maybeSendDemoStageCard(runtime, delivery, summary)) || await (helpers.sendFeishuText || sendFeishuText)(runtime, summary, delivery.text, delivery.id);
+          : (!delivery.literalText && await maybeSendDemoStageCard(runtime, delivery, summary)) || await (helpers.sendFeishuText || sendFeishuText)(runtime, summary, delivery.text, delivery.id);
       if (delivery.kind === 'reaction' && !sent?.reactionId && !sent?.withdrawn && !sent?.superseded) {
         throw new Error('Feishu reaction did not return a receipt');
       }
@@ -1878,7 +1895,7 @@ function extractLocalCommand(summary, config) {
   let commandText = stripLeadingMentionTokens(rawText);
   if (summary.messageType === 'post' && commandText.trimStart().startsWith('[image]')) {
     const caption = stripLeadingMentionTokens(extractPostMessageText(parseMessageContent(summary.rawContent), { skipLeadingImages: true }));
-    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/claude(?:-x)?(?=\s|$)/i.test(caption)) commandText = caption;
+    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:claude(?:-x)?|agy-us)(?=\s|$)/i.test(caption)) commandText = caption;
   }
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'
@@ -2313,8 +2330,12 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
     }
     return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, text);
   }
-  if (command && taskCommand && !command.body) return enqueue(runtime, summary, '任务命令需要正文，例如：/thread 帮我调查这个问题。');
-  if (command && command.body && command.commands.some(entry => ['harness', 'model', 'effort', 'tier', 'sota', 'claude', 'claude-x'].includes(entry.name))) {
+  if (commandNames.includes('agy-us') && (isFeishuBotSender(summary) || !['text', 'post'].includes(summary.messageType)
+      || summary.resources?.length || summary.imageKeys?.length)) {
+    return enqueue(runtime, summary, '/agy-us 只接受用户发送的纯文本。');
+  }
+  if (command && taskCommand && !command.body.trim()) return enqueue(runtime, summary, '任务命令需要正文，例如：/thread 帮我调查这个问题。');
+  if (command && command.body && command.commands.some(entry => ['harness', 'model', 'effort', 'tier', 'sota', 'agy-us', 'claude', 'claude-x'].includes(entry.name))) {
     const commandPlan = helpers.preparedRuntimeCommand || await prepareFeishuRuntimeCommandPlan(runtime, summary, command.commands, {
       request: helpers.requestRemoteLab || ((path, options) => requestRemoteLab(runtime, path, options)),
       resolveDefault: () => (helpers.resolveFeishuRuntimeSelection || resolveFeishuRuntimeSelection)(runtime, summary),

@@ -16,6 +16,7 @@ const COMMANDS = Object.freeze({
   thread: { args: 'none', task: true },
   quick: { args: 'none', task: true, aliases: ['q'] },
   sota: { args: 'none', task: true },
+  'agy-us': { args: 'none', task: true },
   claude: { args: 'none', task: true },
   'claude-x': { args: 'none', task: true },
 });
@@ -107,6 +108,9 @@ function parseTaskArguments(name, rawArgs, lineNumber) {
  * name is registered; otherwise the complete message remains ordinary text.
  */
 export function parseFeishuCommandBlock(input) {
+  // This shortcut takes one literal prompt, including CLI-looking text and newlines.
+  const literal = String(input || '').match(/^\s*(?:@[^/\r\n]+?[ \t]+)?\/agy-us(?:\r?\n|[ \t]|$)([\s\S]*)$/i);
+  if (literal) return { commands: [{ name: 'agy-us' }], body: literal[1] };
   const text = normalizeText(input);
   const lines = text.split('\n');
   let index = 0;

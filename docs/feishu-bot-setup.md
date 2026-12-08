@@ -522,6 +522,15 @@ or runtime commands, and cannot change an existing Quick Session. Unavailable
 Claude/model selections report an error before changing the Session or starting
 the task. Inbox retries reuse the saved runtime selection.
 
+Use `/agy-us hello zhangyu! calculate 1+1` to send the text after the first
+separator directly to the shared US Antigravity CLI. The selected Standard
+Session keeps this client for follow-ups. Native conversation history is scoped
+to the original sender, bot, chat and Session. Separate topics start fresh.
+The first version accepts text, including multiline prompts. The run records
+the US input digest, conversation ID and public CLI events. Feishu returns the
+final Gemini response to the originating conversation. US failures appear on that
+request. See [instance setup](#configure-us-antigravity) to enable the command.
+
 To route both Claude shortcuts to a third-party Claude Code endpoint, ask the
 operator's agent to register a separate tool ID in the instance's `tools.json`
 with `runtimeFamily: claude-stream-json`, `inputMode: native`, the executable
@@ -1564,3 +1573,30 @@ This reuses the connector inbox ordering, crash/retry bounds and 90-day input ar
 The business module owns draft and submission receipts; no card data is placed into
 ordinary conversation history or passed to a model. Enable only after validating the
 business handler, its current permissions, and private test-card delivery.
+
+
+### Configure US Antigravity
+
+Use an existing approved US shared Antigravity login and its pinned SSH transport.
+Install `scripts/agy-us-worker.py` as `~/.local/share/remotelab-agy-us/worker.py` on
+that Linux host. The worker uses the signed-in `~/.local/bin/agy` and util-linux
+`setpriv` with Landlock support. It runs Gemini 4 Hydrogen High in a separate
+text-only profile per origin with no station tools. The model must be available
+to that US account. Keep credentials on the US machine.
+
+In the instance config directory, set `agy-us.json` to an object with a
+`transport` argument array for an absolute executable and its fixed arguments
+that connect to the verified US host, for example
+`{"transport":["/usr/bin/ssh","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","approved-agy-us"]}`.
+Append this entry to the instance's existing `tools.json`, using the absolute
+installed script path.
+
+```json
+{"id":"agy-us","name":"US Antigravity","command":"/path/to/remotelab/scripts/agy-us.mjs","runtimeFamily":"antigravity-stream-json","inputMode":"batch","promptMode":"bare-user","models":["gemini-4-hydrogen-high"]}
+```
+
+The executable verifies the authenticated Feishu request and sends a JSON envelope
+to the fixed worker over stdin. Keep the source's existing sharing scope. The
+worker replays the receipt for a duplicate completed input. An interrupted input
+with uncertain execution returns an error. Verify two consecutive turns against
+the same native conversation ID. To deactivate, remove only this tool entry.

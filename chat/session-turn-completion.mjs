@@ -75,7 +75,7 @@ export function createSessionTurnCompletionHelpers(services) {
   }
 
   async function maybePublishRunResultAssets(sessionId, run, manifest, normalizedEvents) {
-    if (manifest?.internalOperation) {
+    if (manifest?.internalOperation || manifest?.tool === 'agy-us') {
       return false;
     }
     if (await findAssistantAttachmentMessageForRun(sessionId, run.id)) {
@@ -164,6 +164,7 @@ export function createSessionTurnCompletionHelpers(services) {
     if (
       !session?.id
       || !run
+      || (run.tool || session.tool) === 'agy-us'
       || session.archived
       || session.groupFeed === true
       || isInternalSession(session)

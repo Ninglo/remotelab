@@ -27,10 +27,12 @@ try {
   let brokenCatalog = '';
   let claudeAvailable = true;
   let denyProvider = false;
+  let usAvailable = false;
+  catalog['agy-us'] = { defaultModel: 'gemini-4-hydrogen-high', models: [{ id: 'gemini-4-hydrogen-high' }] };
   const request = async (path, options = {}) => {
     calls.push({ path, ...options });
     let json;
-    if (path === '/api/tools') json = { tools: [{ id: 'codex', available: true }, { id: 'pi', available: true }, { id: 'claude', available: claudeAvailable }, { id: 'claude-provider', available: true }, { id: 'missing', available: false }] };
+    if (path === '/api/tools') json = { tools: [{ id: 'codex', available: true }, { id: 'pi', available: true }, { id: 'claude', available: claudeAvailable }, { id: 'claude-provider', available: true }, { id: 'agy-us', available: usAvailable }, { id: 'missing', available: false }] };
     else if (path === '/api/model-sources/check') {
       assert.equal(options.body.sourceContext.sourceRouteId, 'bot-2');
       if (denyProvider) return { response: { ok: false, status: 403 }, json: { code: 'MODEL_SOURCE_FORBIDDEN', error: 'Restricted source' } };
@@ -324,6 +326,15 @@ try {
   });
   assert.deepEqual(sotaSummary.runtimeSelectionOverride, sotaSelection);
 
+  const beforeUs = structuredClone(session);
+  await handleMessage(runtime, { ...summary, messageId: 'us-missing', messageText: '/agy-us hello' }, 'test', sotaHelpers);
+  assert.match(replies.at(-1), /Harness 不可用：agy-us/);
+  assert.deepEqual(session, beforeUs);
+  usAvailable = true;
+  await handleMessage(runtime, { ...summary, messageId: 'us-existing', messageText: '/agy-us hello' }, 'test', sotaHelpers);
+  assert.equal(session.feishuRuntimeSelection.tool, 'agy-us');
+  assert.equal(sotaSummary.messageText, 'hello');
+  assert.equal(sotaSummary.threadId, 'thread');
   const claudeSelection = { tool: 'claude', model: 'claude-opus-5-5', effort: 'high', thinking: false };
   await handleMessage(runtime, { ...summary, threadId: '', rootId: '', messageId: 'claude-new',
     messageText: '/claude 处理任务' }, 'test', sotaHelpers);

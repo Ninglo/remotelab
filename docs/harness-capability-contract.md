@@ -19,6 +19,8 @@ RemoteLab 是运行时与投影的半层 Harness。Harness 负责模型推理、
 
 子 Agent 的文字、工具和结果不能进入 opening、progress、reply 或 final。主线程的工具调用和结果继续沿原事件路径投影。投影状态是可持久化的，新增字段必须允许旧状态恢复。
 
+飞书 `/agy-us` 使用 US 客户端的 `result.response` 作为原话题的纯文本终答。运行详情保留公开的中间输出、输入摘要和原生会话 ID。配置与续聊范围见[飞书接入说明](feishu-bot-setup.md#configure-us-antigravity)。
+
 ## Harness 支持矩阵
 
 状态取值为 `native`、`remotelab` 或 `missing`，机器可读源文件是 [`chat/harness-capabilities.json`](../chat/harness-capabilities.json)。
