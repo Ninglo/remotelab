@@ -78,6 +78,7 @@ import { DEFAULT_PERSON_ID, SYSTEM_IDENTITY_ID, SYSTEM_PERSON_ID } from '../lib/
 import { buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { enforceModelSourceAccess, verifiedSourcePerson } from '../lib/model-source-scope.mjs';
+import { enforceUsageQuota } from '../lib/usage-quota-gate.mjs';
 import { codexAccounts as sourceCodexAccounts } from '../lib/codex-accounts.mjs';
 import { createToolInvocation } from './process-runner.mjs';
 import {
@@ -108,7 +109,7 @@ import {
   messageEvent,
   statusEvent,
 } from './normalizer.mjs';
-import { appendUsageLedgerRecord, buildUsageLedgerRecord } from './usage-ledger.mjs';
+import { appendUsageLedgerRecord, buildUsageLedgerRecord, classifyUsageOperation } from './usage-ledger.mjs';
 import { observeUsage, usageKey } from './usage-events.mjs';
 import { triggerSessionStateSuggestion } from './session-state-classifier.mjs';
 import { buildSourceRuntimePrompt } from './source-runtime-prompts.mjs';
@@ -3440,7 +3441,10 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
   store: requests, getRun, getManifest: getRunManifest, runDirectory: runDir,
   authorizeInput: async (record, manifest, run) => {
     const definition = await getToolDefinitionAsync(manifest.tool);
-    await enforceModelSourceAccess(manifest.tool, verifiedSourcePerson(record.options), { managed: definition?.managedProviderSource });
+    const personId = verifiedSourcePerson(record.options);
+    await enforceModelSourceAccess(manifest.tool, personId, { managed: definition?.managedProviderSource });
+    await enforceUsageQuota({ tool: manifest.tool, personId,
+      operationGroup: manifest.operationGroup ?? classifyUsageOperation(manifest).group });
     const policy = record.options?.codexAccountPolicy;
     if (policy?.groupAccountIds?.length) {
       const groups = await sourceCodexAccounts.groupAccess(policy);
@@ -3729,8 +3733,12 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
         : text?.trim(),
     }, activeNative ? activeRequest.runtimeSelection : null);
   const selectedDefinition = await getToolDefinitionAsync(runtimeSelection.tool);
-  await enforceModelSourceAccess(runtimeSelection.tool, verifiedSourcePerson(priorRequest?.options || options),
+  const sourcePersonId = verifiedSourcePerson(priorRequest?.options || options);
+  await enforceModelSourceAccess(runtimeSelection.tool, sourcePersonId,
     { managed: selectedDefinition?.managedProviderSource });
+  await enforceUsageQuota({ tool: runtimeSelection.tool, personId: sourcePersonId,
+    operationGroup: classifyUsageOperation({ internalOperation: (priorRequest?.options || options).internalOperation,
+      internalRole: session.internalRole }).group });
   if (!priorRequest && !usesCodexAccountPool(selectedDefinition?.runtimeFamily, runtimeSelection.model)) {
     options.codexAccountPolicy = null;
   }
@@ -4160,6 +4168,8 @@ async function prepareRequestRunOnce(record) {
       viewPersonId: typeof options.viewPersonId === 'string' ? options.viewPersonId.trim() : '',
       ...(effectiveToolDefinition?.managedProviderSource ? { managedProviderSource: true } : {}),
       modelSourcePersonId: verifiedSourcePerson(options),
+      operationGroup: classifyUsageOperation({ internalOperation: options.internalOperation,
+        internalRole: session.internalRole }).group,
       ...(effectiveTool === PERSONAL_ANTIGRAVITY_TOOL
         ? { personalAntigravityDeviceId: options.personalAntigravityDeviceId,
           personalAntigravityFreshThread: options.freshThread === true } : {}),

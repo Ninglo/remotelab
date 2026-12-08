@@ -28,6 +28,8 @@ import { buildToolProcessEnv } from '../lib/user-shell-env.mjs';
 import { applyProviderRuntimeEnv } from './runtime-policy.mjs';
 import { codexAccounts, classifyCodexAccountFailure } from '../lib/codex-accounts.mjs';
 import { enforceModelSourceAccess } from '../lib/model-source-scope.mjs';
+import { enforceUsageQuota, recordRunPerson } from '../lib/usage-quota-gate.mjs';
+import { classifyUsageOperation } from './usage-ledger.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { usesCodexAccountPool } from './codex-account-context.mjs';
 import { resolvePiModelRoute } from './pi-models.mjs';
@@ -328,6 +330,11 @@ async function main() {
   await enforceModelSourceAccess(manifest.tool, manifest.modelSourcePersonId, {
     managed: manifest.managedProviderSource || definition?.managedProviderSource,
   });
+  await enforceUsageQuota({
+    tool: manifest.tool, personId: manifest.modelSourcePersonId,
+    operationGroup: manifest.operationGroup ?? classifyUsageOperation(manifest).group,
+  });
+  if (manifest.modelSourcePersonId) await recordRunPerson(runId, manifest.modelSourcePersonId);
   const materializedImages = await materializeFileAssetAttachments(manifest.options?.images || []);
   if (materializedImages.some((attachment) => typeof attachment?.assetId === 'string' && typeof attachment?.savedPath === 'string')) {
     await appendRunSpoolRecord(runId, {
