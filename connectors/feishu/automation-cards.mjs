@@ -154,6 +154,23 @@ async function sendScheduleRenewalCard(runtime, delivery, request) {
 
 export async function sendAutomationCard(runtime, delivery, { request }) {
   const ref = delivery.automationControl;
+  if (ref?.surface === 'gate_failure') {
+    if (!/^[a-f0-9]{24}$/.test(ref.key || '') || !/^[a-f0-9]{24}$/.test(ref.version || '')) throw Error('Invalid gate failure reference');
+    const response = await request(`/api/automation-confirmations/${ref.key}/gate-failure`);
+    if (!response.response.ok) throw Error('Gate failure notice is unavailable');
+    const notice = response.json?.notice;
+    if (!notice || notice.version !== ref.version) return { skipped: true };
+    const target = delivery.target;
+    if (notice.sourceRouteId !== runtime.config.sourceRouteId || notice.sourceRouteId !== delivery.sourceRouteId
+        || notice.openId !== target.privateOpenId || notice.tenantKey !== target.tenantKey
+        || target.chatType !== 'p2p' || target.chatId || target.messageId) throw Error('Gate failure notice requires the verified owner’s private address');
+    const result = await runtime.appClient.im.v1.message.create({ params: { receive_id_type: 'open_id' }, data: {
+      receive_id: notice.openId, msg_type: 'text', content: JSON.stringify({ text: notice.text }),
+      uuid: buildFeishuApiUuid(delivery.responseId, target),
+    } });
+    if (result?.code !== 0 || !result.data?.message_id) throw feishuResponseError(result, 'Gate failure notice could not be delivered');
+    return { messageId: result.data.message_id, message_id: result.data.message_id, chatId: result.data.chat_id };
+  }
   if (ref?.surface === 'renewal') {
     if (!/^[a-f0-9]{24}$/.test(ref.key || '') || !/^[a-f0-9]{24}$/.test(ref.version || '')) throw Error('Invalid renewal card reference');
     return sendScheduleRenewalCard(runtime, delivery, request);

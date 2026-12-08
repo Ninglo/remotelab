@@ -100,6 +100,7 @@ recurringSchedules.startRecurringScheduleScheduler({
   getScheduleTriggerCounts: triggers.getScheduleTriggerCounts,
   getScheduleRenewalBatch: triggers.getScheduleRenewalBatch,
   publishScheduleRenewal: (await import('./chat/automation-confirmations.mjs')).publishScheduleRenewal,
+  publishGateFailureNotice: (await import('./chat/automation-confirmations.mjs')).publishGateFailureNotice,
   publishLifecycleNotice: (await import('./chat/automation-confirmations.mjs')).publishLifecycleNotice,
   onMaterialized: () => triggers.processDueTriggersNow(),
   ensureEventResources: async (wakeCause, quietPeriods) => {

@@ -6,7 +6,7 @@ import { loadAuthDocument, findIdentity, findPerson } from '../lib/auth-config.m
 import { createKeyedTaskQueue } from './fs-utils.mjs';
 import { requests } from './requests.mjs';
 import { createSession, getSession, appendAssistantMessage } from './session-manager.mjs';
-import { findSessionByExternalTriggerId } from './session-meta-store.mjs';
+import { findSessionByExternalTriggerId, findSessionMeta, loadSessionsMeta } from './session-meta-store.mjs';
 import { updateSessionConversation } from './session-conversations.mjs';
 import { createTrigger, getTrigger, updateTrigger, cancelScheduleTriggers, stopTriggerExecution, getScheduleRenewalBatch, getLifecycleReviewEvidence, markTriggerReview } from './triggers.mjs';
 import { createRecurringSchedule, getRecurringSchedule, updateRecurringSchedule, normalizeRecurringCadence, applyScheduleRenewal, SCHEDULE_BATCH_SIZE } from './recurring-schedules.mjs';
@@ -270,6 +270,54 @@ export async function publishLifecycleNotice(schedule, notice, at) {
       text: notice === 'degraded' ? '关键监控已降级，脚本检测仍在运行。' : '关键监控脚本检测到异常，请查看监控任务。',
       automationControl: { key, surface: 'renewal', version: schedule.renewal.version, audience, notice } });
   }
+}
+
+export async function readGateFailureNotice(key) {
+  const schedule = await getRecurringSchedule(`sch_${key}`);
+  const failure = schedule?.gateFailurePause;
+  if (!failure) return null;
+  const confirmation = await readRecord(pathFor(key));
+  const source = confirmation?.taskId === schedule.id
+    ? confirmation.sourcePlan : (await findSessionMeta(schedule.sourceSessionId))?.conversation;
+  const auth = await loadAuthDocument({ persistMigration: false });
+  const creator = findIdentity(auth, schedule.createdByIdentityId);
+  const owner = schedule.lifecycle?.owner ? findPerson(auth, schedule.lifecycle.owner) : creator?.person;
+  const identities = owner?.identities.filter(i => i.kind === 'feishu' && i.subjectId) || [];
+  let address;
+  if (source?.connector === 'feishu' && source.sourceRouteId && source.target?.tenantKey) {
+    const bound = identities.filter(i => i.realm === source.sourceRouteId);
+    const recipient = bound.find(i => i.id === creator?.identity.id) || (bound.length === 1 ? bound[0] : null);
+    if (!recipient || confirmation?.taskId === schedule.id && confirmation.ownerOpenId !== recipient.subjectId) return null;
+    address = { sourceRouteId: source.sourceRouteId, tenantKey: source.target.tenantKey, openId: recipient.subjectId };
+  } else if (identities.length) {
+    const verified = new Map();
+    for (const session of await loadSessionsMeta()) {
+      const plan = session.conversation;
+      if (session.archived || plan?.connector !== 'feishu' || !plan.target?.tenantKey
+          || !['p2p', 'private'].includes(plan.target.chatType)) continue;
+      const identity = identities.find(i => i.id === session.creatorIdentityId && i.realm === plan.sourceRouteId);
+      if (!identity) continue;
+      const recipient = { sourceRouteId: plan.sourceRouteId, tenantKey: plan.target.tenantKey, openId: identity.subjectId };
+      verified.set(canonicalJson(recipient), recipient);
+    }
+    if (verified.size === 1) address = verified.values().next().value;
+  }
+  if (!address) return null;
+  const title = (schedule.title || schedule.id).replace(/\s+/g, ' ').slice(0, 100);
+  return { version: failure.version, ...address,
+    text: `自动化已暂停 · ${title}（${schedule.id}）\n类别：gate_error · 连续 ${failure.count} 次\n${failure.firstAt} 至 ${failure.pausedAt}\n修复脚本后可恢复任务。` };
+}
+
+export async function publishGateFailureNotice(schedule) {
+  const key = schedule.id.slice(4);
+  const notice = await readGateFailureNotice(key);
+  if (!notice || notice.version !== schedule.gateFailurePause.version) return false;
+  await enqueueSourceDelivery({ sessionId: schedule.sourceSessionId,
+    responseId: `automation-gate-failure:${key}:${notice.version}`, text: '自动化脚本连续报错',
+    sourceDelivery: { connector: 'feishu', sourceRouteId: notice.sourceRouteId,
+      target: { chatType: 'p2p', tenantKey: notice.tenantKey, privateOpenId: notice.openId } },
+    automationControl: { key, version: notice.version, surface: 'gate_failure' } });
+  return true;
 }
 
 async function applyRenewalCard(record, input, operation) {

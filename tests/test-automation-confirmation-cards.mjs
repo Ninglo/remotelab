@@ -92,7 +92,7 @@ try {
   for (const patch of [{ model: 'gpt-6-astra' }, { gate: { mode: 'direct' } }]) {
     assert.equal((await request('/api/automation-confirmations', { method: 'POST', body: { ...input, ...patch } })).response.status, 400);
   }
-  const deliveries = async (r, surface) => (await listSourceDeliveries({ sessionId: surface === 'source' ? r.sourceSessionId : r.executionSessionId }))
+  const deliveries = async (r, surface) => (await listSourceDeliveries({ sessionId: ['source', 'gate_failure'].includes(surface) ? r.sourceSessionId : r.executionSessionId }))
     .filter(d => d.automationControl?.key === r.key && d.automationControl.surface === surface);
   let created = 0, patched = 0;
   const messages = new Map(), expired = new Set();
@@ -391,6 +391,31 @@ try {
   assert.equal((await action(critical, 'renew', { messageId: reviewCard.messageId, chatId: reviewCard.chatId,
     version: reviewDelivery.automationControl.version })).toast.type, 'success');
   assert.equal((await getRecurringSchedule(critical.taskId)).lifecycle.class, 'periodic_output');
+  const { publishGateFailureNotice } = await import('../chat/automation-confirmations.mjs');
+  const failureFixture = await propose({ ...input, key: 'gate-failure-notice' });
+  const fixtureCard = await sendAutomationCard(runtime, (await deliveries(failureFixture, 'source'))[0], { request });
+  await action(failureFixture, 'confirm', { messageId: fixtureCard.messageId });
+  await sendAutomationCard(runtime, (await deliveries(failureFixture, 'entry'))[0], { request });
+  const firstFailureAt = Date.parse((await getRecurringSchedule(failureFixture.taskId)).nextRunAt);
+  const failureTick = ms => materializeDueRecurringSchedulesNow({
+    now: firstFailureAt + ms, createScheduledTrigger,
+    countOpenScheduleTriggers: async id => id === failureFixture.taskId ? 0 : 100,
+    gateFailurePauseThreshold: { checks: 1, spanMs: 0 },
+    publishGateFailureNotice,
+    runGate: async () => { throw Error('private gate error detail'); },
+  });
+  await failureTick(0);
+  assert.equal((await getRecurringSchedule(failureFixture.taskId)).status, 'paused');
+  await failureTick(10_000);
+  assert.equal((await getRecurringSchedule(failureFixture.taskId)).gateFailurePause.noticeState, 'queued');
+  const failureNotice = (await deliveries(failureFixture, 'gate_failure'))[0];
+  assert.equal(failureNotice.target.privateOpenId, 'alice');
+  await assert.rejects(sendAutomationCard(runtime, { ...failureNotice,
+    target: { ...failureNotice.target, privateOpenId: 'bob' } }, { request }), /verified owner/);
+  const failureMessage = await sendAutomationCard(runtime, failureNotice, { request });
+  const failureText = JSON.parse(messages.get(failureMessage.messageId).content).text;
+  assert.match(failureText, /gate_error/);
+  assert.doesNotMatch(failureText, /private gate error detail/);
   assert(patched > 0);
   assert.match(JSON.stringify(buildAutomationCard(await readAutomationConfirmation(once.key))), /已停止/);
   console.log('Automation cards: two seven-start batches, concurrency/restart, pause before DM, failed readback, owner and stale-card fences, idempotent renewal and stop passed, with original confirmation flow (provider mocked).');

@@ -100,7 +100,8 @@ export async function automationParentAllowsDelivery(trigger) {
   for (const id of ids) {
     if (!id?.startsWith('sch_')) continue;
     const schedule = await getRecurringSchedule(id);
-    if (schedule?.lifecycle && (['paused', 'cancelled'].includes(schedule.status) || schedule.renewal?.degradedAt)) return false;
+    if (schedule?.lifecycle && (['paused', 'cancelled'].includes(schedule.status) || schedule.renewal?.degradedAt)
+        || schedule?.gateFailurePause && schedule.status === 'paused') return false;
   }
   return true;
 }

@@ -1031,7 +1031,7 @@ export async function handleControlRoutes({
   if (pathname === '/api/source-deliveries' && req.method === 'POST') {
     try {
       const payload = JSON.parse(await readBody(req, 1024 * 1024));
-      if (payload.automationControl?.surface === 'renewal') throw new Error('Schedule renewal delivery is internal');
+      if (['renewal', 'gate_failure'].includes(payload.automationControl?.surface)) throw new Error('Private automation control delivery is internal');
       if ((payload.reaction || payload.automationControl) && authSession?.authKind !== 'service') {
         writeJson(res, 403, { error: payload.automationControl
           ? 'Connector service authentication required for automation cards'

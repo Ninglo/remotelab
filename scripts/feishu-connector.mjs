@@ -1668,8 +1668,8 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
       }
     }
   }
-  const privateRenewal = delivery.automationControl?.surface === 'renewal' && Boolean(delivery.target.privateOpenId);
-  const summary = privateRenewal ? delivery.target : await (helpers.enrichSummaryWithChatMetadata || resolveFeishuGroupSource)(runtime, {
+  const privateAutomationControl = ['renewal', 'gate_failure'].includes(delivery.automationControl?.surface) && Boolean(delivery.target.privateOpenId);
+  const summary = privateAutomationControl ? delivery.target : await (helpers.enrichSummaryWithChatMetadata || resolveFeishuGroupSource)(runtime, {
     chatType: 'group', ...delivery.target, mentions: [], deliveryNotice: delivery.kind === 'delivery_notice',
     ...(delivery.foldedDetails ? { foldedDetails: delivery.foldedDetails } : {}) });
   let publishedReceipt;
@@ -1761,14 +1761,14 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
       if (!resolved.response.ok) throw new Error(resolved.json?.error || 'Unable to suppress stale question delivery');
       return resolved.json?.delivery;
     }
-    if (delivery.kind !== 'reaction' && !privateRenewal) {
+    if (delivery.kind !== 'reaction' && !privateAutomationControl) {
       runtime.quickParticipation?.rememberBotReply(summary, sent.message_id, delivery.text,
         summary.conversationKind === 'main' ? '' : sent.thread_id);
     }
     const receipt = { deliveryId: delivery.id, leaseId: claim.leaseId,
       externalId: sent.message_id || sent.reply_id || sent.reactionId || '', messageId: sent.message_id || '',
       threadId: sent.thread_id || '', sessionId: delivery.sessionId,
-      target: privateRenewal ? { ...summary, chatId: sent.chatId } : summary,
+      target: privateAutomationControl ? { ...summary, chatId: sent.chatId } : summary,
       kind: delivery.kind, ...(delivery.processingState ? { processingState: delivery.processingState } : {}),
       ...(delivery.kind === 'content' ? { text: delivery.text } : {}) };
     await receipts.record(receipt);

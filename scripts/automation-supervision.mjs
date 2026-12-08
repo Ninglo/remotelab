@@ -73,7 +73,7 @@ function selectObject(text, fields) {
 const leaf = (...keys) => Object.fromEntries(keys.map(k => [k, true]));
 const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','deduplicatedCount','admittedCount','lastScheduledAt','gateErrorCount','lastGateReason'),
   gate:leaf('mode','snapshotSha256'),
-  cadence:leaf('everySeconds'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
+  cadence:leaf('everySeconds'), gateFailurePause: leaf('noticeState'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
 export const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
 
 export async function readStore(file, fields, keep, label) {
@@ -114,7 +114,7 @@ export async function readStore(file, fields, keep, label) {
 }
 
 const relevantSchedule = s => idPattern.test(s.id)
-  && (s.enabled === true && s.status === 'active' || s.status === 'paused' && s.renewal?.awaitingAt);
+  && (s.enabled === true && s.status === 'active' || s.status === 'paused' && (s.renewal?.awaitingAt || s.gateFailurePause));
 
 export async function readOrganizationIds(policyPath) {
   const raw = await readFile(policyPath, 'utf8').catch(e => { if (e.code === 'ENOENT') return null; throw e; });
@@ -190,8 +190,10 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
         add(s.id, 'delivery_fingerprint_unchanged');
       }
     }
-    if (!active && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
-    control.push({ taskId: s.id, active, managed, organization, ageOver, admissions: admissions.size, recentAdmissions, reviewAdmissions,
+    if (!active && s.gateFailurePause) add(s.id, 'paused_after_gate_failures');
+    if (!active && s.gateFailurePause?.noticeState === 'no_verified_recipient') add(s.id, 'gate_failure_notice_recipient_unavailable');
+    if (!active && s.renewal?.awaitingAt && !s.renewal.card?.messageId && now - ms(s.renewal.awaitingAt) >= HOUR) add(s.id, 'renewal_readback_missing_over_1h');
+    control.push({ taskId: s.id, active, managed, organization, ageOver, awaitingRenewal: !active && Boolean(s.renewal?.awaitingAt), admissions: admissions.size, recentAdmissions, reviewAdmissions,
       gateErrorCount: Number.isSafeInteger(s.gateErrorCount) && s.gateErrorCount >= 0 ? s.gateErrorCount : 0 });
   }
   return { control, issues: issues.sort((a, b) => a.code.localeCompare(b.code) || a.taskId.localeCompare(b.taskId)) };
@@ -206,7 +208,7 @@ export function rollup(current, previous, now) {
   return { observedAt: iso(now), active: active.length, managed: active.filter(x => x.managed).length,
     organizationActive: active.filter(x => x.organization).length,
     activeOver7d: active.filter(x => x.ageOver).length, activeAtLeast7Admissions: active.filter(x => x.admissions >= 7).length,
-    waitingRenewal: current.control.length - active.length, issueCounts: counts,
+    waitingRenewal: current.control.filter(x => x.awaitingRenewal).length, issueCounts: counts,
     newIssueCount: previous ? [...newKeys].filter(k => !oldKeys.has(k)).length : null,
     noLongerDetectedCount: previous ? [...oldKeys].filter(k => !newKeys.has(k)).length : null };
 }

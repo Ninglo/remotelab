@@ -136,7 +136,7 @@ export async function getSourceDelivery(id) {
 
 export async function enqueueSourceDelivery(input = {}) {
   let plan = normalizeSourceDeliveryPlan(input.sourceDelivery);
-  if (input.automationControl?.surface === 'renewal') {
+  if (['renewal', 'gate_failure'].includes(input.automationControl?.surface)) {
     // This outbox address cannot become a Session conversation binding.
     const { target, connector, sourceRouteId } = input.sourceDelivery || {};
     if (connector !== 'feishu' || !sourceRouteId || target?.chatType !== 'p2p' || !target.tenantKey
@@ -357,7 +357,7 @@ export async function completeSourceDelivery(id, leaseId, input = {}, executionP
     if (!entry) throw new Error('Delivery not found');
     const duplicate = entry.state === 'delivered' && entry.receiptLeaseId === leaseId;
     if (!duplicate && (!['sending', 'unknown'].includes(entry.state) || !leaseId || entry.leaseId !== leaseId)) throw new Error('Source delivery lease mismatch');
-    if (!duplicate && input.messageId && entry.automationControl?.surface !== 'renewal' && await findSessionMeta(entry.sessionId)) {
+    if (!duplicate && input.messageId && !entry.target?.privateOpenId && await findSessionMeta(entry.sessionId)) {
       await updateSessionConversation(entry.sessionId, entry, { receipt: input });
     }
     return mutateDelivery(id, entry => {

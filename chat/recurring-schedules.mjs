@@ -20,6 +20,8 @@ const renewalVersion = () => randomBytes(12).toString('hex');
 const newReview = (startedAt, batch = 1) => ({ batch, version: renewalVersion(), startedAt });
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 const DEFAULT_POLL_MS = 1000;
+const DEFAULT_GATE_FAILURE_PAUSE = Object.freeze({ checks: 48, spanMs: 86_400_000 });
+const GATE_NOTICE_RETRY_MS = 300_000;
 const DEFAULT_MAX_OPEN_OCCURRENCES = 1;
 const MIN_INTERVAL_SECONDS = 10;
 const MAX_CRON_SEARCH_MINUTES = 5 * 366 * 24 * 60;
@@ -339,6 +341,8 @@ function normalizeStoredSchedule(value) {
     ...(raw.renewal ? { renewal: raw.renewal } : {}),
     ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}),
     ...(raw.lineage ? { lineage: raw.lineage } : {}),
+    ...(raw.gateFailureStreak ? { gateFailureStreak: raw.gateFailureStreak } : {}),
+    ...(raw.gateFailurePause ? { gateFailurePause: raw.gateFailurePause } : {}),
     maxOpenOccurrences: raw.renewal ? 1 : Math.max(1, Number.parseInt(raw.maxOpenOccurrences, 10) || DEFAULT_MAX_OPEN_OCCURRENCES),
     ...scheduledRuntimeIntent(raw),
     nextRunAt: normalizeTimestamp(raw.nextRunAt),
@@ -620,6 +624,9 @@ export async function updateRecurringSchedule(scheduleId, patch = {}, options = 
           ...(!current.enabled && enabled && !current.renewal.awaitingAt ? { startedAt: updatedAt } : {}) })
         : current.renewal ? { batch: current.renewal.batch, version: renewalVersion(),
         ...(current.renewal.awaitingAt ? { awaitingAt: current.renewal.awaitingAt } : {}) } : undefined,
+      gateFailureStreak: enabled && !current.enabled || JSON.stringify(gate) !== JSON.stringify(current.gate)
+        ? undefined : current.gateFailureStreak,
+      gateFailurePause: current.gateFailurePause,
       ...patchScheduledRuntime(current, patch),
       purpose: normalizeAutomationPurpose(patch.purpose === undefined ? current.purpose : patch.purpose, { strict: true }),
       sourceSessionId,
@@ -730,6 +737,7 @@ export async function applyScheduleRenewal(scheduleId, version, operation, optio
         }
       } else { throw new Error('Invalid schedule renewal operation'); }
     }
+    if (operation === 'renew' && !current.enabled) delete next.gateFailureStreak;
     next.updatedAt = now;
     rows[index] = next;
     await save(rows);
@@ -806,9 +814,31 @@ async function notifyDegradedAlert(publish, schedule, signature, at) {
   }
 }
 
+async function queueGateFailureNotices(schedules, publish, now) {
+  if (!publish) return;
+  for (const schedule of schedules) {
+    const pending = schedule.gateFailurePause;
+    if (!pending || pending.noticeState || Date.parse(pending.retryAt) > Date.parse(now)) continue;
+    let state, retryAt;
+    try {
+      state = await publish(schedule) ? 'queued' : 'no_verified_recipient';
+    } catch (error) {
+      retryAt = nowIso(Date.parse(now) + GATE_NOTICE_RETRY_MS);
+      await observeRecentError('schedule-gate', { operation: [schedule.id, 'gate_failure_notice'], error, at: now });
+    }
+    await withScheduleMutation(async (rows, save) => {
+      const current = rows.find(row => row.id === schedule.id);
+      if (current?.gateFailurePause?.version !== pending.version || current.gateFailurePause.noticeState) return;
+      current.gateFailurePause = { ...pending, ...(state ? { noticeState: state } : { retryAt }) };
+      await save(rows);
+    });
+  }
+}
+
 export async function materializeDueRecurringSchedulesNow(options = {}) {
   const now = nowIso(options.now);
   const nowMs = Date.parse(now);
+  const failureThreshold = options.gateFailurePauseThreshold || DEFAULT_GATE_FAILURE_PAUSE;
   const eventWake = options.wakeReason === 'foreground_idle';
   const checkCause = eventWake ? (options.checkCause || 'foreground_idle') : 'cadence';
   const createScheduledTrigger = options.createScheduledTrigger;
@@ -823,6 +853,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
   let skipped = 0;
   let failed = 0;
   let schedules = await listRecurringSchedules();
+  await queueGateFailureNotices(schedules, options.publishGateFailureNotice, now);
   const batchReads = new Map();
   const readRenewal = options.getScheduleRenewalBatch && ((id, batch) => {
     const key = `${id}:${batch}`;
@@ -925,6 +956,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
       const openCount = candidate.renewal?.degradedAt ? 0 : await countOpenScheduleTriggers(candidate.id);
       let gateResult = { trigger: true, reason: '', dedupeKey: '' };
       let gateError = null;
+      let gateChecked = false;
       if (!atExecutionCapacity && openCount < candidate.maxOpenOccurrences) {
         const cooldownUntil = Date.parse(candidate.lastMatchedAt || '')
           + (candidate.gate?.cooldownSeconds || 0) * 1000;
@@ -932,6 +964,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           gateResult = { trigger: false, reason: 'cooldown_active', dedupeKey: '' };
         } else {
           try {
+            gateChecked = candidate.gate.mode === 'script';
             gateResult = await executeGate(candidate, occurrences.latestAt, { checkCause });
           } catch (error) {
             gateError = error;
@@ -954,6 +987,9 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
             || current.lifetime.maxExecutions && reservedExecutions + (latestReserved.maxExecutions || 0) >= current.lifetime.maxExecutions) {
           atExecutionCapacity = true;
         }
+        if (gateChecked && !gateError && !atExecutionCapacity && openCount < current.maxOpenOccurrences) {
+          delete current.gateFailureStreak;
+        }
         if (atExecutionCapacity || openCount >= current.maxOpenOccurrences) {
           current.skippedCount += 1;
           skipped += 1;
@@ -970,6 +1006,14 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           current.lastGateReason = 'gate_error';
           current.lastError = gateError.message || 'Gate execution failed';
           current.lastErrorAt = now;
+          const firstAt = current.gateFailureStreak?.firstAt || now;
+          const count = (current.gateFailureStreak?.count || 0) + 1;
+          current.gateFailureStreak = { count, firstAt };
+          if (gateChecked && count >= failureThreshold.checks && nowMs - Date.parse(firstAt) >= failureThreshold.spanMs) {
+            current.status = 'paused';
+            current.enabled = false;
+            current.gateFailurePause = { version: renewalVersion(), count, firstAt, pausedAt: now };
+          }
           failed += 1;
         } else if (current.lifecycle?.terminal && gateResult.terminal) {
           current.checkCount += 1;
@@ -1037,7 +1081,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
         current.nextRunAt = current.enabled ? occurrences.nextRunAt : '';
         current.updatedAt = now;
         const completionReason = lifetimeCompletionReason(current, nowMs, counts, latestReserved);
-        if (completionReason) {
+        if (current.enabled && completionReason) {
           current.status = 'completed';
           current.enabled = false;
           current.nextRunAt = '';

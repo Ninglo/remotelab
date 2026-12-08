@@ -10,7 +10,7 @@ setIsolatedTestHome(home);
 try {
   const { normalizeLifecycle, lifecycleReview } = await import('../lib/automation-lifecycle.mjs');
   const { createRecurringSchedule, getRecurringSchedule, materializeDueRecurringSchedulesNow,
-    applyScheduleRenewal } = await import('../chat/recurring-schedules.mjs');
+    applyScheduleRenewal, updateRecurringSchedule } = await import('../chat/recurring-schedules.mjs');
   const { createTrigger } = await import('../chat/triggers.mjs');
   const { createSession } = await import('../chat/session-manager.mjs');
   const { requests } = await import('../chat/requests.mjs');
@@ -81,7 +81,7 @@ try {
   const degraded = await getRecurringSchedule(critical.id);
   assert.equal(degraded.status, 'active');
   assert.equal(degraded.admittedCount, before);
-  assert.equal(degraded.renewal.degradedAt, iso(28 * DAY));
+  assert.equal(degraded.renewal.degradedAt, iso(21 * DAY));
   assert.equal(agent.filter(row => row.scheduleId === critical.id).length, before);
   assert.equal((await readFile(checks, 'utf8')).split('\n').length, ticksBefore + 2);
   assert.deepEqual(notices.filter(row => row.id === critical.id).map(row => row.notice), ['degraded', 'alert']);
@@ -91,6 +91,45 @@ try {
   });
   assert.equal(recategorized.lifecycle.class, 'periodic_output');
   assert.equal(recategorized.lifecycle.reviewDays, 14);
+  const failing = await createRecurringSchedule({ ...base, gate: script }, { now: now + 40 * DAY });
+  const failures = [];
+  let check = 0;
+  const failTick = (seconds, blocked = false) => materializeDueRecurringSchedulesNow({
+    now: now + 40 * DAY + seconds * 1000,
+    gateFailurePauseThreshold: { checks: 2, spanMs: 20_000 },
+    createScheduledTrigger: async () => {},
+    countOpenScheduleTriggers: async id => id !== failing.id || blocked ? 99 : 0,
+    runGate: async () => {
+      if (++check === 2) return { trigger: false };
+      throw Error('private script error details');
+    },
+    publishGateFailureNotice: async row => {
+      failures.push(row.gateFailurePause.version);
+      if (failures.length === 1) throw Error('temporary outbox test failure');
+      return true;
+    },
+  });
+  await failTick(10);
+  await failTick(20);
+  assert.equal((await getRecurringSchedule(failing.id)).gateFailureStreak, undefined);
+  await failTick(30);
+  await failTick(40);
+  assert.equal((await getRecurringSchedule(failing.id)).status, 'active');
+  await failTick(50, true);
+  await failTick(60);
+  const failurePause = await getRecurringSchedule(failing.id);
+  assert.equal(failurePause.status, 'paused');
+  assert.equal(failurePause.gateFailurePause.count, 3);
+  assert.equal(failurePause.nextRunAt, '');
+  await failTick(70);
+  await failTick(80);
+  await failTick(370);
+  await failTick(380);
+  assert.deepEqual(failures, [failurePause.gateFailurePause.version, failurePause.gateFailurePause.version]);
+  assert.equal((await getRecurringSchedule(failing.id)).gateFailurePause.noticeState, 'queued');
+  const recovered = await updateRecurringSchedule(failing.id, { status: 'active' }, { now: now + 40 * DAY + 390_000 });
+  assert.equal(recovered.status, 'active');
+  assert.equal(recovered.gateFailureStreak, undefined);
   console.log('准入拒绝、1.5 倍默认截止、脚本终态、50% 提醒、14/28 天提醒和三类到期动作通过');
   console.log('降级后原脚本再执行两次，Agent 数不变；备份升级与异常固定通知各一次');
 
