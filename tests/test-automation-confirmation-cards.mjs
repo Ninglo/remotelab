@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -28,7 +28,7 @@ try {
   const { getRecurringSchedule, updateRecurringSchedule, materializeDueRecurringSchedulesNow } = await import('../chat/recurring-schedules.mjs');
   const { getTrigger, createTrigger, ensureExecutionSession, updateTrigger } = await import('../chat/triggers.mjs');
   const { handleAutomationConfirmationRoutes } = await import('../chat/router-automation-confirmations.mjs');
-  const { sendAutomationCard, handleAutomationCardAction, buildAutomationCard } = await import('../connectors/feishu/automation-cards.mjs');
+  const { captureAutomationReviewTextReply, sendAutomationCard, handleAutomationCardAction, buildAutomationCard } = await import('../connectors/feishu/automation-cards.mjs');
   const { readAutomationConfirmation } = await import('../chat/automation-confirmations.mjs');
   const session = await createSession(home, 'codex', 'Original discussion', { initiatedByIdentityId: 'identity_alice', viewPersonId: 'person_alice',
     model: 'gpt-6-astra', effort: 'xhigh' });
@@ -391,6 +391,25 @@ try {
   assert.equal((await action(critical, 'renew', { messageId: reviewCard.messageId, chatId: reviewCard.chatId,
     version: reviewDelivery.automationControl.version })).toast.type, 'success');
   assert.equal((await getRecurringSchedule(critical.taskId)).lifecycle.class, 'periodic_output');
+  const pressed = (await getRecurringSchedule(critical.taskId)).renewalReplies;
+  assert.equal(pressed.length, 1);
+  assert.equal(pressed[0].cardMessageId, reviewCard.messageId);
+  assert.equal(pressed[0].personId, 'person_alice');
+  const replyDir = join(CONFIG_DIR, 'automation-review-replies', 'active');
+  const reply = { chatType: 'p2p', messageType: 'text', tenantKey: dm.target.tenantKey,
+    chatId: reviewCard.chatId, messageId: 'om_reviewreply', parentId: reviewCard.messageId, sender: { senderType: 'user', openId: 'alice' } };
+  assert.equal(await captureAutomationReviewTextReply(runtime, { ...reply, parentId: '' }, request), false);
+  assert.equal(await captureAutomationReviewTextReply(runtime, { ...reply, chatId: 'different' }, request), false);
+  await assert.rejects(captureAutomationReviewTextReply(runtime, { ...reply, sender: { senderType: 'user', openId: 'bob' } }, request));
+  assert.equal(await captureAutomationReviewTextReply(runtime, reply, request), true);
+  assert.equal(await captureAutomationReviewTextReply(runtime, reply, request), true);
+  const receipts = await readdir(replyDir);
+  assert.equal(receipts.length, 1);
+  const reviewReply = JSON.parse(await readFile(join(replyDir, receipts[0]), 'utf8'));
+  assert.equal(reviewReply.action, 'text_reply');
+  assert.equal(reviewReply.replyMessageId, reply.messageId);
+  assert.equal(reviewReply.revision, 1);
+
   const { publishGateFailureNotice } = await import('../chat/automation-confirmations.mjs');
   const failureFixture = await propose({ ...input, key: 'gate-failure-notice' });
   const fixtureCard = await sendAutomationCard(runtime, (await deliveries(failureFixture, 'source'))[0], { request });

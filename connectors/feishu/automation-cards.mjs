@@ -11,6 +11,7 @@ const queue = createKeyedTaskQueue();
 const plain = content => ({ tag: 'plain_text', content });
 const md = content => ({ tag: 'markdown', content });
 const digest = text => createHash('sha256').update(text).digest('hex');
+const reviewCardPath = (runtime, id) => join(runtime.config.storageDir, 'automation-review-card-index', `${digest(id)}.json`);
 const topicUrl = target => {
   const id = target?.threadId || target?.rootId || target?.messageId;
   return id ? `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(target.chatId)}&open_thread_id=${encodeURIComponent(id)}` : '';
@@ -89,6 +90,7 @@ export function buildScheduleRenewalCard(record) {
         md(record.expired ? `已到期，已执行：${lifecycleAction[record.class]}。`
           : when ? `若不回复，将于 ${when} ${lifecycleAction[record.class]}。` : '任务在脚本报告终态或用尽预算时自然结束。'),
         ...(record.class === 'critical_monitor' ? [md('没有告警处理记录时，点「确认继续」将转为周期产出。')] : []),
+        md('可使用飞书的「回复」功能在这张卡下留言。留言会留档，继续运行以按钮操作为准。'),
         ...(record.entryUrl ? [md(`[查看原任务](${record.entryUrl})`)] : []), ...buttons,
       ] } };
   }
@@ -145,6 +147,7 @@ async function sendScheduleRenewalCard(runtime, delivery, request) {
     const item = verified?.data?.items?.find(message => message.message_id === saved.messageId);
     if (verified?.code !== 0 || !item || item.deleted || item.msg_type !== 'interactive' || item.chat_id !== saved.chatId
         || (item.chat_type && item.chat_type !== 'p2p')) throw Error('续期卡私信回读失败。');
+    await writeDurableJson(reviewCardPath(runtime, saved.messageId), { key, version, chatId: saved.chatId });
     await call(request, `/api/automation-confirmations/${key}/receipt`, { surface: 'renewal', version,
       messageId: saved.messageId, chatId: saved.chatId, tenantKey: record.tenantKey, openId: record.openId,
       sourceRouteId: record.sourceRouteId });
@@ -233,6 +236,22 @@ export async function sendAutomationCard(runtime, delivery, { request }) {
     await writeDurableJson(path, saved);
     return saved;
   });
+}
+
+export async function captureAutomationReviewTextReply(runtime, summary, request) {
+  if (!['p2p', 'private'].includes(summary.chatType) || summary.sender?.senderType !== 'user'
+      || summary.messageType !== 'text' || !summary.messageId) return false;
+  for (const messageId of new Set([summary.parentId, summary.rootId].filter(Boolean))) {
+    const card = await readRecord(reviewCardPath(runtime, messageId));
+    if (!card || card.chatId !== summary.chatId) continue;
+    await call(request, `/api/automation-confirmations/${card.key}/review-reply`, {
+      version: card.version, chatId: summary.chatId, messageId,
+      sourceRouteId: runtime.config.sourceRouteId, tenantKey: summary.tenantKey,
+      openId: summary.sender.openId, replyMessageId: summary.messageId,
+    });
+    return true;
+  }
+  return false;
 }
 
 export async function handleAutomationCardAction(runtime, raw, { request, authorize }) {

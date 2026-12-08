@@ -9,7 +9,7 @@ import { normalizeFeishuGuestQa, isFeishuGuestQaMessage, isFeishuSharedQaGroup,
 import { isFeishuGroupOpenToMembers, openFeishuGroupCardDecision } from '../connectors/feishu/group-admission.mjs';
 import { isScheduledReportDelivery } from '../connectors/feishu/automation-delivery-access.mjs';
 import { sendMemoryReviewCard, handleMemoryReviewCardAction } from '../connectors/feishu/memory-review-cards.mjs';
-import { sendAutomationCard, handleAutomationCardAction } from '../connectors/feishu/automation-cards.mjs';
+import { sendAutomationCard, handleAutomationCardAction, captureAutomationReviewTextReply } from '../connectors/feishu/automation-cards.mjs';
 import { freezeLargeSourceContext } from '../chat/source-context-pages.mjs';
 import { topicAnnouncementContext } from '../connectors/feishu/group-announcement.mjs';
 import { createProjectMemberSync, normalizeProjectMemberSync } from '../connectors/feishu/project-member-sync.mjs';
@@ -2494,6 +2494,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
         return handleFeishuReactionFeedback(runtime, entry.summary);
       }
       try {
+        if (await captureAutomationReviewTextReply(runtime, entry.summary, choiceDeps.request)) return { automationReviewReply: true };
         return await handleMessage(runtime, entry.summary, entry.sourceLabel, {
           preparedSubmission: entry.submission,
           participationSnapshot: entry.participationSnapshot,

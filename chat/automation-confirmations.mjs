@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
-import { canonicalJson, readRecord, writeDurableJson } from '../lib/durable-records.mjs';
+import { canonicalJson, readRecord, writeDurableJson, createRecordStore } from '../lib/durable-records.mjs';
 import { loadAuthDocument, findIdentity, findPerson } from '../lib/auth-config.mjs';
 import { createKeyedTaskQueue } from './fs-utils.mjs';
 import { requests } from './requests.mjs';
@@ -23,6 +23,7 @@ import { resolveRuntimeProfile } from '../lib/runtime-profile.mjs';
 // Confirmation is a receipt for an existing native task, not a second scheduler.
 // The core is the sole writer; connectors submit verified provider callbacks.
 const queue = createKeyedTaskQueue();
+const reviewReplies = createRecordStore(join(CONFIG_DIR, 'automation-review-replies'));
 const hash = value => createHash('sha256').update(canonicalJson(value)).digest('hex').slice(0, 24);
 const trim = value => typeof value === 'string' ? value.trim() : '';
 const now = () => new Date().toISOString();
@@ -320,17 +321,59 @@ export async function publishGateFailureNotice(schedule) {
   return true;
 }
 
+function isRenewalOwnerAddress(record, input) {
+  return record.sourcePlan.sourceRouteId === input.sourceRouteId && record.ownerOpenId === input.openId
+    && record.sourcePlan.target.tenantKey === input.tenantKey && trim(input.chatId) && trim(input.messageId);
+}
+
 async function applyRenewalCard(record, input, operation) {
   await verifyRenewalOwner(record);
-  if (record.sourcePlan.sourceRouteId !== input.sourceRouteId
-      || record.ownerOpenId !== input.openId || record.sourcePlan.target.tenantKey !== input.tenantKey
-      || !trim(input.chatId) || !trim(input.messageId)) throw Error('请由交办人在收到的私聊卡片上操作。');
-  const applied = record.taskId.startsWith('sch_') ? await applyScheduleRenewal(record.taskId, input.version, operation, input)
+  if (!isRenewalOwnerAddress(record, input)) throw Error('请由交办人在收到的私聊卡片上操作。');
+  const replyReceipt = operation === 'receipt' ? undefined : {
+    action: input.action, personId: record.personId, sourceRouteId: input.sourceRouteId,
+    cardMessageId: input.messageId, chatId: input.chatId, providerEventId: trim(input.eventId),
+  };
+  const applied = record.taskId.startsWith('sch_') ? await applyScheduleRenewal(record.taskId, input.version, operation, { ...input, replyReceipt })
     : operation === 'receipt' ? await markTriggerReview(record.taskId, input.version,
       { card: { chatId: input.chatId, messageId: input.messageId } }) : null;
   if (!applied) throw Error('这张续期卡已失效或已经处理。');
+  if (operation === 'receipt') {
+    const cards = record.renewalCards || [];
+    const alreadyRecorded = cards.some(card => card.version === input.version && card.messageId === input.messageId && card.chatId === input.chatId);
+    if (!alreadyRecorded) {
+      record.renewalCards = [...cards, { version: input.version, messageId: input.messageId, chatId: input.chatId }];
+      await save(record);
+    }
+  }
   if (operation === 'stop') await cancelScheduleTriggers(record.taskId, { includeActive: true });
   return { status: applied.status, batch: applied.renewal.batch, class: applied.lifecycle?.class };
+}
+
+export async function recordAutomationReviewTextReply(key, input) {
+  return queue(key, async () => {
+    const record = await readRecord(pathFor(key));
+    if (!record || !isRenewalOwnerAddress(record, input)
+        || !/^om_[a-zA-Z0-9]+$/.test(input.replyMessageId || '') || input.replyMessageId.length > 128) {
+      throw Error('复查留言与交办人的私聊卡片不匹配。');
+    }
+    await verifyRenewalOwner(record);
+    const matches = card => card?.messageId === input.messageId && card.chatId === input.chatId;
+    if (!record.renewalCards?.some(card => card.version === input.version && matches(card))) {
+      const task = await rawTask(record);
+      if (task?.renewal?.version !== input.version || !matches(task.renewal.card)) throw Error('复查卡片尚未取得回读回执。');
+    }
+    const receipt = { taskId: record.taskId, version: input.version, personId: record.personId,
+      sourceRouteId: input.sourceRouteId, cardMessageId: input.messageId, chatId: input.chatId,
+      replyMessageId: input.replyMessageId, action: 'text_reply' };
+    await reviewReplies.mutate(hash([input.sourceRouteId, input.replyMessageId]), existing => {
+      if (existing) {
+        if (!Object.keys(receipt).every(field => existing[field] === receipt[field])) throw Error('复查留言回执冲突。');
+        return existing;
+      }
+      return { ...receipt, recordedAt: now() };
+    });
+    return { recorded: true };
+  });
 }
 
 function requireCardActor(record, action) {

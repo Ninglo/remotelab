@@ -339,6 +339,7 @@ function normalizeStoredSchedule(value) {
     misfirePolicy: 'latest_once',
     overlapPolicy: 'latest_once',
     ...(raw.renewal ? { renewal: raw.renewal } : {}),
+    ...(raw.renewalReplies?.length ? { renewalReplies: raw.renewalReplies } : {}),
     ...(raw.lifecycle ? { lifecycle: raw.lifecycle } : {}),
     ...(raw.lineage ? { lineage: raw.lineage } : {}),
     ...(raw.gateFailureStreak ? { gateFailureStreak: raw.gateFailureStreak } : {}),
@@ -629,6 +630,7 @@ export async function updateRecurringSchedule(scheduleId, patch = {}, options = 
       gateFailureStreak: enabled && !current.enabled || JSON.stringify(gate) !== JSON.stringify(current.gate)
         ? undefined : current.gateFailureStreak,
       gateFailurePause: current.gateFailurePause,
+      renewalReplies: current.renewalReplies,
       ...patchScheduledRuntime(current, patch),
       purpose: normalizeAutomationPurpose(patch.purpose === undefined ? current.purpose : patch.purpose, { strict: true }),
       sourceSessionId,
@@ -738,6 +740,11 @@ export async function applyScheduleRenewal(scheduleId, version, operation, optio
           next.status = 'cancelled'; next.enabled = false; next.cancelledAt = now; next.nextRunAt = '';
         }
       } else { throw new Error('Invalid schedule renewal operation'); }
+    }
+    if (options.replyReceipt && ['renew', 'stop'].includes(operation)) {
+      next.renewalReplies = [...(current.renewalReplies || []), {
+        ...options.replyReceipt, version, batch: renewal.batch, recordedAt: now,
+      }];
     }
     if (operation === 'renew' && !current.enabled) delete next.gateFailureStreak;
     next.updatedAt = now;
