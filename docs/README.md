@@ -8,7 +8,7 @@ publication. External waits retain their actual callback or Trigger reference.
 
 The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-dir <existing-daily-directory>`) preserves the previous evidence and writes the existing daily-report pointers without starting an Agent; repairs remain with the minute observer. See [monitoring](monitoring.md).
 
-[Feishu reply latency](monitoring.md) explains slow admission and late or missing receipts. Use `remotelab response-time --request-id ID --session ID --json` for one message. The [temporary Demo check-in](feishu-bot-setup.md#temporary-franka-demo-check-in) covers scoped topic registration using an opening greeting or `/demo` and optional ordinary Agent continuation with a durable project round.
+[Feishu reply latency](monitoring.md) explains slow admission and late or missing receipts. Use `remotelab response-time --request-id ID --session ID --json` for one message. The [temporary Demo check-in](feishu-bot-setup.md#temporary-franka-demo-check-in) covers scoped topic registration using an opening greeting or `/demo` and optional ordinary Agent continuation with a durable project round and topic-scoped native selection cards without device dispatch.
 
 [Recent error digests](monitoring.md#近期报错) document the read-only preview, daily delivery, immediate-mode rollback, and the bounded signal and timeout evidence visible in the digest.
 

@@ -15,6 +15,7 @@ import { topicAnnouncementContext } from '../connectors/feishu/group-announcemen
 import { createProjectMemberSync, normalizeProjectMemberSync } from '../connectors/feishu/project-member-sync.mjs';
 import { buildFeishuTableCard } from '../connectors/feishu/table-card.mjs';
 import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin, demoWorkflowContext } from '../connectors/feishu/demo-checkin.mjs';
+import { maybeSendDemoStageCard, handleDemoStageCardAction } from '../connectors/feishu/demo-stage-cards.mjs';
 
 import { startFeishuWorkboards } from '../connectors/feishu/workboard-component.mjs';
 import { defaultFeishuGroupParticipation, normalizeFeishuGroups, resolveFeishuGroupSettings } from '../connectors/feishu/group-settings.mjs';
@@ -1735,7 +1736,7 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
           { stage: delivery.reactionStage || 1 })
         : delivery.attachment
           ? await (helpers.sendFeishuAttachment || sendFeishuAttachment)(runtime, summary, delivery.attachment, delivery.id)
-          : await (helpers.sendFeishuText || sendFeishuText)(runtime, summary, delivery.text, delivery.id);
+          : (await maybeSendDemoStageCard(runtime, delivery, summary)) || await (helpers.sendFeishuText || sendFeishuText)(runtime, summary, delivery.text, delivery.id);
       if (delivery.kind === 'reaction' && !sent?.reactionId && !sent?.withdrawn && !sent?.superseded) {
         throw new Error('Feishu reaction did not return a receipt');
       }
@@ -2838,6 +2839,11 @@ async function main() {
         authorize: authorizeCard,
       });
       if (progressFeedback) return progressFeedback;
+      const demoFeedback = await handleDemoStageCardAction(runtime, raw, {
+        authorize: authorizeCard,
+        submit: (summary, prepared) => submitRemoteLabRequest(runtime, summary, { prepared }),
+      });
+      if (demoFeedback) return demoFeedback;
       const configurationFeedback = await runtime.groupConfiguration?.action(raw);
       if (configurationFeedback) return configurationFeedback;
       const participationFeedback = await runtime.participation?.action(raw);
