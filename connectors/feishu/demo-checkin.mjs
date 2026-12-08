@@ -51,7 +51,7 @@ export async function demoWorkflowContext(config, summary, now=Date.now()) {
   catch (err) { if (err.code === 'ENOENT') return null; throw err; }
   if (record.id !== identity.id) return null;
   const first = record.firstMessageId === summary.messageId;
-  return `【已登记的 Franka Demo 轮次 ${record.id}；${first?'首次接待':'接续原轮次'}】\n先执行 node ${config.workflowEntry} show ${record.id}，读取本轮持久状态；再读同目录 LIVE-WORKFLOW.md。只用此轮 ID，不按用户消息里的轮次编号访问其他轮。正常问题正常回答，不改变阶段；只依据真实已发生的结构化回执记录，不用聊天或猜测代替设备回执。当前模块仅编排、核对、表达，不发送机械臂或录制命令。${config.choiceCards?'本群正式/试跑都使用原话题交互选择卡，回复当前阶段简短台词；卡片由已登记流程自动呈现。不要引导去网页点选择。收到卡片选择只处理一次；未开始本轮动作时，用户选择跳过且本轮没有发出该阶段动作即可记未运行，无需额外申请控制权或复位；已经开始或不确定是否发过，核对真实停止/释放后再跳过。普通问题照常回答，不推进。':''}${first?'先固定欢迎，严格按 show 返回的轮次阶段主持。':''}`;
+  return `【已登记的 Franka Demo 轮次 ${record.id}；${first?'首次接待':'接续原轮次'}】\n先执行 node ${config.workflowEntry} show ${record.id}，读取本轮持久状态；再读同目录 LIVE-WORKFLOW.md。只用此轮 ID，不按用户消息里的轮次编号访问其他轮。正常问题正常回答，不改变阶段；只依据真实已发生的结构化回执记录，不用聊天或猜测代替设备回执。当前模块仅编排、核对、表达，不发送机械臂或录制命令。${config.choiceCards?'本群正式/试跑都使用原话题交互选择卡，回复当前阶段简短台词；卡片由已登记流程自动呈现。不要引导去网页点选择。收到卡片选择只处理一次；未开始本轮动作时，用户选择跳过且本轮没有发出该阶段动作即可记未运行，无需额外申请控制权或复位；已经开始或不确定是否发过，核对真实停止/释放后再跳过。普通问题照常回答，不推进。收到明确的新任务时，即使还没确定摆位或权重，也先以 prompt 回执登记原话，缺项保持 unknown / null，不只回复文字。判断外机道具必须用本发布目录的 ego_snapshot.py 取墨子 2 新帧；不要复用内机或旧图。目标明确但摆位未核对时，保留该 Prompt，提示准备后点击重新核对。':''}${first?'先固定欢迎，严格按 show 返回的轮次阶段主持。':''}`;
 }
 
 export async function registerDemoCheckin(config, summary) {

@@ -22,12 +22,17 @@ const options={
   'collect-ready':['前往墨子外机开始采集','跳过'],collect:['开始下一条采集','核对保存结果','跳过'],
 };
 const skipText={warmup:'跳过热身',codex:'跳过 Codex Policy',tianyu:'跳过天宇策略',alpha:'跳过 Alpha 首试',learned:'跳过已学任务评测','collect-ready':'跳过采集',collect:'跳过采集'};
-const titles={warmup:'01 · 热身测试','baseline-choice':'02 · 请选择任务',codex:'03 · Codex Policy',tianyu:'04 · 天宇策略',alpha:'05 · WAM Alpha 首试',learned:'05 · 已学任务评测','collect-ready':'06 · 外机采集准备',collect:'06 · Pico 采集'};
-export function demoChoices(state){return state.paused?[]:options[state.phase]||[];}
+const titles={prompt:'05 · 核对任务摆位',warmup:'01 · 热身测试','baseline-choice':'02 · 请选择任务',codex:'03 · Codex Policy',tianyu:'04 · 天宇策略',alpha:'05 · WAM Alpha 首试',learned:'05 · 已学任务评测','collect-ready':'06 · 外机采集准备',collect:'06 · Pico 采集'};
+export function demoChoices(state){
+  if(state.paused)return [];
+  if(state.phase==='prompt')return state.route==='clarify' && typeof state.prompt==='string' && state.prompt.trim() && state.assessment?.goalClear===true && state.assessment.scene==='unknown'
+    ? ['道具已摆好，重新核对'] : [];
+  return options[state.phase]||[];
+}
 export function buildDemoStageCard(record){
   const elements=[md(record.text)];
   if(record.phase==='collect-ready'&&!record.submission?.accepted) elements.push(md('到墨子 2 外机、确认现场有人并准备好后再点。按钮启动本机口播，不会自动开录。'));
-  const buttons=record.choices.map((label,index)=>({tag:'button',text:plain(label),type:label==='跳过'?'default':'primary',width:'fill',behaviors:[{type:'callback',value:{namespace:'demo-stage',key:record.key,option:index}}]}));
+  const buttons=record.choices.map((label,index)=>({tag:'button',text:plain(label),type:record.phase==='prompt'?'primary_filled':label==='跳过'?'default':'primary',width:'fill',behaviors:[{type:'callback',value:{namespace:'demo-stage',key:record.key,option:index}}]}));
   if(record.submission?.accepted)elements.push(md(`已提交：${record.choices[record.submission.option]}。实际结果以主持人回执为准。`));
   else {
     for(let i=0;i<buttons.length;i+=2) elements.push({tag:'column_set',columns:buttons.slice(i,i+2).map(button=>({tag:'column',width:'weighted',weight:1,elements:[button]}))});
@@ -113,7 +118,7 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit}){
     try{
       const context=await demoWorkflowContext(config,summary);if(!context)throw Error('round admission changed');
       const captureStart=label==='前往墨子外机开始采集'||label==='开始下一条采集';
-      const actionNote=captureStart?'【用户已点击到场采集按钮】按 LIVE-WORKFLOW.md 的到场入口启动外机口播一次并读取回执，不等待 Pico 预先连好才播第一句，不下发运动或开录。':'【飞书卡片选择，仅意图，须核对实际状态】';
+      const actionNote=captureStart?'【用户已点击到场采集按钮】按 LIVE-WORKFLOW.md 的到场入口启动外机口播一次并读取回执，不等待 Pico 预先连好才播第一句，不下发运动或开录。':r.phase==='prompt'?'【核对已登记的新任务】沿用本轮已登记的原始 Prompt，执行同发布目录的 ego_snapshot.py 并实际查看墨子 2 外机的新帧。不重问原指令，不把点击当摆位或设备已通过的证据；如果仍缺条件就说明缺什么。':'【飞书卡片选择，仅意图，须核对实际状态】';
       const result=await submit(summary,{mode:'execute',sessionId:r.sessionId,receipt:{},payload:{requestId:submission.requestId,
         text:context+'\n\n'+actionNote+'\n'+submission.text,
         sourceContext:{connector:'feishu',sourceRouteId:runtime.config.sourceRouteId||'default',...summary,feishuResponseProtocolVersion:1},

@@ -12,7 +12,7 @@ try{
  // Feishu IDs are opaque alphanumerics.
  target.rootId=target.messageId;
  const enrolled=await registerDemoCheckin(config,target);assert.ok(enrolled);
- const state=(phase,revision=0,paused=false)=>writeFile(join(root,'s.json'),JSON.stringify({phase,revision,paused}));await state('warmup');
+ const state=(phase,revision=0,paused=false,extra={})=>writeFile(join(root,'s.json'),JSON.stringify({phase,revision,paused,...extra}));await state('warmup');
  const calls=[];let card;
  const runtime={config:{demoCheckin:config,sourceRouteId:'bot-test',storageDir:root,appId:'cli_test',accessPolicy:{mode:'whitelist',allowedGroupChatIds:[target.chatId]}},appClient:{im:{v1:{message:{reply:async({path,data})=>{assert.equal(path.message_id,target.rootId);assert.equal(data.reply_in_thread,true);card=JSON.parse(data.content);calls.push('send');return {code:0,data:{message_id:'om_card'+calls.filter(x=>x==='send').length,thread_id:target.threadId}};},get:async({path})=>({code:0,data:{items:[{message_id:path.message_id,msg_type:'interactive',chat_id:target.chatId,thread_id:target.threadId}]}}),patch:async()=>{calls.push('patch');return {code:0};}}}}}};
  const delivery={id:'d1',kind:'content',surfaceKind:'final',text:'Hello!',sessionId:'bound-demo-session'};
@@ -40,5 +40,14 @@ try{
    assert.equal(p.sessionId,delivery.sessionId);assert.match(p.payload.text,/已点击到场采集按钮[\s\S]*启动外机口播一次/);return {requestId:p.payload.requestId};
  }})).toast.type,'success');
  assert.deepEqual(demoChoices({phase:'warmup',paused:true}),[]);
+ assert.deepEqual(demoChoices({phase:'prompt'}),[]);
+ await state('prompt',3,false,{route:'clarify',prompt:'放骰子',assessment:{goalClear:true,scene:'unknown'}});
+ const waiting=await maybeSendDemoStageCard(runtime,{...delivery,id:'d-wait',text:'等待摆位'},target);
+ const recheck=card.body.elements.find(x=>x.tag==='column_set').columns[0].elements[0];
+ assert.equal(recheck.text.content,'道具已摆好，重新核对');
+ const selected=structuredClone(raw);selected.event.context.open_message_id=waiting.message_id;selected.event.action.value=recheck.behaviors[0].value;
+ assert.equal((await handleDemoStageCardAction(runtime,selected,{authorize:helpers.authorize,submit:async(_,p)=>{
+   assert.equal(p.sessionId,delivery.sessionId);assert.match(p.payload.text,/沿用本轮已登记的原始 Prompt[\s\S]*墨子 2 外机/);return {requestId:p.payload.requestId};
+ }})).toast.type,'success');
  console.log('PASS scoped stage cards: welcome and four choices, same-topic admission, no new card on Q&A, stale/foreign rejection, duplicate click once, next task menu; no live Feishu or devices');
 }finally{await rm(root,{recursive:true,force:true});}
