@@ -26,7 +26,9 @@ try {
   const periodicPolicy = { owner, class: 'periodic_output', reviewDays: 14, agentWake: 'cadence' };
   const boundedPolicy = { owner, class: 'bounded_wait', agentWake: 'gate_match', expectedSeconds: 120 };
   const criticalPolicy = { owner, class: 'critical_monitor', agentWake: 'gate_match', reviewDays: 28, backupOwner: 'person_backup' };
-  const script = { mode: 'script', runtime: 'node', source: "console.log('no')" };
+  const unguarded = { mode: 'script', runtime: 'node', source: "console.log('no')" };
+  const script = { ...unguarded, cooldownSeconds: 1 };
+  await assert.rejects(createRecurringSchedule({ ...base, gate: unguarded, lifecycle: boundedPolicy }, { now }), /cooldownSeconds/);
   await assert.rejects(createRecurringSchedule(base, { admit: true, parent: null }), /lifecycle.owner/);
   assert.throws(() => normalizeLifecycle({ lifecycle: { ...periodicPolicy, reviewDays: 1 } }, { now }), /must be 14/);
   assert.throws(() => normalizeLifecycle({ lifecycle: { ...boundedPolicy, expectedSeconds: undefined }, gate: script }, { now }), /requires/);
@@ -91,6 +93,25 @@ try {
   });
   assert.equal(recategorized.lifecycle.class, 'periodic_output');
   assert.equal(recategorized.lifecycle.reviewDays, 14);
+  const keyed = await createRecurringSchedule({ ...base, lifecycle: { ...periodicPolicy, agentWake: 'gate_match' },
+    gate: { ...unguarded, requiresDedupeKey: true } }, { now: now + 39 * DAY });
+  const gateTick = (second, gateResult, deduplicated) => materializeDueRecurringSchedulesNow({
+    now: now + 39 * DAY + second * 1000,
+    countOpenScheduleTriggers: async id => id === keyed.id ? 0 : 99,
+    runGate: async () => gateResult,
+    createScheduledTrigger: async payload => { agent.push(payload); return { deduplicated }; },
+  });
+  await gateTick(10, { trigger: true }, false);
+  assert.equal((await getRecurringSchedule(keyed.id)).lastGateReason, 'gate_dedupe_key_missing');
+  assert(!agent.some(row => row.scheduleId === keyed.id));
+  await gateTick(20, { trigger: true, dedupeKey: 'same' }, false);
+  await gateTick(30, { trigger: true, dedupeKey: 'same' }, true);
+  const counted = await getRecurringSchedule(keyed.id);
+  assert.equal(counted.matchCount, 2);
+  assert.equal(counted.admittedCount, 1);
+  assert.equal(counted.deduplicatedCount, 1);
+  assert.equal(counted.lastScheduledAt, iso(39 * DAY + 20_000));
+  assert.equal(counted.unkeyedMatchCount, 0);
   const failing = await createRecurringSchedule({ ...base, gate: script }, { now: now + 40 * DAY });
   const failures = [];
   let check = 0;

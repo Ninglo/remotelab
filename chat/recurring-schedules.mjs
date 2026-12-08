@@ -10,7 +10,7 @@ export { runScheduleGate, parseGateOutput } from '../lib/automation-script.mjs';
 import { CHAT_RECURRING_SCHEDULES_FILE } from '../lib/config.mjs';
 import { createSerialTaskQueue, statOrNull } from './fs-utils.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
-import { normalizeLifecycle, lifecycleReview } from '../lib/automation-lifecycle.mjs';
+import { normalizeLifecycle, lifecycleReview, requireGateWakeControl } from '../lib/automation-lifecycle.mjs';
 import { resolveAutomationParent, reserveAutomationChild, reservedChildLimits } from './automation-lineage.mjs';
 import { findSessionMeta } from './session-meta-store.mjs';
 import { onAutomationWake, notifyAutomationWake } from '../lib/automation-events.mjs';
@@ -356,6 +356,7 @@ function normalizeStoredSchedule(value) {
     gateSkipCount: Math.max(0, Number.parseInt(raw.gateSkipCount, 10) || 0),
     gateErrorCount: Math.max(0, Number.parseInt(raw.gateErrorCount, 10) || 0),
     deduplicatedCount,
+    unkeyedMatchCount: Math.max(0, Number.parseInt(raw.unkeyedMatchCount, 10) || 0),
     lastCheckAt: normalizeTimestamp(raw.lastCheckAt),
     lastCheckCause: trimString(raw.lastCheckCause),
     lastMatchedAt: normalizeTimestamp(raw.lastMatchedAt),
@@ -609,6 +610,7 @@ export async function updateRecurringSchedule(scheduleId, patch = {}, options = 
         throw Error('Lifecycle and inherited budgets are immutable; create a new task');
       }
       if (gate.mode !== current.gate.mode) throw Error('Changing the Agent wake condition requires a new task');
+      if (Object.hasOwn(patch, 'gate') && gate.mode === 'script') requireGateWakeControl(gate);
       if (enabled && !current.enabled && lifetime.endsAt && Date.parse(lifetime.endsAt) <= Date.parse(updatedAt)) {
         throw Error('The task deadline has passed');
       }
@@ -957,6 +959,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
       let gateResult = { trigger: true, reason: '', dedupeKey: '' };
       let gateError = null;
       let gateChecked = false;
+      let missingDedupeKey = false;
       if (!atExecutionCapacity && openCount < candidate.maxOpenOccurrences) {
         const cooldownUntil = Date.parse(candidate.lastMatchedAt || '')
           + (candidate.gate?.cooldownSeconds || 0) * 1000;
@@ -966,6 +969,11 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           try {
             gateChecked = candidate.gate.mode === 'script';
             gateResult = await executeGate(candidate, occurrences.latestAt, { checkCause });
+            const terminal = candidate.lifecycle?.terminal && gateResult.terminal;
+            if (candidate.gate.requiresDedupeKey && gateResult.trigger && !terminal && !gateResult.dedupeKey?.trim()) {
+              missingDedupeKey = true;
+              throw Error('Gate declared requiresDedupeKey but returned a match without dedupeKey');
+            }
           } catch (error) {
             gateError = error;
           }
@@ -1003,7 +1011,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           current.gateErrorCount += 1;
           current.lastCheckAt = occurrences.latestAt;
           current.lastGateMatched = false;
-          current.lastGateReason = 'gate_error';
+          current.lastGateReason = missingDedupeKey ? 'gate_dedupe_key_missing' : 'gate_error';
           current.lastError = gateError.message || 'Gate execution failed';
           current.lastErrorAt = now;
           const firstAt = current.gateFailureStreak?.firstAt || now;
@@ -1060,6 +1068,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
           });
           current.checkCount += 1;
           current.matchCount += 1;
+          if (gateChecked && !gateResult.dedupeKey) current.unkeyedMatchCount += 1;
           current.lastCheckAt = occurrences.latestAt;
           current.lastMatchedAt = occurrences.latestAt;
           current.lastGateMatched = true;

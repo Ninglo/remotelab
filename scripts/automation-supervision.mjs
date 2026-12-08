@@ -71,8 +71,8 @@ function selectObject(text, fields) {
   throw Error('invalid_metadata_record');
 }
 const leaf = (...keys) => Object.fromEntries(keys.map(k => [k, true]));
-const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','deduplicatedCount','admittedCount','lastScheduledAt','gateErrorCount','lastGateReason'),
-  gate:leaf('mode','snapshotSha256'),
+const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','deduplicatedCount','admittedCount','unkeyedMatchCount','lastScheduledAt','gateErrorCount','lastGateReason'),
+  gate:leaf('mode','snapshotSha256','cooldownSeconds','requiresDedupeKey'),
   cadence:leaf('everySeconds'), gateFailurePause: leaf('noticeState'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
 export const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
 
@@ -173,6 +173,10 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
       && (repeated || prior.has('repeated_gate_failure:' + s.id)))) add(s.id, 'repeated_gate_failure');
     if (active && s.gate?.mode === 'script') {
       const week = gateWeek[s.id];
+      if (s.lastGateReason === 'gate_dedupe_key_missing') add(s.id, 'gate_dedupe_key_missing');
+      if (!(s.gate.cooldownSeconds > 0) && week?.checks > 0 && week.unkeyed / week.checks > 0.9) {
+        add(s.id, 'gate_over_90_percent_unkeyed_without_cooldown');
+      }
       if (week?.checks > 0 && week.admitted / week.checks > 0.3) add(s.id, 'gate_high_match_rate_7d');
       if (ageOver && s.cadence?.everySeconds && s.checkCount >= 100 && gateAdmissions(s) === 0) {
         add(s.id, 'gate_long_running_zero_matches');
@@ -246,7 +250,12 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
         || !Number.isSafeInteger(before.admitted) || admitted === null
         || s.checkCount < before.checks || admitted < before.admitted
         || admitted - before.admitted > s.checkCount - before.checks) return [];
-    return [[s.id, { checks: s.checkCount - before.checks, admitted: admitted - before.admitted }]];
+    const checks = s.checkCount - before.checks;
+    const unkeyed = s.unkeyedMatchCount - before.unkeyed;
+    const comparableUnkeyed = before.cooldown === (s.gate.cooldownSeconds || 0)
+      && Number.isSafeInteger(unkeyed) && unkeyed >= 0 && unkeyed <= checks;
+    return [[s.id, { checks, admitted: admitted - before.admitted,
+      ...(comparableUnkeyed ? { unkeyed } : {}) }]];
   }));
   const latest = new Map();
   for (const trigger of triggers) {
@@ -281,7 +290,8 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
     if (!gateDays.some(p => beijingDay(ms(p.at)) === beijingDay(now))) {
       gateDays.push({ at: iso(now), counters: Object.fromEntries(schedules.filter(s => s.gate?.mode === 'script'
         && Number.isSafeInteger(s.checkCount) && gateAdmissions(s) !== null)
-        .map(s => [s.id, { gate: s.gate.snapshotSha256, checks: s.checkCount, admitted: gateAdmissions(s) }])) });
+        .map(s => [s.id, { gate: s.gate.snapshotSha256, checks: s.checkCount, admitted: gateAdmissions(s),
+          cooldown: s.gate.cooldownSeconds || 0, unkeyed: s.unkeyedMatchCount }])) });
     }
     const tmp = path + `.${process.pid}.tmp`;
     try {

@@ -53,7 +53,7 @@ try {
     title: 'Fixture automation', text: 'Inspect fixture and report.', output: '任务话题', everySeconds: 3600,
     lifecycle: { owner: 'person_alice', class: 'periodic_output', reviewDays: 14, agentWake: 'gate_match' },
     runtimePolicy: 'fixed', tool: 'codex', model: 'gpt-6.1-sol', effort: 'medium',
-    gate: { mode: 'script', runtime: 'node', source: `require('node:fs/promises').readFile(${JSON.stringify(gateState)}, 'utf8').then(text => process.stdout.write(text));` } };
+    gate: { mode: 'script', runtime: 'node', cooldownSeconds: 1, source: `require('node:fs/promises').readFile(${JSON.stringify(gateState)}, 'utf8').then(text => process.stdout.write(text));` } };
   const missing = { ...input };
   delete missing.lifecycle;
   assert.match((await request('/api/automation-confirmations', { method: 'POST', body: missing })).json.error, /lifecycle.owner/);

@@ -97,7 +97,7 @@ test('reads gate and confirmed delivery metadata from the native ledgers without
   const put = (name, data) => writeFile(join(root, name), JSON.stringify(data));
   try {
     const gate = { mode: 'script', snapshotSha256: 'f'.repeat(64), source: 'private gate body' };
-    const monitored = shape(legacy, { gate, checkCount: 140, matchCount: 45, createdAt: iso(now - 200 * hour) });
+    const monitored = shape(legacy, { gate, checkCount: 140, matchCount: 110, deduplicatedCount: 65, unkeyedMatchCount: 100, createdAt: iso(now - 200 * hour) });
     await put('chat-recurring-schedules.json', [monitored, shape(ok, { gate, checkCount: 100, matchCount: 0,
       cadence: { everySeconds: 60 }, createdAt: iso(now - 200 * hour) })]);
     const triggers = occ.slice(0, 3).map((trigger, i) => ({ ...trigger, scheduleId: legacy, deliveredAt: iso(now - i * hour) }));
@@ -109,10 +109,10 @@ test('reads gate and confirmed delivery metadata from the native ledgers without
     }
     const stateFile = 'automation-supervision.json';
     await put(stateFile, { gateDays: [{ at: iso(now - 168 * hour), counters: {
-      [legacy]: { checks: 40, admitted: 14, gate: gate.snapshotSha256 },
+      [legacy]: { checks: 40, admitted: 14, unkeyed: 5, cooldown: 0, gate: gate.snapshotSha256 },
     } }] });
     const result = await run({ root, now, daily: true });
-    for (const code of ['gate_high_match_rate_7d', 'gate_long_running_zero_matches', 'delivery_fingerprint_unchanged']) {
+    for (const code of ['gate_high_match_rate_7d', 'gate_long_running_zero_matches', 'gate_over_90_percent_unkeyed_without_cooldown', 'delivery_fingerprint_unchanged']) {
       assert.equal(result.issueCounts[code], 1);
     }
     const state = await readFile(join(root, stateFile), 'utf8');
