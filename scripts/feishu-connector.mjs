@@ -192,6 +192,8 @@ const DEFAULT_RUNTIME_SELECTION_MODE = 'ui';
 const DEFAULT_FEISHU_API_TIMEOUT_MS = 10_000;
 const DEFAULT_PROCESSING_REACTION_TIMEOUT_MS = 10_000;
 const CONNECTOR_PID_FILENAME = 'connector.pid';
+const AGY_US_TEXT_REQUIRED = 'FEISHU_AGY_US_TEXT_REQUIRED';
+const AGY_US_TEXT_NOTICE = '/agy-us 目前只支持纯文本。请在当前话题直接发送文字；图片和附件无法传给 US Antigravity。';
 const QUICK_PROFILE_CONFLICT = 'FEISHU_QUICK_PROFILE_CONFLICT';
 const updateSenderIndex = createKeyedTaskQueue();
 
@@ -1305,7 +1307,7 @@ async function submitRemoteLabRequest(runtime, summary, {
       ? messageSummary.commandBlock.body : messageSummary.messageText;
     if (!['text', 'post'].includes(messageSummary.messageType) || !sourceText?.trim() || isFeishuBotSender(messageSummary)
         || messageSummary.resources?.length || messageSummary.imageKeys?.length || attachmentResolution.attachments.length) {
-      throw Object.assign(new Error('/agy-us 只接受用户发送的纯文本。'), { retryable: false });
+      throw Object.assign(new Error(AGY_US_TEXT_NOTICE), { code: AGY_US_TEXT_REQUIRED, retryable: false });
     }
     payload.text = sourceText;
     payload.sourceContext.agyUsText = sourceText;
@@ -2332,7 +2334,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   }
   if (commandNames.includes('agy-us') && (isFeishuBotSender(summary) || !['text', 'post'].includes(summary.messageType)
       || summary.resources?.length || summary.imageKeys?.length)) {
-    return enqueue(runtime, summary, '/agy-us 只接受用户发送的纯文本。');
+    return enqueue(runtime, summary, AGY_US_TEXT_NOTICE);
   }
   if (command && taskCommand && !command.body.trim()) return enqueue(runtime, summary, '任务命令需要正文，例如：/thread 帮我调查这个问题。');
   if (command && command.body && command.commands.some(entry => ['harness', 'model', 'effort', 'tier', 'sota', 'agy-us', 'claude', 'claude-x'].includes(entry.name))) {
@@ -2377,6 +2379,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   try {
     receipt = await (helpers.submitRemoteLabRequest || submitRemoteLabRequest)(runtime, summary);
   } catch (error) {
+    if (error?.code === AGY_US_TEXT_REQUIRED) return enqueue(runtime, summary, AGY_US_TEXT_NOTICE);
     if (error?.code === QUICK_PROFILE_CONFLICT) {
       return enqueue(runtime, summary,
         '当前主线或话题已经绑定 Standard Session，不能原地切换为 Quick；请新开一个话题后使用 /quick。');

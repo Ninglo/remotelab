@@ -526,7 +526,9 @@ Use `/agy-us hello zhangyu! calculate 1+1` to send the text after the first
 separator directly to the shared US Antigravity CLI. The selected Standard
 Session keeps this client for follow-ups. Native conversation history is scoped
 to the original sender, bot, chat and Session. Separate topics start fresh.
-The first version accepts text, including multiline prompts. The run records
+The command accepts text, including multiline prompts. When a follow-up includes
+a picture or attachment, the bot explains the text-only limit in the same topic.
+Send a text reply there to continue the existing US conversation. The run records
 the US input digest, conversation ID and public CLI events. Feishu returns the
 final Gemini response to the originating conversation. US failures appear on that
 request. See [instance setup](#configure-us-antigravity) to enable the command.
