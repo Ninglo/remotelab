@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createConnectorInbox } from '../lib/connector-inbox.mjs';
+import { acceptFeishuChoiceAction, processFeishuChoiceAction } from '../connectors/feishu/choice-card-actions.mjs';
+import { sendNativeQuestionCard } from '../connectors/feishu/native-question-cards.mjs';
+import { maybeSendDemoStageCard } from '../connectors/feishu/demo-stage-cards.mjs';
+import { registerDemoCheckin, normalizeDemoCheckin } from '../connectors/feishu/demo-checkin.mjs';
+import { isAllowedCardAction } from '../scripts/feishu-connector.mjs';
+
+const root = await mkdtemp(join(tmpdir(), 'feishu-choice-inbox-'));
+const target = { chatId: 'oc_chat', chatType: 'group', chatMode: 'topic', conversationKind: 'thread',
+  rootId: 'om_root', messageId: 'om_root', threadId: 'omt_topic', tenantKey: 'tenant', appId: 'cli_test' };
+const runtime = { config: { storageDir: root, sourceRouteId: 'bot-test', appId: target.appId,
+  accessPolicy: { mode: 'whitelist', allowedGroupChatIds: [target.chatId] } } };
+const notices = [], attempts = [];
+let permit = true, observedCard, messageCount = 0, patch = async () => ({ code: 0 });
+runtime.appClient = { im: { v1: { message: {
+  reply: async ({ data }) => {
+    observedCard = JSON.parse(data.content);
+    return { code: 0, data: { message_id: `om_card${++messageCount}`, thread_id: target.threadId } };
+  },
+  get: async ({ path }) => ({ code: 0, data: { items: [{ message_id: path.message_id, chat_id: target.chatId,
+    thread_id: target.threadId, msg_type: 'interactive' }] } }),
+  patch: (...args) => patch(...args),
+} } } };
+const raw = (messageId, eventId, value) => ({ header: { event_id: eventId, app_id: target.appId, tenant_key: target.tenantKey },
+  event: { operator: { open_id: 'ou_member', tenant_key: 'tenant' }, token: 'never-persist-this-token',
+    context: { open_chat_id: target.chatId, open_message_id: messageId }, action: { value } } });
+const authorize = (summary, event) => permit && isAllowedCardAction(runtime.config, event, summary);
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const deps = { authorize, notify: async (entry, text) => {
+  assert.equal(entry.summary.threadId, target.threadId);
+  notices.push(text); return { deliveryId: 'notice' };
+} };
+const botInbox = (name, { restart, onError = error => { throw error; } } = {}) => createConnectorInbox(join(root, name), {
+  process: (entry, update) => processFeishuChoiceAction(restart ? { config: runtime.config, appClient: runtime.appClient } : runtime,
+    entry, update, deps), conversationKey: entry => entry.summary.messageId, onError,
+  retryPolicy: () => ({ maxAttempts: 3, maxCrashAttempts: 2, delayMs: 0 }),
+});
+const accept = (inbox, event) => acceptFeishuChoiceAction(runtime, event, { inbox, authorize: summary => authorize(summary, event) });
+const idleWithin = async (inbox, process) => {
+  await inbox.tick(); await process;
+  await inbox.idle();
+};
+const identity = { sessionId: 'session', runId: 'run', questionId: 'question' };
+const question = { ...identity, id: identity.questionId, state: 'pending', deadline: null,
+  question: { question: 'Choose', options: [{ label: 'A' }, { label: 'B' }] } };
+
+try {
+  const original = await sendNativeQuestionCard(runtime, { ...identity, id: 'native', nativeQuestion: question, target });
+  const value = { namespace: 'native-question', ...identity, option: 1 };
+  const first = raw(original.messageId, 'event-a', value);
+  const other = raw(original.messageId, 'event-b', { ...value, option: 2 });
+  const duplicate = raw(original.messageId, 'event-c', value);
+  const inboxBeforeRestart = botInbox('native-inbox');
+  assert.equal((await accept(inboxBeforeRestart, first)).toast.type, 'info');
+  assert.equal((await accept(inboxBeforeRestart, first)).toast.type, 'info');
+  assert.equal((await accept(inboxBeforeRestart, other)).toast.type, 'info');
+  const durable = await inboxBeforeRestart.store.active();
+  assert.equal(durable.length, 2, 'provider replay is deduped even before any worker runs');
+  assert.doesNotMatch(JSON.stringify(durable), /never-persist-this-token/);
+  const entered = deferred();
+  const release = deferred();
+  deps.request = async (_path, { body }) => { attempts.push(body); entered.resolve(); await release.promise; return { response: { ok: true } }; };
+  const recovered = botInbox('native-inbox', { restart: true });
+  recovered.start();
+  await entered.promise;
+  try {
+    const before = performance.now();
+    assert.equal((await accept(recovered, duplicate)).toast.type, 'info');
+    assert.match((await accept(recovered, other)).toast.content, /本次未采用/);
+    assert.ok(performance.now() - before < 1000, 'a paused Session POST cannot hold either callback');
+    await wait(5100);
+    assert.equal(attempts.length, 1);
+  } finally { release.resolve(); }
+  await recovered.idle(); recovered.stop();
+  assert.equal(attempts.length, 1, 'recovered click, competing choice and duplicate never submit twice');
+  assert.equal(attempts[0].text, '1');
+  assert.equal(attempts[0].requestId, 'feishu-question:event-a');
+  assert.match(notices.pop(), /已有回答/);
+
+  const denied = await sendNativeQuestionCard(runtime, { ...identity, id: 'denied', nativeQuestion: { ...question, id: 'denied' }, target });
+  const denyInbox = botInbox('deny-inbox');
+  const queued = raw(denied.messageId, 'revoked', { ...value, questionId: 'denied' });
+  assert.equal((await accept(denyInbox, queued)).toast.type, 'info');
+  permit = false;
+  await idleWithin(denyInbox);
+  permit = true;
+  assert.equal(attempts.length, 1, 'permissions are enforced again after receipt');
+  assert.equal(notices.length, 0);
+  assert.equal((await acceptFeishuChoiceAction(runtime, queued, { authorize: () => true,
+    inbox: { accept: async () => { throw Error('storage unavailable'); } } })).toast.type, 'error');
+
+  const directory = join(root, 'rounds'); await mkdir(directory);
+  const workflowEntry = join(root, 'workflow.mjs');
+  await writeFile(workflowEntry, `import {readFile} from 'node:fs/promises'; import {join} from 'node:path';
+    export async function stateAt(root) { return {s:JSON.parse(await readFile(join(root,'stage.json')))}; }`);
+  const stage = revision => writeFile(join(root, 'stage.json'), JSON.stringify({ phase: 'warmup', revision, paused: false }));
+  runtime.config.demoCheckin = normalizeDemoCheckin({ chatId: target.chatId, tenantKey: target.tenantKey, directory,
+    deskUrl: 'https://example.test', endsAt: new Date(Date.now() + 120000).toISOString(), workflowEntry, choiceCards: true });
+  assert.ok(await registerDemoCheckin(runtime.config.demoCheckin, target));
+  await stage(1);
+  const sendDemo = id => maybeSendDemoStageCard(runtime, { id, kind: 'content', surfaceKind: 'final',
+    sessionId: 'demo', text: '示范：请选择' }, target);
+  const demo = await sendDemo('demo-one');
+  const buttons = observedCard.body.elements.flatMap(x => x.columns || []).flatMap(x => x.elements || []);
+  const skip = buttons[3].behaviors[0].value;
+  const demoClick = raw(demo.message_id, 'demo-a', skip);
+  const oldClick = raw(demo.message_id, 'demo-b', skip);
+  let submitCount = 0, patchCount = 0;
+  deps.submit = async (_, { payload }) => { submitCount++; assert.match(payload.text, /跳过热身/); return { requestId: payload.requestId }; };
+  const patchEntered = deferred(), patchRelease = deferred();
+  patch = async () => { if (++patchCount === 1) { patchEntered.resolve(); await patchRelease.promise; return { code: 99991400 }; }
+    return { code: 0 }; };
+  const errors = [];
+  const demoInbox = botInbox('demo-inbox', { onError: error => errors.push(error) });
+  demoInbox.start();
+  assert.equal((await accept(demoInbox, demoClick)).toast.type, 'info');
+  await patchEntered.promise;
+  try {
+    const before = performance.now();
+    assert.equal((await accept(demoInbox, oldClick)).toast.type, 'success');
+    assert.match((await accept(demoInbox, raw(demo.message_id, 'demo-other', { ...skip, option: 1 }))).toast.content, /本次未采用/);
+    assert.ok(performance.now() - before < 1000, 'even while PATCH is stalled the receipt and conflict stay fast');
+    await wait(5100);
+  } finally { patchRelease.resolve(); }
+  await demoInbox.idle(); demoInbox.stop();
+  assert.equal(errors.length, 1);
+  assert.equal(submitCount, 1, 'PATCH failure retries only the card refresh');
+  assert.equal(patchCount, 2);
+  await stage(2);
+  const stale = await sendDemo('demo-two');
+  const staleChoice = observedCard.body.elements.find(x => x.tag === 'column_set').columns[0].elements[0].behaviors[0].value;
+  const staleInbox = botInbox('stale-inbox');
+  assert.equal((await accept(staleInbox, raw(stale.message_id, 'stale-click', staleChoice))).toast.type, 'info');
+  await stage(3);
+  await idleWithin(staleInbox);
+  assert.equal(submitCount, 1, 'stage change between ACK and processing cannot apply the old click');
+  assert.match(notices.pop(), /最新卡片/);
+  console.log('PASS durable fast ACK, restart, replay, conflict, revoked access, refresh-only retry and stale stage');
+} finally { await rm(root, { recursive: true, force: true }); }

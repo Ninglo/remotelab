@@ -90,7 +90,7 @@ export async function maybeSendDemoStageCard(runtime,delivery,target){
   });
 }
 
-export async function handleDemoStageCardAction(runtime,raw,{authorize,submit}){
+export async function handleDemoStageCardAction(runtime,raw,{authorize,submit,enqueue,background=false,receivedAt=Date.now(),onSubmitted}){
   const event=raw?.event||raw;let value=event.action?.value;
   if(typeof value==='string'){try{value=JSON.parse(value);}catch{return null;}}
   if(value?.namespace!=='demo-stage')return null;
@@ -104,19 +104,39 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit}){
   if(!record||!actor||!idOk(messageId)||record.messageId!==messageId||chatId!==config.chatId||record.target.chatId!==chatId||!Number.isInteger(value.option)||!record.choices[value.option])return toast('无法核对原选择卡。');
   const tenants=feishuCardTenants(runtime.config,raw,record.target);
   const summary={...record.target,messageId,appId:runtime.config.appId,tenantKey:tenants.tenantKey,threadId:record.threadId||record.target.threadId,
-    sender:{senderType:'user',openId:actor,tenantKey:tenants.actorTenant||tenants.tenantKey,userId:event.operator?.operator_id?.user_id||'',unionId:event.operator?.operator_id?.union_id||''},messageType:'interactive',createTime:String(Date.now())};
-  if(tenants.tenantKey!==config.tenantKey||(tenants.actorTenant&&tenants.actorTenant!==config.tenantKey)||!await authorize(summary))return toast('此轮选择不属于当前身份。');
+    sender:{senderType:'user',openId:actor,tenantKey:tenants.actorTenant||tenants.tenantKey,userId:event.operator?.operator_id?.user_id||'',unionId:event.operator?.operator_id?.union_id||''},messageType:'interactive',createTime:String(receivedAt)};
+  if(tenants.tenantKey!==config.tenantKey||(tenants.actorTenant&&tenants.actorTenant!==config.tenantKey)||!await authorize(summary))return background ? { blocked:true } : toast('此轮选择不属于当前身份。');
+  const otherChoice=r=>r.submission&&(r.submission.actor!==actor||r.submission.option!==value.option);
+  const existingChoice=()=>toast('已有其他选择，本次未采用。需要修改请在原话题说明。');
+  if(enqueue){
+    if(otherChoice(record))return existingChoice();
+    if(record.submission?.accepted)return toast('已提交，无需重复点击。','success');
+    // Never wait for the execution queue: it may hold an in-flight Feishu patch.
+    return enqueue(summary,value,String(value.option));
+  }
+  const refresh=async r=>{
+    await onSubmitted?.();
+    if(r.submission.cardRefreshed)return;
+    const patched=await runtime.appClient.im.v1.message.patch({path:{message_id:r.messageId},data:{content:JSON.stringify(buildDemoStageCard(r))}});
+    if(patched?.code!==0)throw feishuResponseError(patched,'Failed to update Demo choice card');
+    if(background)await writeDurableJson(file(runtime,r.key),{...r,submission:{...r.submission,cardRefreshed:true}});
+  };
   return queue(record.round,async()=>{
     let r=await readRecord(file(runtime,value.key));
-    if(r.submission?.accepted)return toast('已提交，无需重复点击。','success');
-    if(r.submission&&(r.submission.actor!==actor||r.submission.option!==value.option))return toast('已有选择正在提交。');
+    if(!r)return toast('无法核对原选择卡。');
+    if(otherChoice(r))return existingChoice();
+    if(r.submission?.accepted){
+      if(background)await refresh(r);
+      return toast('已提交，无需重复点击。','success');
+    }
     const current=await stateFor(config,r.target);const pointer=await readRecord(latest(runtime,r.round));
     if(!current||pointer?.key!==r.key||current.s.revision!==r.revision||current.s.phase!==r.phase||current.s.paused)return toast('进度已更新，请使用最新卡片。');
     const label=r.choices[value.option];const text=label==='跳过'?skipText[r.phase]:label;
     const submission=r.submission||{actor,option:value.option,requestId:`feishu-demo-choice:${r.key}`,text};
     if(!r.submission){r={...r,submission};await writeDurableJson(file(runtime,r.key),r);}
     try{
-      const context=await demoWorkflowContext(config,summary);if(!context)throw Error('round admission changed');
+      const context=await demoWorkflowContext(config,summary);
+      if(!context)return toast('本轮已结束，未应用这次选择。');
       const captureStart=label==='前往墨子外机开始采集'||label==='开始下一条采集';
       const actionNote=captureStart?'【用户已点击到场采集按钮】按 LIVE-WORKFLOW.md 的到场入口启动外机口播一次并读取回执，不等待 Pico 预先连好才播第一句，不下发运动或开录。':r.phase==='prompt'?'【核对已登记的新任务】沿用本轮已登记的原始 Prompt，执行同发布目录的 ego_snapshot.py 并实际查看墨子 2 外机的新帧。不重问原指令，不把点击当摆位或设备已通过的证据；如果仍缺条件就说明缺什么。':'【飞书卡片选择，仅意图，须核对实际状态】';
       const result=await submit(summary,{mode:'execute',sessionId:r.sessionId,receipt:{},payload:{requestId:submission.requestId,
@@ -125,8 +145,19 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit}){
         sourceDelivery:{connector:'feishu',sourceRouteId:runtime.config.sourceRouteId||'default',target:{...r.target,messageId,threadId:r.threadId||r.target.threadId}}}});
       if(result?.ignored||!result?.requestId)return toast('选择未获接纳；请在原话题继续。');
       r={...r,submission:{...submission,accepted:true}};await writeDurableJson(file(runtime,r.key),r);
-      try{await runtime.appClient.im.v1.message.patch({path:{message_id:r.messageId},data:{content:JSON.stringify(buildDemoStageCard(r))}});}catch(e){console.warn('[demo-stage-card] card refresh failed:',e.message);}
+      if(background)await refresh(r);
+      else try{await refresh(r);}catch(e){console.warn('[demo-stage-card] card refresh failed:',e.message);}
       return toast('选择已提交。','success');
-    }catch(e){console.warn('[demo-stage-card]',e.message);return toast('提交尚未确认，请重试同一选项。');}
+    }catch(e){
+      if(background){
+        if(e.retryable===false&&!r.submission?.accepted){
+          // A definite rejection may be corrected; don't unpin an uncertain write.
+          await writeDurableJson(file(runtime,r.key),{...r,submission:null});
+          return toast('选择未获接纳；请在原话题继续。');
+        }
+        throw e;
+      }
+      console.warn('[demo-stage-card]',e.message);return toast('提交尚未确认，请重试同一选项。');
+    }
   });
 }

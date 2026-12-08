@@ -140,7 +140,7 @@ async function renderNativeQuestionCard(runtime, delivery) {
   return receipt;
 }
 
-export async function handleNativeQuestionCardAction(runtime, raw, { request, authorize }) {
+export async function handleNativeQuestionCardAction(runtime, raw, { request, authorize, enqueue, background = false, receivedAt = Date.now() }) {
   const event = raw?.event || raw;
   let value = event.action?.value;
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return null; } }
@@ -161,7 +161,9 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
           userId: trim(event.operator?.operator_id?.user_id || event.operator?.user_id),
           unionId: trim(event.operator?.operator_id?.union_id || event.operator?.union_id) } };
       if ((card.target.appId && card.target.appId !== runtime.config.appId)
-          || (card.target.tenantKey && card.target.tenantKey !== tenantKey) || !await authorize(summary)) return reply('无权回答这个问题。');
+          || (card.target.tenantKey && card.target.tenantKey !== tenantKey) || !await authorize(summary)) {
+        return background ? { blocked: true } : reply('无权回答这个问题。');
+      }
       let text = '';
       if (Number.isInteger(value.option) && value.option >= 1 && value.option <= card.question.options.length) text = String(value.option);
       else {
@@ -171,6 +173,16 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
             && fields.choices.every(index => /^\d+$/.test(String(index)) && Number(index) >= 1 && Number(index) <= card.question.options.length)) text = fields.choices.join(',');
       }
       if (!text) return reply('请选择选项或填写自己的答案。');
+      if (enqueue) {
+        if (card.submission && (card.submission.actor !== actor || card.submission.text !== text)) {
+          return reply('已有其他选择，本次未采用。需要修改请在原话题说明。');
+        }
+        if (card.submission?.accepted) return reply('这条回答已提交，无需重复提交。', 'success');
+        if (!card.submission && (card.state !== 'pending' || nativeQuestionDeadlineExpired(card.deadline))) {
+          return reply('问题已结束，未应用这次选择。');
+        }
+        return await enqueue({ ...summary, ...(card.thread_id ? { threadId: card.thread_id } : {}) }, value, text);
+      }
       // Feishu can retry a callback or assign another event ID to a second click.
       // Keep the first admission envelope durable before sending: a lost HTTP
       // acknowledgement must replay that input, even if its question has ended.
@@ -191,7 +203,7 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
             requestId: `feishu-question:${eventId}`, nativeQuestionId: value.questionId, text,
             sourceContext: { connector: 'feishu', sourceRouteId: runtime.config.sourceRouteId || 'default',
               chatId, chatType: card.target.chatType, messageId, appId: summary.appId, tenantKey, sender: summary.sender,
-              createTime: String(Date.now()), messageType: 'interactive',
+              createTime: String(receivedAt), messageType: 'interactive',
               eventId, ...(card.thread_id ? { threadId: card.thread_id } : {}) },
             sourceDelivery: { connector: 'feishu', sourceRouteId: runtime.config.sourceRouteId || 'default', target: card.target },
           } };
@@ -209,7 +221,8 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
             if (latest.submission?.body.requestId === submission.body.requestId)
               await writeDurableJson(path, { ...latest, submission: { ...submission, accepted: true } });
           });
-        } else if (result.response?.status >= 400 && result.response.status < 500 && result.response.status !== 408) {
+        } else if (result.response?.status >= 400 && result.response.status < 500
+            && ![408, 425, 429].includes(result.response.status)) {
           // Only an explicit client rejection clears admission. A server failure
           // can follow successful admission, so retain its original envelope.
           await withReceipt(runtime, value, async () => {
@@ -218,9 +231,17 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
               await writeDurableJson(path, { ...latest, submission: null });
           });
         }
+        if (background && !result.response?.ok) {
+          const status = result.response?.status;
+          if (!status || status >= 500 || [408, 425, 429].includes(status)) {
+            throw Object.assign(new Error('Native question admission is unconfirmed'), { httpStatus: status });
+          }
+          return reply('选择未获接纳。请核对原问题状态，或在原话题直接说明。');
+        }
         return result.response?.ok ? reply('回答已提交。', 'success') : reply(result.json?.error || '回答未获确认，请查看原问题。');
       });
     } catch (error) {
+      if (background || enqueue) throw error;
       console.warn(`[feishu-native-question] ${error.message}`);
       return reply('回答未获确认，请查看原问题后重试。');
     }

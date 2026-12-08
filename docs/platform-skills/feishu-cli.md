@@ -115,8 +115,16 @@ with an original-work link and closed full-content panel; failures stay visible.
 Required questions and substantive final answers remain separate. Timeout
 fallback uses blue `已采用默认` (or `超时未答` without options), while cancelled
 or ended questions use grey. Closed questions have no active answer controls.
-These controls reuse the existing `card.action.trigger`
-subscription; they do not turn arbitrary status cards into interactive forms.
+These controls and the Demo stage buttons reuse the existing `card.action.trigger`
+subscription. Their callback validates the original card and actor and durably
+records the click before replying “已收到，处理中”; that receipt does not mean the
+answer or stage choice has been applied. Session admission and card updates do
+not hold the three-second response window. Repeated clicks do not submit twice,
+and a competing choice cannot replace an already reserved one. The background
+worker rechecks eligibility, retries with bounded attempts, and reports a
+terminal failure in the original conversation. Once a Demo choice is admitted,
+retries of the original-card update never resubmit the choice. Static cards and
+unrelated interaction handlers are unchanged.
 
 Ordinary messages and forwarded references continue as task supplements while a
 question is open. Only a valid numbered shortcut sent after the question opened

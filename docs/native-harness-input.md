@@ -231,8 +231,11 @@ questions appear in order.
 
 The Feishu option callback authorizes the actual clicker from the authenticated
 operator, tenant and configured app, then keeps that identity on the submitted
-Request. A denial on this card requires callback/receipt inspection before
-claiming that the person lacks a role or needs to repeat OAuth.
+Request. Feishu needs a response within three seconds; the callback acknowledges
+only durable receipt, not a completed answer. The connector applies the answer
+in the background and updates the original question through source delivery.
+A denial on this card requires callback/receipt inspection before claiming
+that the person lacks a role or needs to repeat OAuth.
 
 Web controls submit with `nativeQuestionAnswerSource: "control"`; Feishu callback
 Request IDs identify the same control path. The answer stays in raw history as

@@ -15,7 +15,8 @@ import { topicAnnouncementContext } from '../connectors/feishu/group-announcemen
 import { createProjectMemberSync, normalizeProjectMemberSync } from '../connectors/feishu/project-member-sync.mjs';
 import { buildFeishuTableCard } from '../connectors/feishu/table-card.mjs';
 import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin, demoWorkflowContext } from '../connectors/feishu/demo-checkin.mjs';
-import { maybeSendDemoStageCard, handleDemoStageCardAction } from '../connectors/feishu/demo-stage-cards.mjs';
+import { maybeSendDemoStageCard } from '../connectors/feishu/demo-stage-cards.mjs';
+import { acceptFeishuChoiceAction, feishuChoiceNamespace, processFeishuChoiceAction } from '../connectors/feishu/choice-card-actions.mjs';
 
 import { startFeishuWorkboards } from '../connectors/feishu/workboard-component.mjs';
 import { defaultFeishuGroupParticipation, normalizeFeishuGroups, resolveFeishuGroupSettings } from '../connectors/feishu/group-settings.mjs';
@@ -123,7 +124,7 @@ import {
 } from '../connectors/feishu/quick-participation.mjs';
 import { createFeishuReadReactionStore, createFeishuOutcomeReactionStore } from '../connectors/feishu/read-reactions.mjs';
 import { FEISHU_SOCIAL_REACTION_CRITERIA, normalizeFeishuReactionCandidates } from '../lib/feishu-reaction-catalog.mjs';
-import { sendNativeQuestionCard, handleNativeQuestionCardAction } from '../connectors/feishu/native-question-cards.mjs';
+import { sendNativeQuestionCard } from '../connectors/feishu/native-question-cards.mjs';
 import { createDiscussionHandoffPilot, discussionHandoffLink } from '../connectors/feishu/discussion-handoff.mjs';
 import { createProjectSurface } from '../connectors/feishu/project-surface.mjs';
 import { summarizeFeishuReactionFeedback } from '../connectors/feishu/reaction-mute.mjs';
@@ -2417,6 +2418,12 @@ async function notifyFeishuAdmissionFailure(runtime, entry) {
 }
 
 function initializeInbox(runtime, { runGuestQaModel } = {}) {
+  const choiceDeps = {
+    authorize: (summary, raw) => isAllowedCardAction(runtime.config, raw, summary),
+    request: (path, options) => requestRemoteLab(runtime, path, options),
+    submit: (summary, prepared) => submitRemoteLabRequest(runtime, summary, { prepared }),
+    notify: (entry, text) => queueFeishuReply(runtime, entry.summary, text, { responseId: `feishu-choice-notice:${entry.key}` }),
+  };
   const notifyFailure = createInboxFailureAlerts(join(runtime.config.storageDir, 'inbox-alerts'));
   const reportFailure = (entry, error) => {
     if ([401, 403, 429].includes(Number(error?.status || error?.statusCode)) && error?.retryable === false) return;
@@ -2425,10 +2432,21 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
   };
   return createConnectorInbox(join(runtime.config.storageDir, 'inbox'), {
     archiveRetentionDays: 90,
-    conversationKey: entry => buildFeishuInboxKey(entry.summary),
+    // A slow choice or refresh must not hold the original topic's text queue.
+    // Clicks on the same card still execute in durable admission order.
+    conversationKey: entry => entry.summary.sourceKind === 'choice_card'
+      ? JSON.stringify(['choice_card', entry.summary.messageId]) : buildFeishuInboxKey(entry.summary),
     retryPolicy: (error, record) => ({ ...feishuReadRetryPolicy(error, record), maxCrashAttempts: 2 }),
     onAttemptFailure: reportFailure,
     onRetryExhausted: async entry => {
+      if (entry.summary.sourceKind === 'choice_card') {
+        if (!await choiceDeps.authorize(entry.summary, entry.cardEvent)) return { blocked: true };
+        const accepted = entry.choiceBusinessAccepted === true;
+        const notice = await choiceDeps.notify(entry, entry.choiceNotice || (accepted
+          ? '选择已提交，但原卡未能更新。请以原话题中的处理结果为准。'
+          : '选择处理未获确认，已停止自动重试。请核对原卡或在原话题说明。'));
+        return { choiceBusinessAccepted: accepted, notificationDeliveryId: notice.deliveryId };
+      }
       if (typeof entry.guestQaAnswer === 'string' || isFeishuSharedQaGroup(runtime, entry.summary)) return { guestQa: true };
       const summary = applyFeishuReplyRouting(runtime.config, entry.summary);
       const notice = await queueFeishuReply(runtime, summary,
@@ -2446,6 +2464,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
       return { notificationDeliveryId: notice.deliveryId, alert };
     },
     process: async (entry, update) => {
+      if (entry.summary.sourceKind === 'choice_card') return processFeishuChoiceAction(runtime, entry, update, choiceDeps);
       if (isFeishuSharedQaGroup(runtime, entry.summary)) {
         const eligible = isFeishuGuestQaMessage(runtime, entry);
         await appendFeishuEvent(runtime.storagePaths.eventsLogPath, {
@@ -2818,6 +2837,7 @@ async function main() {
       if (scorecardFeedback) return scorecardFeedback;
       return withFeishuCardAccess(config, async raw => {
       const authorizeCard = summary => isAllowedCardAction(config, raw, summary);
+      if (feishuChoiceNamespace(raw)) return acceptFeishuChoiceAction(runtime, raw, { inbox, authorize: authorizeCard });
       const automationFeedback = await handleAutomationCardAction(runtime, raw, {
         request: (path, options) => requestRemoteLab(runtime, path, options),
         authorize: authorizeCard,
@@ -2829,21 +2849,11 @@ async function main() {
         authorize: authorizeCard,
       });
       if (memoryFeedback) return memoryFeedback;
-      const questionFeedback = await handleNativeQuestionCardAction(runtime, raw, {
-        request: (path, options) => requestRemoteLab(runtime, path, options),
-        authorize: authorizeCard,
-      });
-      if (questionFeedback) return questionFeedback;
       const progressFeedback = await handleFeishuProgressPolicyAction(runtime, raw, {
         request: (path, options) => requestRemoteLab(runtime, path, options),
         authorize: authorizeCard,
       });
       if (progressFeedback) return progressFeedback;
-      const demoFeedback = await handleDemoStageCardAction(runtime, raw, {
-        authorize: authorizeCard,
-        submit: (summary, prepared) => submitRemoteLabRequest(runtime, summary, { prepared }),
-      });
-      if (demoFeedback) return demoFeedback;
       const configurationFeedback = await runtime.groupConfiguration?.action(raw);
       if (configurationFeedback) return configurationFeedback;
       const participationFeedback = await runtime.participation?.action(raw);
