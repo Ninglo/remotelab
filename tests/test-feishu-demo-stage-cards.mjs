@@ -31,6 +31,14 @@ try{
  await state('baseline-choice',1);await maybeSendDemoStageCard(runtime,{...delivery,id:'d2',text:'请选择任务'},target);
  assert.deepEqual(card.body.elements.filter(x=>x.tag==='column_set').flatMap(x=>x.columns).map(x=>x.elements[0].text.content),['积木入孔','擦黑板']);
  for(const phase of ['codex','tianyu','alpha','learned','collect-ready','collect'])assert.ok(demoChoices({phase}).includes('跳过'));
+ await state('collect-ready',2);const outer=await maybeSendDemoStageCard(runtime,{...delivery,id:'d-outer',text:'去墨子 2 示范'},target);
+ const outerButton=card.body.elements.find(x=>x.tag==='column_set').columns[0].elements[0];
+ assert.equal(outerButton.text.content,'前往墨子外机开始采集');
+ assert.ok(card.body.elements.some(x=>x.content?.includes('不会自动开录')));
+ const arrive=structuredClone(raw);arrive.event.context.open_message_id=outer.message_id;arrive.event.action.value=outerButton.behaviors[0].value;
+ assert.equal((await handleDemoStageCardAction(runtime,arrive,{authorize:helpers.authorize,submit:async(_,p)=>{
+   assert.equal(p.sessionId,delivery.sessionId);assert.match(p.payload.text,/已点击到场采集按钮[\s\S]*启动外机口播一次/);return {requestId:p.payload.requestId};
+ }})).toast.type,'success');
  assert.deepEqual(demoChoices({phase:'warmup',paused:true}),[]);
  console.log('PASS scoped stage cards: welcome and four choices, same-topic admission, no new card on Q&A, stale/foreign rejection, duplicate click once, next task menu; no live Feishu or devices');
 }finally{await rm(root,{recursive:true,force:true});}
