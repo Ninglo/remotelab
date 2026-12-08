@@ -109,7 +109,7 @@ test('reads gate and confirmed delivery metadata from the native ledgers without
     }
     const stateFile = 'automation-supervision.json';
     await put(stateFile, { gateDays: [{ at: iso(now - 168 * hour), counters: {
-      [legacy]: { checks: 40, matches: 14, gate: gate.snapshotSha256 },
+      [legacy]: { checks: 40, admitted: 14, gate: gate.snapshotSha256 },
     } }] });
     const result = await run({ root, now, daily: true });
     for (const code of ['gate_high_match_rate_7d', 'gate_long_running_zero_matches', 'delivery_fingerprint_unchanged']) {

@@ -71,7 +71,7 @@ function selectObject(text, fields) {
   throw Error('invalid_metadata_record');
 }
 const leaf = (...keys) => Object.fromEntries(keys.map(k => [k, true]));
-const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','gateErrorCount','lastGateReason'),
+const scheduleFields = { ...leaf('id','status','enabled','createdAt','nextRunAt','checkCount','matchCount','deduplicatedCount','admittedCount','lastScheduledAt','gateErrorCount','lastGateReason'),
   gate:leaf('mode','snapshotSha256'),
   cadence:leaf('everySeconds'), renewal:{ ...leaf('awaitingAt'),card:leaf('messageId') } };
 export const occurrenceFields = leaf('scheduleId','status','runId','deliveredAt','scheduledAt');
@@ -132,6 +132,12 @@ export async function readActiveScheduleMetadata(root, allowDetailsFor) {
     createdByIdentityId: row => allowDetailsFor.has(row.id) }, active, 'schedules');
 }
 
+function gateAdmissions(schedule) {
+  if (Number.isSafeInteger(schedule.admittedCount) && schedule.admittedCount >= 0) return schedule.admittedCount;
+  if (!Number.isSafeInteger(schedule.matchCount) || schedule.matchCount < 0) return null;
+  return Math.max(0, schedule.matchCount - (schedule.deduplicatedCount || 0));
+}
+
 export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {}, previousIssues = [], organizationIds = new Set(), daily = false, reviewStart = now - DAY, gateWeek = {}, deliveryFingerprints = new Map(), unchangedRounds = 3 }) {
   const relevant = nativeList(schedules, 'schedules').filter(relevantSchedule);
   const taskIds = new Set(relevant.map(s => s.id));
@@ -167,9 +173,13 @@ export function inspectAutomation(schedules, triggers, { now, gateErrorDelta = {
       && (repeated || prior.has('repeated_gate_failure:' + s.id)))) add(s.id, 'repeated_gate_failure');
     if (active && s.gate?.mode === 'script') {
       const week = gateWeek[s.id];
-      if (week?.checks > 0 && week.matches / week.checks > 0.3) add(s.id, 'gate_high_match_rate_7d');
-      if (ageOver && s.cadence?.everySeconds && s.checkCount >= 100 && s.matchCount === 0) {
+      if (week?.checks > 0 && week.admitted / week.checks > 0.3) add(s.id, 'gate_high_match_rate_7d');
+      if (ageOver && s.cadence?.everySeconds && s.checkCount >= 100 && gateAdmissions(s) === 0) {
         add(s.id, 'gate_long_running_zero_matches');
+      }
+      const lastAdmission = ms(s.lastScheduledAt);
+      if (ageOver && recentAdmissions === 0 && (!Number.isFinite(lastAdmission) || now - lastAdmission >= WINDOW)) {
+        add(s.id, 'gate_no_admissions_7d');
       }
     }
     const lastRuns = [...admissions].filter(([, at]) => at <= now && now - at <= 30 * DAY)
@@ -229,10 +239,12 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
     .reduce((best, p) => !best || weekOffset(p) < weekOffset(best) ? p : best, null);
   const gateWeek = Object.fromEntries(schedules.flatMap(s => {
     const before = week?.counters?.[s.id];
+    const admitted = gateAdmissions(s);
     if (!before || before.gate !== s.gate?.snapshotSha256 || !Number.isSafeInteger(s.checkCount)
-        || !Number.isSafeInteger(s.matchCount) || s.checkCount < before.checks || s.matchCount < before.matches
-        || s.matchCount - before.matches > s.checkCount - before.checks) return [];
-    return [[s.id, { checks: s.checkCount - before.checks, matches: s.matchCount - before.matches }]];
+        || !Number.isSafeInteger(before.admitted) || admitted === null
+        || s.checkCount < before.checks || admitted < before.admitted
+        || admitted - before.admitted > s.checkCount - before.checks) return [];
+    return [[s.id, { checks: s.checkCount - before.checks, admitted: admitted - before.admitted }]];
   }));
   const latest = new Map();
   for (const trigger of triggers) {
@@ -266,8 +278,8 @@ export async function run({ root = join(homedir(), '.config', 'remotelab'), now 
     checkpoints.push({ at: iso(now), errors: Object.fromEntries(current.control.map(x => [x.taskId, x.gateErrorCount])) });
     if (!gateDays.some(p => beijingDay(ms(p.at)) === beijingDay(now))) {
       gateDays.push({ at: iso(now), counters: Object.fromEntries(schedules.filter(s => s.gate?.mode === 'script'
-        && Number.isSafeInteger(s.checkCount) && Number.isSafeInteger(s.matchCount))
-        .map(s => [s.id, { gate: s.gate.snapshotSha256, checks: s.checkCount, matches: s.matchCount }])) });
+        && Number.isSafeInteger(s.checkCount) && gateAdmissions(s) !== null)
+        .map(s => [s.id, { gate: s.gate.snapshotSha256, checks: s.checkCount, admitted: gateAdmissions(s) }])) });
     }
     const tmp = path + `.${process.pid}.tmp`;
     try {

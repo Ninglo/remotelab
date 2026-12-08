@@ -314,6 +314,8 @@ function normalizeStoredSchedule(value) {
   else if (requestedStatus === 'completed') status = 'completed';
   else if (raw.enabled === false) status = 'cancelled';
   const enabled = status === 'active';
+  const matchCount = Math.max(0, Number.parseInt(raw.matchCount, 10) || 0);
+  const deduplicatedCount = Math.max(0, Number.parseInt(raw.deduplicatedCount, 10) || 0);
   return {
     id: /^sch_[a-f0-9]{24}$/.test(trimString(raw.id)) ? trimString(raw.id) : createScheduleId(),
     status,
@@ -344,10 +346,12 @@ function normalizeStoredSchedule(value) {
     missedCount: Math.max(0, Number.parseInt(raw.missedCount, 10) || 0),
     skippedCount: Math.max(0, Number.parseInt(raw.skippedCount, 10) || 0),
     checkCount: Math.max(0, Number.parseInt(raw.checkCount, 10) || 0),
-    matchCount: Math.max(0, Number.parseInt(raw.matchCount, 10) || 0),
+    matchCount,
+    admittedCount: Number.isSafeInteger(raw.admittedCount) && raw.admittedCount >= 0
+      ? raw.admittedCount : Math.max(0, matchCount - deduplicatedCount),
     gateSkipCount: Math.max(0, Number.parseInt(raw.gateSkipCount, 10) || 0),
     gateErrorCount: Math.max(0, Number.parseInt(raw.gateErrorCount, 10) || 0),
-    deduplicatedCount: Math.max(0, Number.parseInt(raw.deduplicatedCount, 10) || 0),
+    deduplicatedCount,
     lastCheckAt: normalizeTimestamp(raw.lastCheckAt),
     lastCheckCause: trimString(raw.lastCheckCause),
     lastMatchedAt: normalizeTimestamp(raw.lastMatchedAt),
@@ -1023,6 +1027,7 @@ export async function materializeDueRecurringSchedulesNow(options = {}) {
             current.lastGateReason = gateResult.reason || 'deduplicated';
             skipped += 1;
           } else {
+            current.admittedCount += 1;
             current.lastScheduledAt = occurrences.latestAt;
             materialized += 1;
           }

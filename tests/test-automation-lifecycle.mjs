@@ -8,7 +8,7 @@ const home = await mkdtemp(join(tmpdir(), 'automation-lifecycle-'));
 setIsolatedTestHome(home);
 
 try {
-  const { normalizeLifecycle } = await import('../lib/automation-lifecycle.mjs');
+  const { normalizeLifecycle, lifecycleReview } = await import('../lib/automation-lifecycle.mjs');
   const { createRecurringSchedule, getRecurringSchedule, materializeDueRecurringSchedulesNow,
     applyScheduleRenewal } = await import('../chat/recurring-schedules.mjs');
   const { createTrigger } = await import('../chat/triggers.mjs');
@@ -41,6 +41,11 @@ try {
   assert.equal(bounded.lifetime.endsAt, iso(180_000));
   const terminal = await createRecurringSchedule({ ...base, lifecycle: { ...boundedPolicy, terminal: 'Fixture complete' },
     gate: { ...script, source: 'console.log(JSON.stringify({ trigger: false, terminal: true }))' } }, { now });
+  const idle = { ...bounded, lifecycle: { ...periodicPolicy, agentWake: 'gate_match' },
+    renewal: { startedAt: iso(0) }, lastScheduledAt: iso(DAY), lastMatchedAt: iso(8 * DAY - 1000) };
+  assert.equal(lifecycleReview(idle, now + 7 * DAY).due, false);
+  assert.deepEqual(lifecycleReview(idle, now + 8 * DAY), { due: true, expiresAt: iso(15 * DAY) });
+  assert.equal(lifecycleReview({ ...idle, renewal: { startedAt: iso(7 * DAY) } }, now + 8 * DAY).due, false);
   const periodic = await createRecurringSchedule({ ...base, lifecycle: periodicPolicy }, { now });
   const checks = join(home, 'gate-ticks');
   const critical = await createRecurringSchedule({ ...base, lifecycle: criticalPolicy, gate: { ...script,
@@ -68,14 +73,15 @@ try {
   assert.equal(resumed.status, 'active');
 
   await tick(28 * DAY);
-  assert.equal(reminder.find(row => row.id === critical.id).renewal.expiresAt, iso(35 * DAY));
+  assert.equal(reminder.find(row => row.id === critical.id).renewal.expiresAt, iso(21 * DAY));
   const before = agent.filter(row => row.scheduleId === critical.id).length;
   const ticksBefore = (await readFile(checks, 'utf8')).split('\n').length;
   await tick(35 * DAY);
   await tick(35 * DAY + 10_000);
   const degraded = await getRecurringSchedule(critical.id);
   assert.equal(degraded.status, 'active');
-  assert.equal(degraded.renewal.degradedAt, iso(35 * DAY));
+  assert.equal(degraded.admittedCount, before);
+  assert.equal(degraded.renewal.degradedAt, iso(28 * DAY));
   assert.equal(agent.filter(row => row.scheduleId === critical.id).length, before);
   assert.equal((await readFile(checks, 'utf8')).split('\n').length, ticksBefore + 2);
   assert.deepEqual(notices.filter(row => row.id === critical.id).map(row => row.notice), ['degraded', 'alert']);
@@ -113,12 +119,17 @@ try {
   const recent = [1, 2, 3].map(i => ({ scheduleId: s2.id, runId: 'run_' + String(i).repeat(24), status: 'delivered', deliveredAt: iso(-i * 1000) }));
   const fingerprints = new Map(recent.map(row => [row.runId, 'a'.repeat(64)]));
   const issues = inspectAutomation([s1, s2], recent, { now, deliveryFingerprints: fingerprints,
-    gateWeek: { [s2.id]: { checks: 100, matches: 31 } } }).issues;
+    gateWeek: { [s2.id]: { checks: 100, admitted: 31 } } }).issues;
   for (const code of ['gate_high_match_rate_7d', 'gate_long_running_zero_matches', 'delivery_fingerprint_unchanged']) {
     assert(issues.some(issue => issue.code === code), code);
     console.log(`查看器识别 ${code}`);
   }
-  const unknown = inspectAutomation([s2], recent, { now, gateWeek: { [s2.id]: { checks: 100, matches: 30 } } }).issues;
+  const suppressed = inspectAutomation([{ ...s2, matchCount: 7046, deduplicatedCount: 7046 }], [],
+    { now, gateWeek: { [s2.id]: { checks: 100, admitted: 0 } } }).issues;
+  assert(suppressed.some(row => row.code === 'gate_long_running_zero_matches'));
+  assert(suppressed.some(row => row.code === 'gate_no_admissions_7d'));
+  assert(!suppressed.some(row => row.code === 'gate_high_match_rate_7d'));
+  const unknown = inspectAutomation([s2], recent, { now, gateWeek: { [s2.id]: { checks: 100, admitted: 30 } } }).issues;
   assert(!unknown.some(row => ['gate_high_match_rate_7d', 'delivery_fingerprint_unchanged'].includes(row.code)));
   const fixture = ['bounded_wait','periodic_output','critical_monitor'].map(kind => buildScheduleRenewalCard({
     title: '施工样例 · 未创建任务', key: 'a'.repeat(24), version: 'b'.repeat(24), class: kind,
