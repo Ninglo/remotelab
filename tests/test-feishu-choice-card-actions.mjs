@@ -140,5 +140,43 @@ try {
   await idleWithin(staleInbox);
   assert.equal(submitCount, 1, 'stage change between ACK and processing cannot apply the old click');
   assert.match(notices.pop(), /最新卡片/);
+
+  const multi = await sendDemo('demo-multi');
+  const [left, right] = observedCard.body.elements.flatMap(x => x.columns || [])
+    .map(x => x.elements[0].behaviors[0].value);
+  const multiInbox = botInbox('multi-inbox');
+  const leftClick = raw(multi.message_id, 'multi-left', left);
+  const leftPatched = deferred(), releaseLeft = deferred();
+  const multiRequests = [], multiCards = [];
+  deps.submit = async (_, { payload }) => {
+    multiRequests.push(payload);
+    return { requestId: payload.requestId };
+  };
+  patch = async ({ data }) => {
+    multiCards.push(JSON.parse(data.content));
+    if (multiCards.length === 1) {
+      leftPatched.resolve();
+      await releaseLeft.promise;
+    }
+    return { code: 0 };
+  };
+  multiInbox.start();
+  assert.equal((await accept(multiInbox, leftClick)).toast.type, 'info');
+  await leftPatched.promise;
+  try {
+    assert.equal((await accept(multiInbox, leftClick)).toast.type, 'success');
+    const otherActor = raw(multi.message_id, 'multi-other', left);
+    otherActor.event.operator.open_id = 'ou_other';
+    assert.match((await accept(multiInbox, otherActor)).toast.content, /本次未采用/);
+    const rightClick = raw(multi.message_id, 'multi-right', right);
+    assert.equal((await accept(multiInbox, rightClick)).toast.type, 'info', 'the next step can be received while the card patch is pending');
+    assert.equal((await accept(multiInbox, rightClick)).toast.type, 'info');
+  } finally { releaseLeft.resolve(); }
+  await multiInbox.idle(); multiInbox.stop();
+  assert.deepEqual(multiRequests.map(payload => payload.text.split('\n').at(-1)), ['抬起左臂', '抬起右臂']);
+  assert.notEqual(multiRequests[0].requestId, multiRequests[1].requestId);
+  assert.deepEqual(multiCards.map(card => card.header.template), ['blue', 'blue']);
+  await stage(4);
+  assert.equal((await accept(multiInbox, leftClick)).toast.content, '进度已更新，请使用最新卡片。');
   console.log('PASS durable fast ACK, restart, replay, conflict, revoked access, refresh-only retry and stale stage');
 } finally { await rm(root, { recursive: true, force: true }); }

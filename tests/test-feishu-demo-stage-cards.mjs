@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';import {tmpdir} from 'node:os';
 import {registerDemoCheckin,normalizeDemoCheckin} from '../connectors/feishu/demo-checkin.mjs';
 import {maybeSendDemoStageCard,handleDemoStageCardAction,demoChoices} from '../connectors/feishu/demo-stage-cards.mjs';
 const root=await mkdtemp(join(tmpdir(),'demo-choice-'));
+const cardButtons=card=>card.body.elements.flatMap(element=>element.columns||[]).flatMap(column=>column.elements);
+const cardText=card=>card.body.elements.filter(element=>element.tag==='markdown').map(element=>element.content).join('\n');
 try{
  const directory=join(root,'rounds');await mkdir(directory);const workflowEntry=join(root,'workflow.mjs');
  await writeFile(workflowEntry,`import {readFile} from 'node:fs/promises';import {join} from 'node:path';export async function stateAt(root,id){const record=JSON.parse(await readFile(join(root,'rounds',id+'.json')));const s=JSON.parse(await readFile(join(root,'s.json')));return {s,record};}`);
@@ -14,7 +16,8 @@ try{
  const enrolled=await registerDemoCheckin(config,target);assert.ok(enrolled);
  const state=(phase,revision=0,paused=false,extra={})=>writeFile(join(root,'s.json'),JSON.stringify({phase,revision,paused,...extra}));await state('warmup');
  const calls=[];let card;
- const runtime={config:{demoCheckin:config,sourceRouteId:'bot-test',storageDir:root,appId:'cli_test',accessPolicy:{mode:'whitelist',allowedGroupChatIds:[target.chatId]}},appClient:{im:{v1:{message:{reply:async({path,data})=>{assert.equal(path.message_id,target.rootId);assert.equal(data.reply_in_thread,true);card=JSON.parse(data.content);calls.push('send');return {code:0,data:{message_id:'om_card'+calls.filter(x=>x==='send').length,thread_id:target.threadId}};},get:async({path})=>({code:0,data:{items:[{message_id:path.message_id,msg_type:'interactive',chat_id:target.chatId,thread_id:target.threadId}]}}),patch:async()=>{calls.push('patch');return {code:0};}}}}}};
+ const patches=[];
+ const runtime={config:{demoCheckin:config,sourceRouteId:'bot-test',storageDir:root,appId:'cli_test',accessPolicy:{mode:'whitelist',allowedGroupChatIds:[target.chatId]}},appClient:{im:{v1:{message:{reply:async({path,data})=>{assert.equal(path.message_id,target.rootId);assert.equal(data.reply_in_thread,true);card=JSON.parse(data.content);calls.push('send');return {code:0,data:{message_id:'om_card'+calls.filter(x=>x==='send').length,thread_id:target.threadId}};},get:async({path})=>({code:0,data:{items:[{message_id:path.message_id,msg_type:'interactive',chat_id:target.chatId,thread_id:target.threadId}]}}),patch:async({path,data})=>{patches.push({messageId:path.message_id,card:JSON.parse(data.content)});return {code:0};}}}}}};
  const delivery={id:'d1',kind:'content',surfaceKind:'final',text:'Hello!',sessionId:'bound-demo-session'};
  assert.equal(await maybeSendDemoStageCard(runtime,delivery,{...target,chatId:'oc_other'}),null);
  const first=await maybeSendDemoStageCard(runtime,delivery,target);assert.equal(first.message_id,'om_card1');
@@ -28,8 +31,28 @@ try{
  const foreign=structuredClone(raw);foreign.event.operator.tenant_key='other';assert.equal((await handleDemoStageCardAction(runtime,foreign,helpers)).toast.type,'error');
  await state('warmup',1);assert.equal((await handleDemoStageCardAction(runtime,raw,helpers)).toast.type,'error');assert.equal(count,0);await state('warmup',0);
  assert.equal((await handleDemoStageCardAction(runtime,raw,helpers)).toast.type,'success');assert.equal((await handleDemoStageCardAction(runtime,raw,helpers)).toast.type,'success');assert.equal(count,1);
- await state('baseline-choice',1);await maybeSendDemoStageCard(runtime,{...delivery,id:'d2',text:'请选择任务'},target);
+ assert.equal(patches.at(-1).card.header.template,'grey');
+ assert.equal(cardButtons(patches.at(-1).card).length,0);
+ await state('baseline-choice',1);const baseline=await maybeSendDemoStageCard(runtime,{...delivery,id:'d2',text:'请选择任务'},target);
  assert.deepEqual(card.body.elements.filter(x=>x.tag==='column_set').flatMap(x=>x.columns).map(x=>x.elements[0].text.content),['积木入孔','擦黑板']);
+ const click=(messageId,choice,actor='ou_human')=>{
+   const event=structuredClone(raw);
+   event.event.context.open_message_id=messageId;
+   event.event.action.value=choice;
+   event.event.operator.open_id=actor;
+   return event;
+ };
+ const baselineButtons=cardButtons(card);
+ const baselineLeft=click(baseline.message_id,baselineButtons[0].behaviors[0].value);
+ const baselineRight=click(baseline.message_id,baselineButtons[1].behaviors[0].value);
+ const baselineDeps={authorize:helpers.authorize,submit:async(_,p)=>{
+   assert.match(p.payload.text,/\n积木入孔$/);
+   return {requestId:p.payload.requestId};
+ }};
+ assert.equal((await handleDemoStageCardAction(runtime,baselineLeft,baselineDeps)).toast.type,'success');
+ assert.equal((await handleDemoStageCardAction(runtime,baselineRight,baselineDeps)).toast.type,'error');
+ assert.equal(patches.at(-1).card.header.template,'grey');
+ assert.equal(cardButtons(patches.at(-1).card).length,0);
  for(const phase of ['codex','tianyu','alpha','learned','collect-ready','collect'])assert.ok(demoChoices({phase}).includes('跳过'));
  await state('collect-ready',2);const outer=await maybeSendDemoStageCard(runtime,{...delivery,id:'d-outer',text:'去墨子 2 示范'},target);
  const outerButton=card.body.elements.find(x=>x.tag==='column_set').columns[0].elements[0];
@@ -49,5 +72,73 @@ try{
  assert.equal((await handleDemoStageCardAction(runtime,selected,{authorize:helpers.authorize,submit:async(_,p)=>{
    assert.equal(p.sessionId,delivery.sessionId);assert.match(p.payload.text,/沿用本轮已登记的原始 Prompt[\s\S]*墨子 2 外机/);return {requestId:p.payload.requestId};
  }})).toast.type,'success');
- console.log('PASS scoped stage cards: welcome and four choices, same-topic admission, no new card on Q&A, stale/foreign rejection, duplicate click once, next task menu; no live Feishu or devices');
+ const send=id=>maybeSendDemoStageCard(runtime,{...delivery,id},target);
+ const submits=[];
+ const multiDeps={authorize:async()=>true,submit:async(summary,p)=>{
+   assert.equal(p.sessionId,delivery.sessionId);
+   assert.equal(p.payload.sourceDelivery.target.rootId,target.rootId);
+   assert.equal(p.payload.sourceContext.sender.openId,summary.sender.openId);
+   assert.match(p.payload.text,/LIVE-WORKFLOW\.md[\s\S]*仅意图/);
+   submits.push({actor:summary.sender.openId,requestId:p.payload.requestId,label:p.payload.text.split('\n').at(-1)});
+   return {requestId:p.payload.requestId};
+ }};
+ await state('warmup',4,false,{mode:'guided-retest'});
+ const warmup=await send('d-warmup');
+ const warmupButtons=cardButtons(card);
+ const guidedLabels=['抬起左臂','抬起右臂','完成测试'];
+ assert.deepEqual(warmupButtons.map(x=>x.text.content),guidedLabels);
+ const warmupClick=(option,actor)=>handleDemoStageCardAction(runtime,click(warmup.message_id,warmupButtons[option].behaviors[0].value,actor),multiDeps);
+ assert.equal((await warmupClick(0)).toast.type,'success');
+ const leftResults=await Promise.all([warmupClick(0),warmupClick(0,'ou_other')]);
+ assert.deepEqual(leftResults.map(x=>x.toast.type),['success','error']);
+ assert.equal(submits.length,1);
+ const sentCount=calls.length;
+ for(const [step,labels] of [[0,guidedLabels.slice(0,1)],[1,guidedLabels.slice(0,2)]]){
+   if(step===1)assert.equal((await warmupClick(step,'ou_other')).toast.type,'success');
+   const patched=patches.at(-1);
+   assert.equal(patched.messageId,warmup.message_id);
+   assert.equal(patched.card.header.template,'blue');
+   assert.deepEqual(cardButtons(patched.card),warmupButtons);
+   assert.deepEqual(cardText(patched.card).split('\n').filter(line=>line.startsWith('✓ 已提交：')),labels.map(label=>'✓ 已提交：'+label));
+   assert.match(cardText(patched.card),/左臂、右臂.*复位并释放后.*完成测试/);
+   assert.equal(await send('d-warmup-final-'+step),null);
+   assert.equal(calls.length,sentCount);
+ }
+ assert.equal((await warmupClick(2)).toast.type,'success');
+ assert.equal((await warmupClick(2)).toast.type,'success');
+ assert.equal(patches.at(-1).messageId,warmup.message_id);
+ assert.equal(patches.at(-1).card.header.template,'grey');
+ assert.deepEqual(cardButtons(patches.at(-1).card),[]);
+ assert.match(cardText(patches.at(-1).card),/已提交：完成测试.*主持人回执/);
+ assert.deepEqual(submits.map(({actor,label})=>[actor,label]),[['ou_human',guidedLabels[0]],['ou_other',guidedLabels[1]],['ou_human',guidedLabels[2]]]);
+ assert.equal(new Set(submits.map(x=>x.requestId)).size,3);
+ await state('baseline-choice',5);
+ assert.notEqual((await send('d-after-warmup')).message_id,warmup.message_id);
+ assert.equal((await warmupClick(0)).toast.content,'进度已更新，请使用最新卡片。');
+ assert.equal(submits.length,3);
+
+ // A pre-upgrade card could already be grey, with its accepted arm click in
+ // the old single-choice slot. An ordinary final repairs that same message.
+ await state('warmup',6);
+ const legacy=await send('d-legacy-warmup');
+ const legacyButtons=cardButtons(card);
+ const legacyLeft=legacyButtons[0].behaviors[0].value;
+ const legacyFile=join(root,'demo-stage-cards',legacyLeft.key+'.json');
+ const legacyRecord=JSON.parse(await readFile(legacyFile,'utf8'));
+ const legacyRequestId='feishu-demo-choice:'+legacyLeft.key;
+ legacyRecord.submission={actor:'ou_human',option:0,requestId:legacyRequestId,text:'抬起左臂',accepted:true,cardRefreshed:true};
+ await writeFile(legacyFile,JSON.stringify(legacyRecord));
+ await state('warmup',6,false,{mode:'guided-retest'});
+ assert.match((await handleDemoStageCardAction(runtime,click(legacy.message_id,legacyButtons[3].behaviors[0].value),multiDeps)).toast.content,/无法跳过/);
+ assert.equal(await send('d-legacy-repair'),null);
+ assert.equal(patches.at(-1).messageId,legacy.message_id);
+ assert.equal(patches.at(-1).card.header.template,'blue');
+ assert.deepEqual(cardButtons(patches.at(-1).card).map(x=>x.text.content),guidedLabels);
+ assert.match(cardText(patches.at(-1).card),/✓ 已提交：抬起左臂/);
+ assert.equal(JSON.parse(await readFile(legacyFile,'utf8')).stepSubmissions[0].requestId,legacyRequestId);
+ assert.equal((await handleDemoStageCardAction(runtime,click(legacy.message_id,legacyLeft),multiDeps)).toast.type,'success');
+ assert.equal(submits.length,3);
+ assert.equal((await handleDemoStageCardAction(runtime,click(legacy.message_id,legacyButtons[2].behaviors[0].value),multiDeps)).toast.type,'success');
+ assert.notEqual(submits.at(-1).requestId,legacyRequestId);
+ console.log('PASS scoped Demo cards: guided and full choices, multi-step warmup on one card, step ownership and dedupe, terminal close, stale cards, legacy repair, single-choice behavior');
 }finally{await rm(root,{recursive:true,force:true});}

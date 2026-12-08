@@ -14,8 +14,9 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const idOk=s=>/^om_[a-z0-9]+$/i.test(s||'');
 const plain=content=>({tag:'plain_text',content});
 const md=content=>({tag:'markdown',content});
+const steps={warmup:['抬起左臂','抬起右臂']};
 const options={
-  warmup:['抬起左臂','抬起右臂','完成测试','跳过'],
+  warmup:[...steps.warmup,'完成测试','跳过'],
   'baseline-choice':['积木入孔','擦黑板'],
   codex:['运行 Codex Policy','跳过'],tianyu:['运行天宇策略','跳过'],
   alpha:['运行 WAM Alpha 首试','跳过'],learned:['开始评测','跳过'],
@@ -23,49 +24,102 @@ const options={
 };
 const skipText={warmup:'跳过热身',codex:'跳过 Codex Policy',tianyu:'跳过天宇策略',alpha:'跳过 Alpha 首试',learned:'跳过已学任务评测','collect-ready':'跳过采集',collect:'跳过采集'};
 const titles={prompt:'05 · 核对任务摆位',warmup:'01 · 热身测试','baseline-choice':'02 · 请选择任务',codex:'03 · Codex Policy',tianyu:'04 · 天宇策略',alpha:'05 · WAM Alpha 首试',learned:'05 · 已学任务评测','collect-ready':'06 · 外机采集准备',collect:'06 · Pico 采集'};
+const isStep=(record,option)=>steps[record.phase]?.includes(record.choices[option])===true;
+const hideSkip=(phase,mode)=>phase==='warmup'&&mode==='guided-retest';
 export function demoChoices(state){
   if(state.paused)return [];
   if(state.phase==='prompt')return state.route==='clarify' && typeof state.prompt==='string' && state.prompt.trim() && state.assessment?.goalClear===true && state.assessment.scene==='unknown'
     ? ['道具已摆好，重新核对'] : [];
-  return options[state.phase]||[];
+  const choices=options[state.phase]||[];
+  return hideSkip(state.phase,state.mode)?choices.filter(label=>label!=='跳过'):choices;
 }
+
+function normalizeSubmissions(record){
+  if(!record?.submission||!isStep(record,record.submission.option))return record;
+  // Old warmup cards stored an arm click as their only submission and may have
+  // already rendered it as a closed card. Keep the original request identity.
+  const {submission,...rest}=record;
+  return {...rest,stepSubmissions:{...rest.stepSubmissions,[submission.option]:{...submission,cardRefreshed:false}}};
+}
+const submissionFor=(record,option)=>isStep(record,option)?record.stepSubmissions?.[option]:record.submission;
+function withSubmission(record,option,submission){
+  return isStep(record,option)
+    ? {...record,stepSubmissions:{...record.stepSubmissions,[option]:submission}}
+    : {...record,submission};
+}
+
 export function buildDemoStageCard(record){
+  record=normalizeSubmissions(record);
   const elements=[md(record.text)];
   if(record.phase==='collect-ready'&&!record.submission?.accepted) elements.push(md('到墨子 2 外机、确认现场有人并准备好后再点。按钮启动本机口播，不会自动开录。'));
-  const buttons=record.choices.map((label,index)=>({tag:'button',text:plain(label),type:record.phase==='prompt'?'primary_filled':label==='跳过'?'default':'primary',width:'fill',behaviors:[{type:'callback',value:{namespace:'demo-stage',key:record.key,option:index}}]}));
+  const buttons=record.choices.map((label,index)=>({tag:'button',text:plain(label),type:record.phase==='prompt'?'primary_filled':label==='跳过'?'default':'primary',width:'fill',behaviors:[{type:'callback',value:{namespace:'demo-stage',key:record.key,option:index}}]}))
+    .filter(button=>!(hideSkip(record.phase,record.mode)&&button.text.content==='跳过'));
   if(record.submission?.accepted)elements.push(md(`已提交：${record.choices[record.submission.option]}。实际结果以主持人回执为准。`));
   else {
+    if(record.phase==='warmup'){
+      for(const [index,label] of record.choices.entries()){
+        if(record.stepSubmissions?.[index]?.accepted)elements.push(md(`✓ 已提交：${label}`));
+      }
+      elements.push(md('请依次在真机面板实测左臂、右臂。双臂停稳复位并释放后，点「完成测试」继续。'));
+    }
     for(let i=0;i<buttons.length;i+=2) elements.push({tag:'column_set',columns:buttons.slice(i,i+2).map(button=>({tag:'column',width:'weighted',weight:1,elements:[button]}))});
     elements.push(md('可直接提问；选择只提交本轮意图，不代替设备回执。'));
   }
   return {schema:'2.0',config:{update_multi:true,enable_forward:false},header:{template:record.submission?.accepted?'grey':'blue',title:plain(titles[record.phase])},body:{elements}};
 }
-async function stateFor(config,target){
+function scopedRound(config,target){
   if(!config?.choiceCards||Date.now()>=config.endsAt||target.chatId!==config.chatId||target.tenantKey!==config.tenantKey||target.commentId||target.conversationKind!=='thread')return null;
-  const identity=roundIdentity(config,target); if(!identity)return null;
+  return roundIdentity(config,target);
+}
+async function stateFor(config,identity){
   const {stateAt}=await import(pathToFileURL(config.workflowEntry).href);
-  try{const {s,record}=await stateAt(dirname(config.directory),identity.id);return {s,record,identity};}
+  try{const {s}=await stateAt(dirname(config.directory),identity.id);return s;}
   catch(e){if(e.code==='ENOENT')return null;throw e;}
 }
 const cardDir=runtime=>join(runtime.config.storageDir,'demo-stage-cards');
 const file=(runtime,key)=>join(cardDir(runtime),key+'.json');
 const latest=(runtime,round)=>join(cardDir(runtime),'round-'+round+'.json');
 
+async function currentCard(runtime,config,record){
+  const identity=scopedRound(config,record.target);
+  if(!identity)return null;
+  const [current,pointer]=await Promise.all([stateFor(config,identity),readRecord(latest(runtime,record.round))]);
+  if(!current||pointer?.key!==record.key||current.revision!==record.revision||current.phase!==record.phase||current.paused)return null;
+  return current;
+}
+
+async function patchCard(runtime,record){
+  const patched=await runtime.appClient.im.v1.message.patch({path:{message_id:record.messageId},data:{content:JSON.stringify(buildDemoStageCard(record))}});
+  if(patched?.code!==0)throw feishuResponseError(patched,'Failed to update Demo choice card');
+}
+
 // Used by the existing durable final-delivery worker. No separate listener.
 export async function maybeSendDemoStageCard(runtime,delivery,target){
   if(delivery.kind!=='content'||delivery.nativeQuestion||delivery.surfaceKind!=='final'||!delivery.sessionId||!delivery.text)return null;
   const config=runtime.config.demoCheckin;
-  const current=await stateFor(config,target);if(!current)return null;
-  const {s,identity}=current; const choices=demoChoices(s); if(!choices.length)return null;
+  const identity=scopedRound(config,target);if(!identity)return null;
   const key=hash(JSON.stringify([runtime.config.sourceRouteId,delivery.id,identity.id]));
   return queue(identity.id,async()=>{
+    const s=await stateFor(config,identity);if(!s)return null;
+    const choices=demoChoices(s);if(!choices.length)return null;
     let record=await readRecord(file(runtime,key));
     if(!record){
       const previous=await readRecord(latest(runtime,identity.id));
       const prior=previous?.key?await readRecord(file(runtime,previous.key)):null;
       // Questions during a stage need not send another copy of its control card.
-      if(prior&&prior.revision===s.revision&&!prior.submission?.accepted)return null;
-      record={key,round:identity.id,revision:s.revision,phase:s.phase,choices,text:delivery.text,sessionId:delivery.sessionId,
+      const active=normalizeSubmissions(prior);
+      if(active&&active.revision===s.revision&&active.phase===s.phase&&!active.submission?.accepted){
+        if(active!==prior||(hideSkip(s.phase,s.mode)&&prior.mode!==s.mode&&prior.choices.includes('跳过'))){
+          const refreshed={...active,mode:s.mode};
+          await patchCard(runtime,refreshed);
+          const legacyStep=prior.submission;
+          await writeDurableJson(file(runtime,prior.key),active!==prior&&legacyStep.accepted
+            ? withSubmission(refreshed,legacyStep.option,{...legacyStep,cardRefreshed:true})
+            : refreshed);
+        }
+        return null;
+      }
+      record={key,round:identity.id,revision:s.revision,phase:s.phase,mode:s.mode,choices,text:delivery.text,sessionId:delivery.sessionId,
         target:{...target,rootId:identity.root},creating:false};
       await writeDurableJson(file(runtime,key),record);
     }
@@ -97,7 +151,7 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit,en
   const toast=(content,type='error')=>({toast:{type,content}});
   const config=runtime.config.demoCheckin;
   if(!config?.choiceCards||Date.now()>=config.endsAt||!(/^[a-f0-9]{64}$/.test(value.key||'')))return toast('此 Demo 卡片已结束。');
-  const record=await readRecord(file(runtime,value.key));
+  const record=normalizeSubmissions(await readRecord(file(runtime,value.key)));
   const chatId=event.context?.open_chat_id||event.context?.chat_id;
   const messageId=event.context?.open_message_id||event.context?.message_id;
   const actor=event.operator?.operator_id?.open_id||event.operator?.open_id;
@@ -106,34 +160,61 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit,en
   const summary={...record.target,messageId,appId:runtime.config.appId,tenantKey:tenants.tenantKey,threadId:record.threadId||record.target.threadId,
     sender:{senderType:'user',openId:actor,tenantKey:tenants.actorTenant||tenants.tenantKey,userId:event.operator?.operator_id?.user_id||'',unionId:event.operator?.operator_id?.union_id||''},messageType:'interactive',createTime:String(receivedAt)};
   if(tenants.tenantKey!==config.tenantKey||(tenants.actorTenant&&tenants.actorTenant!==config.tenantKey)||!await authorize(summary))return background ? { blocked:true } : toast('此轮选择不属于当前身份。');
-  const otherChoice=r=>r.submission&&(r.submission.actor!==actor||r.submission.option!==value.option);
+  const multiStep=Object.hasOwn(steps,record.phase);
+  const step=isStep(record,value.option);
+  const otherChoice=r=>{
+    const pinned=submissionFor(r,value.option);
+    return (pinned&&(pinned.actor!==actor||pinned.option!==value.option))||(step&&r.submission?.accepted&&!pinned?.accepted);
+  };
   const existingChoice=()=>toast('已有其他选择，本次未采用。需要修改请在原话题说明。');
+  const stale=()=>toast('进度已更新，请使用最新卡片。');
+  const alreadySubmitted=()=>toast('已提交，无需重复点击。','success');
+  const skipUnavailable=s=>record.choices[value.option]==='跳过'&&hideSkip(s.phase,s.mode);
   if(enqueue){
+    if(multiStep){
+      const current=await currentCard(runtime,config,record);
+      if(!current)return stale();
+      if(skipUnavailable(current))return toast('本轮热身须实测，无法跳过。');
+    }
     if(otherChoice(record))return existingChoice();
-    if(record.submission?.accepted)return toast('已提交，无需重复点击。','success');
+    if(submissionFor(record,value.option)?.accepted)return alreadySubmitted();
     // Never wait for the execution queue: it may hold an in-flight Feishu patch.
     return enqueue(summary,value,String(value.option));
   }
   const refresh=async r=>{
     await onSubmitted?.();
-    if(r.submission.cardRefreshed)return;
-    const patched=await runtime.appClient.im.v1.message.patch({path:{message_id:r.messageId},data:{content:JSON.stringify(buildDemoStageCard(r))}});
-    if(patched?.code!==0)throw feishuResponseError(patched,'Failed to update Demo choice card');
-    if(background)await writeDurableJson(file(runtime,r.key),{...r,submission:{...r.submission,cardRefreshed:true}});
+    const submission=submissionFor(r,value.option);
+    if(submission.cardRefreshed)return;
+    await patchCard(runtime,r);
+    if(background)await writeDurableJson(file(runtime,r.key),withSubmission(r,value.option,{...submission,cardRefreshed:true}));
   };
   return queue(record.round,async()=>{
-    let r=await readRecord(file(runtime,value.key));
+    let r=normalizeSubmissions(await readRecord(file(runtime,value.key)));
     if(!r)return toast('无法核对原选择卡。');
-    if(otherChoice(r))return existingChoice();
-    if(r.submission?.accepted){
-      if(background)await refresh(r);
-      return toast('已提交，无需重复点击。','success');
+    const pinned=submissionFor(r,value.option);
+    const current=multiStep?await currentCard(runtime,config,r):null;
+    if(multiStep&&!current){
+      // An accepted inbox replay can still finish its durable receipt after the
+      // workflow moves on. New clicks on this card are rejected at ingress.
+      if(background&&pinned?.accepted&&!otherChoice(r)){
+        if(step)await onSubmitted?.();
+        else await refresh(r);
+        return alreadySubmitted();
+      }
+      return stale();
     }
-    const current=await stateFor(config,r.target);const pointer=await readRecord(latest(runtime,r.round));
-    if(!current||pointer?.key!==r.key||current.s.revision!==r.revision||current.s.phase!==r.phase||current.s.paused)return toast('进度已更新，请使用最新卡片。');
+    if(current&&skipUnavailable(current))return toast('本轮热身须实测，无法跳过。');
+    if(otherChoice(r))return existingChoice();
+    if(multiStep)r={...r,mode:current.mode};
+    if(pinned?.accepted){
+      if(background)await refresh(r);
+      return alreadySubmitted();
+    }
+    if(!multiStep&&!await currentCard(runtime,config,r))return stale();
     const label=r.choices[value.option];const text=label==='跳过'?skipText[r.phase]:label;
-    const submission=r.submission||{actor,option:value.option,requestId:`feishu-demo-choice:${r.key}`,text};
-    if(!r.submission){r={...r,submission};await writeDurableJson(file(runtime,r.key),r);}
+    const requestId=multiStep?`feishu-demo-choice:${r.key}:${value.option}`:`feishu-demo-choice:${r.key}`;
+    const submission=pinned||{actor,option:value.option,requestId,text};
+    if(!pinned){r=withSubmission(r,value.option,submission);await writeDurableJson(file(runtime,r.key),r);}
     try{
       const context=await demoWorkflowContext(config,summary);
       if(!context)return toast('本轮已结束，未应用这次选择。');
@@ -144,15 +225,15 @@ export async function handleDemoStageCardAction(runtime,raw,{authorize,submit,en
         sourceContext:{connector:'feishu',sourceRouteId:runtime.config.sourceRouteId||'default',...summary,feishuResponseProtocolVersion:1},
         sourceDelivery:{connector:'feishu',sourceRouteId:runtime.config.sourceRouteId||'default',target:{...r.target,messageId,threadId:r.threadId||r.target.threadId}}}});
       if(result?.ignored||!result?.requestId)return toast('选择未获接纳；请在原话题继续。');
-      r={...r,submission:{...submission,accepted:true}};await writeDurableJson(file(runtime,r.key),r);
+      r=withSubmission(r,value.option,{...submission,accepted:true});await writeDurableJson(file(runtime,r.key),r);
       if(background)await refresh(r);
       else try{await refresh(r);}catch(e){console.warn('[demo-stage-card] card refresh failed:',e.message);}
       return toast('选择已提交。','success');
     }catch(e){
       if(background){
-        if(e.retryable===false&&!r.submission?.accepted){
+        if(e.retryable===false&&!submissionFor(r,value.option)?.accepted){
           // A definite rejection may be corrected; don't unpin an uncertain write.
-          await writeDurableJson(file(runtime,r.key),{...r,submission:null});
+          await writeDurableJson(file(runtime,r.key),withSubmission(r,value.option,null));
           return toast('选择未获接纳；请在原话题继续。');
         }
         throw e;
