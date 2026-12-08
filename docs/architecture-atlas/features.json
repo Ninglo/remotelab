@@ -580,6 +580,7 @@
             "lib/remotelab-http-client.mjs",
             "chat/automation-lineage.mjs",
             "scripts/automation-supervision.mjs",
+            "scripts/plan-schedule-lifecycle-migration.mjs",
             "static/chat/task-center.js",
             "static/chat/i18n.js",
             "templates/chat.html",
