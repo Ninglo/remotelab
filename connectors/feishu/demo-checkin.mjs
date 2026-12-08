@@ -12,12 +12,13 @@ const isTopicRoot = summary => (!summary.rootId || summary.rootId === summary.me
 
 export function normalizeDemoCheckin(value) {
   if (value == null) return null;
-  const {chatId, tenantKey, directory, deskUrl, endsAt} = value;
+  const {chatId, tenantKey, directory, deskUrl, endsAt, workflowEntry} = value;
   const url = new URL(deskUrl);
   if (typeof chatId !== 'string' || !validChat.test(chatId) || !/^[a-zA-Z0-9]+$/.test(tenantKey || '') || typeof directory !== 'string' || !isAbsolute(directory) || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !Number.isFinite(Date.parse(endsAt))) {
     throw new Error('demoCheckin needs an exact group, tenant, absolute state directory, HTTPS desk URL and expiration');
   }
-  return {chatId, tenantKey, directory, deskUrl: url.href, endsAt: Date.parse(endsAt)};
+  if (workflowEntry !== undefined && (typeof workflowEntry !== 'string' || !isAbsolute(workflowEntry) || !/^[\/A-Za-z0-9_.-]+$/.test(workflowEntry))) throw new Error('invalid demo workflow entry');
+  return {chatId, tenantKey, directory, deskUrl: url.href, endsAt: Date.parse(endsAt), workflowEntry};
 }
 
 export function parseDemoCheckin(config, summary, text, now = Date.now()) {
@@ -34,16 +35,35 @@ export function parseDemoCheckin(config, summary, text, now = Date.now()) {
     ? { demoCheckin: true, hasTaskText: false, commands: [] } : null;
 }
 
-export async function registerDemoCheckin(config, summary) {
+function roundIdentity(config, summary) {
   const root = validMessage.test(summary.rootId || '') ? summary.rootId : (!summary.parentId && validMessage.test(summary.messageId || '') ? summary.messageId : '');
   if (!isFeishuTopicChat(summary) || !root) return null;
+  const id = createHash('sha256').update(`${config.tenantKey}\0${config.chatId}\0${root}`).digest('hex').slice(0, 20);
+  return {root,id};
+}
+
+export async function demoWorkflowContext(config, summary, now=Date.now()) {
+  if (!config?.workflowEntry || now >= config.endsAt || summary.chatId !== config.chatId || summary.sender?.tenantKey !== config.tenantKey || summary.sender?.senderType !== 'user' || summary.sender?.isInternal === false) return null;
+  const identity = roundIdentity(config,summary);
+  if (!identity) return null;
+  let record;
+  try { record = JSON.parse(await readFile(join(config.directory,identity.id+'.json'),'utf8')); }
+  catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  if (record.id !== identity.id) return null;
+  const first = record.firstMessageId === summary.messageId;
+  return `【已登记的 Franka Demo 轮次 ${record.id}；${first?'首次接待':'接续原轮次'}】\n先执行 node ${config.workflowEntry} show ${record.id}，读取本轮持久状态；再读同目录 LIVE-WORKFLOW.md。只用此轮 ID，不按用户消息里的轮次编号访问其他轮。正常问题正常回答，不改变阶段；只依据真实已发生的结构化回执记录，不用聊天或猜测代替设备回执。当前模块仅编排、核对、表达，不发送机械臂或录制命令。${first?'先固定欢迎，并说明内机体验；没有真实热身回执不要跳到新任务。':''}`;
+}
+
+export async function registerDemoCheckin(config, summary) {
+  const identity = roundIdentity(config,summary);
+  if (!identity) return null;
+  const {root,id}=identity;
   const thread = [summary.threadId, summary.topicId].find(id => validThread.test(id || ''));
   const url = thread ? new URL('https://applink.feishu.cn/client/thread/open') : new URL('https://applink.feishu.cn/client/message/link');
   if (thread) {
     url.searchParams.set('open_chat_id', summary.chatId);
     url.searchParams.set('open_thread_id', thread);
   } else url.searchParams.set('message_id', root);
-  const id = createHash('sha256').update(`${config.tenantKey}\0${config.chatId}\0${root}`).digest('hex').slice(0, 20);
   const record = {id, createdAt: new Date().toISOString(), topicUrl: url.href, firstMessageId: summary.messageId};
   await mkdir(config.directory, {recursive:true, mode:0o700});
   const dest = join(config.directory, `${id}.json`);

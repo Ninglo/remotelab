@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin } from '../connectors/feishu/demo-checkin.mjs';
+import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin, demoWorkflowContext } from '../connectors/feishu/demo-checkin.mjs';
 
 const directory = await mkdtemp(join(tmpdir(),'feishu-demo-checkin-'));
 try {
@@ -33,6 +33,14 @@ try {
   assert.match(duplicate,new RegExp(original.id));
   assert.doesNotMatch(duplicate,/欢迎来 Franka/);
   assert.deepEqual(Object.keys(original).sort(),['createdAt','firstMessageId','id','topicUrl']);
+  const workflow=Object.assign({},config,{workflowEntry:'/tmp/live-round.mjs'});
+  assert.equal(await demoWorkflowContext(config,child),null);
+  assert.match(await demoWorkflowContext(workflow,root),new RegExp(original.id+'；首次接待'));
+  assert.match(await demoWorkflowContext(workflow,child),new RegExp(original.id+'；接续原轮次'));
+  assert.equal(await demoWorkflowContext(workflow,{...child,chatId:'oc_other'}),null);
+  assert.equal(await demoWorkflowContext(workflow,{...child,sender:{...child.sender,tenantKey:'other'}}),null);
+  assert.equal(await demoWorkflowContext(workflow,{...child,rootId:'om_unregistered'}),null);
+  assert.equal(await demoWorkflowContext(workflow,child,workflow.endsAt),null);
   const separate = await registerDemoCheckin(config,{...root,threadId:'',messageId:'om_other'});
   assert.notEqual(separate.id,original.id);
   assert.match(separate.topicUrl,/message_id=om_other$/);

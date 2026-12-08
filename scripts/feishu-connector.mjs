@@ -14,7 +14,7 @@ import { freezeLargeSourceContext } from '../chat/source-context-pages.mjs';
 import { topicAnnouncementContext } from '../connectors/feishu/group-announcement.mjs';
 import { createProjectMemberSync, normalizeProjectMemberSync } from '../connectors/feishu/project-member-sync.mjs';
 import { buildFeishuTableCard } from '../connectors/feishu/table-card.mjs';
-import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin } from '../connectors/feishu/demo-checkin.mjs';
+import { demoCheckinReply, normalizeDemoCheckin, parseDemoCheckin, registerDemoCheckin, demoWorkflowContext } from '../connectors/feishu/demo-checkin.mjs';
 
 import { startFeishuWorkboards } from '../connectors/feishu/workboard-component.mjs';
 import { defaultFeishuGroupParticipation, normalizeFeishuGroups, resolveFeishuGroupSettings } from '../connectors/feishu/group-settings.mjs';
@@ -1281,6 +1281,8 @@ async function submitRemoteLabRequest(runtime, summary, {
     ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
     ...(runtimeSelection.effort ? { effort: runtimeSelection.effort } : {}),
   };
+  const demoContext = await demoWorkflowContext(runtime.config.demoCheckin, effectiveSummary);
+  if (demoContext) payload.text = demoContext + '\n\n' + payload.text;
   if (effectiveSummary.participationOnce) {
     payload.text = '[本群默认暂停参与。用户已邀请你参加当前讨论，正常处理并接续同一话题；其他未受邀请的讨论保持静默。]\n' + payload.text;
     payload.sourceContext.feishuParticipationMode = 'paused';
@@ -2193,7 +2195,12 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   if (command?.demoCheckin) {
     const checkin = runtime.config.demoCheckin;
     const record = await registerDemoCheckin(checkin, summary);
-    return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, demoCheckinReply(checkin, record, command.hasTaskText, summary.messageId));
+    if (!checkin.workflowEntry || !record || record.firstMessageId !== summary.messageId) {
+      return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, demoCheckinReply(checkin, record, command.hasTaskText, summary.messageId));
+    }
+    // The first greeting uses ordinary topic admission and the original message ID.
+    // A duplicate explicit check-in still returns the original round receipt.
+    command = null;
   }
   if (command?.poolBReset) {
     const enqueue = helpers.queueFeishuReply || queueFeishuReply;

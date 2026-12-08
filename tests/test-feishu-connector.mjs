@@ -153,6 +153,21 @@ const accepted = await handleMessage(runtime, summary, 'test', {
 });
 assert.equal(accepted.sessionId, 'session_test_1');
 
+// Opt-in Demo greeting reaches the ordinary Session admission path exactly like follow-ups.
+{
+  const directory=join(tempHome,'demo-workflow-test');
+  const demoConfig={chatId:'oc_demo',tenantKey:'tenantA',directory,endsAt:Date.now()+60000,deskUrl:'https://test.example/desk',workflowEntry:'/tmp/live-round.mjs'};
+  const demoRuntime={...runtime,config:{...runtime.config,demoCheckin:demoConfig,groups:{oc_demo:{responseMode:'all'}}}};
+  const hello={chatId:'oc_demo',chatType:'topic',chatMode:'topic',groupMessageType:'thread',threadId:'omt_demo',rootId:'om_demoroot',messageType:'text',messageId:'om_demoroot',messageText:'Hello',sender:{senderType:'user',tenantKey:'tenantA',isInternal:true}};
+  const admitted=[];const direct=[];
+  const helpers={enrichSummaryWithChatMetadata:async(_r,s)=>s,submitRemoteLabRequest:async(_r,s)=>{admitted.push(s);return {sessionId:'same-topic-session'};},queueFeishuReply:async(_r,_s,t)=>{direct.push(t); return {ok:true};}};
+  assert.equal((await handleMessage(demoRuntime,hello,'test',helpers)).sessionId,'same-topic-session');
+  assert.equal((await handleMessage(demoRuntime,{...hello,rootId:hello.messageId,parentId:hello.messageId,messageId:'om_q',messageText:'为什么七个关节？'},'test',helpers)).sessionId,'same-topic-session');
+  await handleMessage(demoRuntime,{...hello,rootId:hello.messageId,parentId:hello.messageId,messageId:'om_dup',messageText:'/demo'},'test',helpers);
+  assert.equal(admitted.length,2);assert.equal(direct.length,1);assert.match(direct[0],/已接入 Demo/);
+  console.log('ok - Demo Hello and free question use ordinary topic submission, duplicate only returns receipt');
+}
+
 let mergeForwardSubmissions = 0;
 const mergeForwardRoot = {
   ...summary,
