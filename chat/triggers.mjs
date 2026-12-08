@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalizeLifecycle } from '../lib/automation-lifecycle.mjs';
-import { resolveAutomationParent, reserveAutomationChild, automationParentAllowsDelivery } from './automation-lineage.mjs';
+import { automationParentDeadline, resolveAutomationParent, reserveAutomationChild, automationParentAllowsDelivery } from './automation-lineage.mjs';
 import { automationDeliveryOptions } from './automation-delivery.mjs';
 import { buildAutomationAttribution } from '../lib/automation-attribution.mjs';
 import { prepareAutomationHomeRun } from './automation-home.mjs';
@@ -376,9 +376,12 @@ export async function createTrigger(input = {}, options = {}) {
     ? await resolveAutomationParent(await getSession(input.originSessionId || sourceSessionId), input.originRequestId || input.sourceRequestId,
       { service: options.service }) : null);
   if (parent && !parent.lifecycle) throw Error('Automation parent has no continuation budget configured');
-  const config = input.lifecycle || parent
-    ? normalizeLifecycle(input.lifecycle ? input : { ...input, lifecycle: { owner: parent.lifecycle?.owner,
-      class: 'bounded_wait', agentWake: 'at_time' } }, { now: options.lifecycleNow ?? Date.parse(createdAt), oneTime: true }) : null;
+  const lifecycleInput = !input.lifecycle && parent ? { ...input,
+    lifecycle: { owner: parent.lifecycle.owner, class: 'bounded_wait', agentWake: 'at_time' },
+    lifetime: { ...input.lifetime, endsAt: input.lifetime?.endsAt ?? automationParentDeadline(parent) ?? undefined },
+  } : input;
+  const config = lifecycleInput.lifecycle
+    ? normalizeLifecycle(lifecycleInput, { now: options.lifecycleNow ?? Date.parse(createdAt), oneTime: true }) : null;
   const lineage = parent ? await reserveAutomationChild(parent, id, { ...config, scheduledAt }, { oneTime: true }) : null;
   const enabled = options.paused === true ? false : normalizeBoolean(input.enabled, true);
   const trigger = {

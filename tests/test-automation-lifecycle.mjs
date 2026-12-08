@@ -30,6 +30,13 @@ try {
   await assert.rejects(createRecurringSchedule(base, { admit: true, parent: null }), /lifecycle.owner/);
   assert.throws(() => normalizeLifecycle({ lifecycle: { ...periodicPolicy, reviewDays: 1 } }, { now }), /must be 14/);
   assert.throws(() => normalizeLifecycle({ lifecycle: { ...boundedPolicy, expectedSeconds: undefined }, gate: script }, { now }), /requires/);
+  assert.throws(() => normalizeLifecycle({ lifecycle: { ...boundedPolicy, expectedSeconds: undefined, terminal: 'Done' },
+    gate: script, lifetime: { maxExecutions: 1 } }, { now }), /requires a time limit/);
+  const atTime = { owner, class: 'bounded_wait', agentWake: 'at_time' };
+  const scheduledAt = iso(30_000);
+  assert.throws(() => normalizeLifecycle({ lifecycle: atTime, scheduledAt }, { now, oneTime: true }), /requires a time limit/);
+  assert.equal(normalizeLifecycle({ lifecycle: atTime, scheduledAt, lifetime: { endsAt: iso(60_000) } },
+    { now, oneTime: true }).lifetime.endsAt, iso(60_000));
   const bounded = await createRecurringSchedule({ ...base, gate: script, lifecycle: boundedPolicy }, { now });
   assert.equal(bounded.lifetime.endsAt, iso(180_000));
   const terminal = await createRecurringSchedule({ ...base, lifecycle: { ...boundedPolicy, terminal: 'Fixture complete' },

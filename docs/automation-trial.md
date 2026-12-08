@@ -80,15 +80,15 @@ Agent 创建时使用已接好的入口，不手工拼装一条提前启用的 S
 
 ## 新建自动化的生命周期
 
-交办时填写实际 RemoteLab Person ID、类别、结束条件和 Agent 唤起方式。创建入口核对真实交办人。`agentWake` 填 `cadence`（按时点执行）、`gate_match`（脚本命中）或 `at_time`（一次性执行）。普通真人交办的单次接续由指定时间与一次执行构成终点，仍可直接用 Trigger。Feishu 确认流程里的一次性任务显式填写 `bounded_wait` 与 `at_time`。
+交办时填写实际 RemoteLab Person ID、类别、结束条件和 Agent 唤起方式。创建入口核对真实交办人。`agentWake` 填 `cadence`（按时点执行）、`gate_match`（脚本命中）或 `at_time`（一次性执行）。普通真人交办的单次接续由指定时间与一次执行构成终点，仍可直接用 Trigger。Feishu 确认流程里的一次性任务显式填写 `bounded_wait`、`at_time` 和晚于执行时间的截止。派生的一次性 Trigger 可继承父任务截止。
 
 | 类别 | 创建条件 | 提醒 | 到期未回应 |
 | --- | --- | --- | --- |
-| `bounded_wait` | 给 `lifecycle.until`、`expectedSeconds` 或脚本终态说明 `terminal`。可同时给 `lifetime.maxChecks` 和 `lifetime.maxExecutions` | 时间或任一可量化预算用到一半 | 到首次满足的终态、期限或预算时结束，无续期 |
+| `bounded_wait` | 必须给 `lifecycle.until`、`lifecycle.expectedSeconds` 或 `lifetime.endsAt`。可同时给脚本终态说明 `terminal`、 `lifetime.maxChecks` 和 `lifetime.maxExecutions` | 时间或任一可量化预算用到一半 | 到首次满足的终态、期限或预算时结束，无续期 |
 | `periodic_output` | `reviewDays: 14` | 自启用或上次确认起第 14 天 | 再过 7 天暂停，保留历史。责任人可从卡片或任务中心恢复 |
 | `critical_monitor` | `reviewDays: 28`，填写 `backupOwner`；已有可独立运行的脚本 gate。沿飞书确认入口绑定同一 Bot 上两人的已核私聊身份 | 自启用或上次确认起第 28 天 | 再过 7 天停止新 Agent 唤起，原 gate 继续。使用固定模板通知备份责任人，并在脚本命中或报错时通知责任人与备份 |
 
-`expectedSeconds` 按创建时刻加上预计时长 × 1.5 计算缺省截止。显式 `until` 优先。脚本终态用 `{"trigger":false,"terminal":true}` 表示，由调度本身结束。仅有终态条件而无期限或计数预算时，首次满足终态前没有可计算的中点。补充预计时长或有限预算即可获得中期提醒。
+`expectedSeconds` 按创建时刻加上预计时长 × 1.5 计算缺省截止。显式 `until` 优先。脚本终态用 `{"trigger":false,"terminal":true}` 表示，由调度本身结束。终态说明和计数预算均可提前结束等待，时间上限始终必填。
 
 关键监控责任人在复查卡上可确认已有告警得到处理，或填写继续作为关键监控的理由。普通「确认继续」缺少两类证据时转为 `periodic_output`。完全未回应仍按关键监控降级，保留检测。降级期间按 gate 的 `dedupeKey` 合并连续相同告警，无 key 时，同一连续命中区间发一次。既有在途 Run 按原流程收尾。
 

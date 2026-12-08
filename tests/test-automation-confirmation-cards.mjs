@@ -220,7 +220,7 @@ try {
   const { gate: _gate, ...onceInput } = input;
   onceInput.kind = 'one_time';
   onceInput.scheduledAt = new Date(Date.now() + 3600000).toISOString();
-  onceInput.lifecycle = { owner: 'person_alice', class: 'bounded_wait', agentWake: 'at_time' };
+  onceInput.lifecycle = { owner: 'person_alice', class: 'bounded_wait', agentWake: 'at_time', expectedSeconds: 7200 };
   const once = await propose({ ...onceInput, key: 'once', kind: 'one_time', scheduledAt: new Date(Date.now() + 3600000).toISOString() });
   assert.equal((await getTrigger(once.taskId)).status, 'paused');
   assert.equal((await getTrigger(once.taskId)).model, 'gpt-6.1-sol');

@@ -37,6 +37,12 @@ export function reserveAutomationChild(parent, id, input, options = {}) {
     : reserve(parent, id, input, options);
 }
 
+export function automationParentDeadline(parent) {
+  return earliest(parent.lifetime?.endsAt, parent.lineage?.endsAt, parent.renewal?.expiresAt,
+    parent.lifecycle?.class !== 'bounded_wait' && parent.renewal?.startedAt
+      ? new Date(date(parent.renewal.startedAt) + (parent.lifecycle.reviewDays + 7) * 86400_000).toISOString() : null);
+}
+
 async function reserve(parent, id, input, { oneTime, now = Date.now() } = {}) {
   if (['cancelled', 'paused', 'failed'].includes(parent.status) || parent.renewal?.degradedAt) {
     throw Error('Automation parent is stopped, paused or degraded');
@@ -45,9 +51,7 @@ async function reserve(parent, id, input, { oneTime, now = Date.now() } = {}) {
   if (parent.lifecycle && input.lifecycle?.owner && parent.lifecycle.owner !== input.lifecycle.owner) {
     throw Error('A continuation must inherit its parent owner');
   }
-  const endsAt = earliest(parent.lifetime?.endsAt, parent.lineage?.endsAt, parent.renewal?.expiresAt,
-    parent.lifecycle?.class !== 'bounded_wait' && parent.renewal?.startedAt
-      ? new Date(date(parent.renewal.startedAt) + (parent.lifecycle.reviewDays + 7) * 86400_000).toISOString() : null);
+  const endsAt = automationParentDeadline(parent);
   if (!endsAt || date(endsAt) <= now) throw Error('Automation parent has no remaining time budget');
   if (oneTime && date(input.scheduledAt) >= date(endsAt)) throw Error('Continuation scheduledAt exceeds the parent deadline');
   const lifetime = input.lifetime || {};
