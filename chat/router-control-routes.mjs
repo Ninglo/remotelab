@@ -52,7 +52,7 @@ import { PERSONAL_ANTIGRAVITY_TOOL } from './personal-antigravity.mjs';
 import { getPublicKey, addSubscription } from './push.mjs';
 import { getAutomationResourceSnapshot } from './automation-resources.mjs';
 import { backfillBootstrapSessions } from './bootstrap-sessions.mjs';
-import { createSessionDetail } from './session-api-shapes.mjs';
+import { createSessionDetail, feishuAdmissionSession } from './session-api-shapes.mjs';
 import { findSessionMeta } from './session-meta-store.mjs';
 import { normalizeSessionEntryMode } from './session-entry-mode.mjs';
 import { isQuickSession } from '../lib/quick-session-profile.mjs';
@@ -825,11 +825,7 @@ export async function handleControlRoutes({
       // A bound Feishu input only needs these metadata fields before submission.
       // Do not include history, run projections, or browser connector state.
       const admissionSession = payload.includeFeishuAdmission === true && authSession?.authKind === 'service'
-        && session?.conversation?.connector === 'feishu' ? {
-          id: session.id, systemPrompt: session.systemPrompt || '',
-          executionProfile: session.executionProfile,
-          privateConversationStart: session.privateConversationStart,
-        } : null;
+        && session?.conversation?.connector === 'feishu' ? feishuAdmissionSession(session) : null;
       writeJson(res, 200, { sessionId: session?.id || continuation?.sessionId || null,
         ...(admissionSession ? { admissionSession } : {}),
         ...(continuation ? { continuationRunId: continuation.continuationRunId, threadOriginRunId: continuation.threadOriginRunId } : {}),

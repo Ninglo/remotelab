@@ -1,5 +1,14 @@
 import { progressPolicyForRun } from '../lib/session-progress-policy.mjs';
 
+// Feishu prepares the raw user text according to the tool bound to the topic.
+export function feishuAdmissionSession(session) {
+  return {
+    id: session.id, systemPrompt: session.systemPrompt || '',
+    tool: session.feishuRuntimeSelection?.tool || session.tool,
+    executionProfile: session.executionProfile, privateConversationStart: session.privateConversationStart,
+  };
+}
+
 function cloneJson(value) {
   if (value === null || value === undefined) return value;
   return JSON.parse(JSON.stringify(value));

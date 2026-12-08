@@ -103,7 +103,7 @@ try {
       if (request.url === '/api/session-conversations/resolve') {
         assert.equal(body.includeFeishuAdmission, true);
         response.end(JSON.stringify({ sessionId: 'bound-fixture', ...(bindingMode === 'metadata'
-          ? { admissionSession: { id: 'bound-fixture', systemPrompt: boundSystemPrompt } } : {}) }));
+          ? { admissionSession: { id: 'bound-fixture', tool: 'agy-us', systemPrompt: boundSystemPrompt } } : {}) }));
         return;
       }
       if (request.method === 'GET' && request.url === '/api/sessions/bound-fixture') {
@@ -111,6 +111,10 @@ try {
         return;
       }
       if (request.url === '/api/sessions/bound-fixture/messages') {
+        if (bindingMode === 'metadata') {
+          assert.equal(body.text, base.messageText);
+          assert.equal(body.sourceContext.agyUsText, base.messageText);
+        }
         response.statusCode = 202;
         response.end(JSON.stringify({ response: { id: body.requestId }, run: { id: 'bound-run' } }));
         return;

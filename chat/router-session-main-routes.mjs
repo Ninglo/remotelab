@@ -14,7 +14,7 @@ import { getAuthReadSnapshot, SYSTEM_IDENTITY_ID, SYSTEM_PERSON_ID } from '../li
 import { readBody } from '../lib/utils.mjs';
 import { appendEvent, findLatestUserMessage, getHistorySnapshot, readEventBody } from './history.mjs';
 import { messageEvent } from './normalizer.mjs';
-import { createSessionDetail, createSessionListItem } from './session-api-shapes.mjs';
+import { createSessionDetail, createSessionListItem, feishuAdmissionSession } from './session-api-shapes.mjs';
 import { getRun, getRunManifest } from './runs.mjs';
 import { buildEventBlockEvents, buildSessionDisplayEvents } from './session-display-events.mjs';
 import { clampGuestSessionFolder } from './session-folder.mjs';
@@ -780,8 +780,7 @@ export async function handleSessionMainRoutes({
         && sourceId === 'feishu' && payload.conversation?.connector === 'feishu' && !initialWelcomeMessage;
       let session = await createSession(effectiveFolder, effectiveTool, name || '', { ...createOptions, feishuAdmissionOnly });
       if (feishuAdmissionOnly) {
-        const { id, systemPrompt, executionProfile, privateConversationStart } = session;
-        writeJson(res, 201, { session: { id, systemPrompt, executionProfile, privateConversationStart } });
+        writeJson(res, 201, { session: feishuAdmissionSession(session) });
         return true;
       }
       if (initialWelcomeMessage) {

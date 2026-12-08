@@ -72,7 +72,7 @@ try {
   const admissionRequest = { conversation: feishuPrivate, includeFeishuAdmission: true };
   const serviceResolution = await call('service', resolveRoute, 'POST', admissionRequest);
   assert.equal(serviceResolution.status, 200);
-  assert.deepEqual(serviceResolution.data.admissionSession, { id: ids.a, systemPrompt: 'fixture system prompt', executionProfile: 'quick', privateConversationStart: privateStart });
+  assert.deepEqual(serviceResolution.data.admissionSession, { id: ids.a, tool: 'codex', systemPrompt: 'fixture system prompt', executionProfile: 'quick', privateConversationStart: privateStart });
   assert.equal((await call('service', resolveRoute, 'POST', { conversation: feishuPrivate })).data.admissionSession, undefined);
   assert.equal((await call('admin', resolveRoute, 'POST', admissionRequest)).data.admissionSession, undefined);
   assert.equal((await call('b', resolveRoute, 'POST', admissionRequest)).status, 403);
@@ -81,7 +81,7 @@ try {
     systemPrompt: 'fixture connector prompt', feishuAdmissionOnly: true };
   const admissionCreated = await call('service', '/api/sessions', 'POST', admissionCreate);
   assert.equal(admissionCreated.status, 201);
-  assert.deepEqual(admissionCreated.data.session, { id: admissionCreated.data.session.id, systemPrompt: 'fixture connector prompt' });
+  assert.deepEqual(admissionCreated.data.session, { id: admissionCreated.data.session.id, tool: 'codex', systemPrompt: 'fixture connector prompt' });
   assert.equal((await call('a', '/api/sessions', 'POST', admissionCreate)).status, 403);
   assert.equal((await call('service', `/api/sessions/${admissionCreated.data.session.id}`)).data.session.id, admissionCreated.data.session.id);
   const wrongBot = { ...feishuPrivate, sourceRouteId: 'other-bot' };
