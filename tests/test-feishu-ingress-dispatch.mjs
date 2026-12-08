@@ -231,12 +231,12 @@ try {
     assert.deepEqual(admissionCalls, [['POST', '/api/session-conversations/resolve'], ['POST', '/api/sessions/bound-fixture/messages']],
       'bound topics no longer read the entire Session before submitting to the model');
     admissionCalls.length = 0;
-    const unsupported = await handleMessage(httpRuntime, { ...boundSummary, messageId: 'image-followup',
+    const missingAttachment = await handleMessage(httpRuntime, { ...boundSummary, messageId: 'image-followup',
       messageType: 'post', imageKeys: ['fixture-image'], messageText: '[image] can you read this?' }, 'test', {
       queueFeishuReply: async (_runtime, summary, text) => ({ text, threadId: summary.threadId }),
     });
-    assert.match(unsupported.text, /只支持纯文本/);
-    assert.equal(unsupported.threadId, boundSummary.threadId);
+    assert.match(missingAttachment.text, /附件读取失败/);
+    assert.equal(missingAttachment.threadId, boundSummary.threadId);
     assert.ok(!admissionCalls.some(([, path]) => path.endsWith('/messages')));
     admissionCalls.length = 0;
     bindingMode = 'legacy';

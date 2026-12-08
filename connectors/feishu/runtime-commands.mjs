@@ -35,7 +35,7 @@ const HELP = [
   '/thread [修饰参数] 正文 — 从主线新建 Thread Session 并在线程中回复',
   '/quick 正文 — 在当前新主线或新话题创建 Quick Session；回复位置遵循聊天拓扑',
   '/sota 正文 — 使用 SOTA 档位执行任务；已有 Standard Session 切换为 SOTA，回复位置遵循聊天拓扑',
-  '/agy-us 正文 — 使用 US Antigravity 处理纯文本，同一话题可继续对话',
+  '/agy-us 正文 — 使用 US Antigravity 处理文字、图片和文件，同一话题可继续对话',
   '/claude 正文 — 使用 Claude Code、Opus 5.5、high 执行任务；当前 Standard Session 后续继续使用此配置，回复位置遵循聊天拓扑',
   '/help — 查看命令',
 ].join('\n');

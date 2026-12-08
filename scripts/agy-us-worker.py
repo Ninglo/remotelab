@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""US-side entry for the shared, text-only Antigravity CLI."""
+"""US-side entry for the shared Antigravity CLI."""
 import fcntl
 import hashlib
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path.home() / ".local/share/remotelab-agy-us"
 MODEL = "gemini-4-hydrogen-high"
 
 
-def invocation(profile, text, model, conversation):
+def invocation(profile, text, model, conversation, uploads=None):
     binary = Path.home() / ".local/bin/agy"
     login = Path.home() / ".gemini/antigravity-cli/antigravity-oauth-token"
     config = profile / ".gemini/antigravity-cli"
@@ -29,8 +31,15 @@ def invocation(profile, text, model, conversation):
     # commands, access the station, or open another conversation's files.
     args = ["/usr/bin/setpriv", "--no-new-privs", "--landlock-access", "fs"]
 
+    deny = ["command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)",
+            "execute_url(*)", "download_url(*)", "mcp(*)"]
+    allow = []
+
     def grant(path, rights):
         args.extend(["--landlock-rule", f"path-beneath:{rights}:{path}"])
+        # The binary needs libraries, profile and login; its model must not read them.
+        if uploads and "read-file" in rights:
+            deny.append(f"read_file({path})")
 
     grant(profile, "read-file,read-dir,write-file,make-dir,make-reg,remove-dir,remove-file,truncate,refer,make-sock")
     for path in ("/usr/lib", "/usr/share/zoneinfo", "/etc/ssl/certs", "/etc/pki"):
@@ -42,25 +51,57 @@ def invocation(profile, text, model, conversation):
     grant("/dev/null", "read-file,write-file")
     grant(binary, "read-file,execute")
     grant("/lib64/ld-linux-x86-64.so.2", "read-file,execute")
-    deny = ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)",
-            "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"]
-    settings = {"permissions": {"deny": deny, "allow": [], "ask": []}, "toolPermission": "strict",
+    if uploads:
+        args.extend(["--landlock-rule", f"path-beneath:read-file,read-dir:{uploads}"])
+        allow.append(f"read_file({uploads})")
+    else:
+        deny.append("read_file(*)")
+    settings = {"permissions": {"deny": deny, "allow": allow, "ask": []},
+                "toolPermission": "request-review" if uploads else "strict",
                 "allowNonWorkspaceAccess": False, "useG1Credits": False}
     args.extend([str(binary), "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings),
                  "--model", model, "--output-format", "stream-json", "--print-timeout", "180s"])
+    if uploads:
+        args.extend(["--add-dir", str(uploads)])
     if conversation:
         args.extend(["--conversation", conversation])
     args.append("--print=" + text)
     return args, work, {"HOME": str(profile), "TMPDIR": str(tmp), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 
 
-def run(item):
+def receive_attachments(headers, stream, staging):
+    files = []
+    for i, header in enumerate(headers):
+        name, size = header["name"], header["size"]
+        if not isinstance(name, str) or type(size) is not int or size < 0:
+            raise ValueError("invalid attachment metadata")
+        extension = Path(name).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,10}", extension):
+            extension = mimetypes.guess_extension(header.get("mimeType") or "") or ".bin"
+        path = staging / str(i)
+        remaining = size
+        digest = hashlib.sha256()
+        with path.open("xb") as out:
+            while remaining:
+                chunk = stream.read(min(remaining, 256 * 1024))
+                if not chunk:
+                    raise ValueError("incomplete attachment")
+                remaining -= len(chunk)
+                out.write(chunk)
+                digest.update(chunk)
+        files.append((path, digest.hexdigest() + extension, name))
+    if stream.read(1):
+        raise ValueError("unexpected data after attachments")
+    return files
+
+
+def run(item, stream):
     for key in ("scope", "request"):
         if not re.fullmatch(r"[0-9a-f]{64}", item.get(key, "")):
             raise ValueError("invalid US conversation scope")
     text = item["text"]
     model = item.get("model") or MODEL
-    if model != MODEL or not isinstance(text, str) or not text.strip() or "\0" in text:
+    if model != MODEL or not isinstance(text, str) or (not text.strip() and not item.get("attachments")) or "\0" in text:
         raise ValueError("unsupported US Antigravity input")
     directory = ROOT / "threads" / item["scope"]
     directory.mkdir(parents=True, exist_ok=True)
@@ -69,8 +110,13 @@ def run(item):
     pending = receipt.with_suffix(".pending")
     pointer = directory / "conversation"
     digest = hashlib.sha256(text.encode()).hexdigest()
-    with (directory / "lock").open("a") as lock:
+    uploads = directory / "attachments"
+    with (directory / "lock").open("a") as lock, tempfile.TemporaryDirectory(dir=directory) as staging:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        files = receive_attachments(item.get("attachments", []), stream, Path(staging))
+        if files:
+            identities = [[filename, name] for _, filename, name in files]
+            digest = hashlib.sha256(json.dumps([text, identities], ensure_ascii=False).encode()).hexdigest()
         if receipt.exists():
             with receipt.open() as saved:
                 header = json.loads(saved.readline())
@@ -82,7 +128,15 @@ def run(item):
         if pending.exists():
             raise ValueError("US 已接收此请求，未取得完整回执，未重复提交。")
         conversation = pointer.read_text().strip() if item["resume"] and pointer.exists() else None
-        args, work, env = invocation(profile, text, model, conversation)
+        if files:
+            uploads.mkdir(exist_ok=True)
+            references = []
+            for path, filename, name in files:
+                target = uploads / filename
+                path.replace(target)
+                references.append({"name": name, "path": str(target)})
+            text += "\n\n[User attachments]\n" + json.dumps(references, ensure_ascii=False)
+        args, work, env = invocation(profile, text, model, conversation, uploads if uploads.is_dir() else None)
         with pending.open("x") as log:
             def emit(event):
                 line = json.dumps(event, ensure_ascii=False)
@@ -123,7 +177,8 @@ def run(item):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        run(json.load(sys.stdin))
+        stream = sys.stdin.buffer
+        run(json.loads(stream.readline()), stream)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

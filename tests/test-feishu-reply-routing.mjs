@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -304,6 +305,22 @@ try {
     { addProcessingReaction: async () => null });
   assert.equal(us.sessionId, same.sessionId);
   assert.equal(submitted.at(-1).body.sourceContext.agyUsText, '再算一次');
+
+  const bytes = Buffer.from('fixture image');
+  const withImage = { ...runtime, appClient: { im: { v1: { messageResource: { get: async () => ({
+    headers: { 'content-type': 'image/png' }, getReadableStream: () => Readable.from([bytes]),
+  }) } } } }, publishRemoteLabAsset: async ({ body }) => {
+    for await (const chunk of body) assert.deepEqual(chunk, bytes);
+    return { id: 'fasset_test', mimeType: 'image/png', originalName: 'photo.png' };
+  } };
+  // A leading image followed by the shortcut on its own is a task, even with no caption.
+  const imageRoot = await handleMessage(withImage, { ...agyRoot, threadId: 'agy-image-thread', messageId: 'agy-image',
+    messageType: 'post', messageText: '[image] /agy-us',
+    rawContent: JSON.stringify({ zh_cn: { content: [[{ tag: 'img', image_key: 'photo' }, { tag: 'text', text: '/agy-us' }]] } }),
+  }, 'test');
+  assert.equal(sessions.find(s => s.id === imageRoot.sessionId).tool, 'agy-us');
+  assert.equal(submitted.at(-1).body.sourceContext.agyUsText, '');
+  assert.equal(submitted.at(-1).body.attachments[0].assetId, 'fasset_test');
 
   console.log('ok - chat-style topology and Quick execution profile remain independent');
 } finally {

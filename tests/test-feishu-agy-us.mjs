@@ -20,8 +20,13 @@ const transport = join(home, 'ssh.cjs');
 await writeFile(transport, `(async () => {
   const assert = require('node:assert/strict');
   assert.equal(process.argv[2], 'exec python3 -I ~/.local/share/remotelab-agy-us/worker.py');
-  let raw = ''; for await (const chunk of process.stdin) raw += chunk;
-  const { text, resume, scope } = JSON.parse(raw);
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const raw = Buffer.concat(chunks);
+  const end = raw.indexOf(10);
+  const { text, resume, scope, attachments = [] } = JSON.parse(raw.subarray(0, end));
+  assert.deepEqual(attachments, resume ? [{ name:'fixture.bin', mimeType:'application/octet-stream', size:5 }] : []);
+  assert.deepEqual(raw.subarray(end + 1), Buffer.from(resume ? [0, 10, 255, 0, 42] : []));
   assert.match(scope, /^[a-f0-9]{64}$/);
   const id = scope.slice(0, 32);
   assert.equal(text, resume ? '再问一次' : " --model literal\\n/claude\\n  ");
@@ -44,7 +49,9 @@ try {
     const options = { requestId:'feishu:' + id, tool:'agy-us', model, feishuConnectorAuthenticated:true, sourceDelivery:origin,
       sourceContext: { connector:'feishu', sourceRouteId:'bot', messageId:id, messageType:'text', chatId:'g',
         sender:{ senderType:'user', openId:'test-user' }, agyUsText:body } };
-    const admitted = await manager.sendMessage(session.id, body, [], options);
+    const files = id === 'two' ? [{ originalName:'fixture.bin', mimeType:'application/octet-stream',
+      data:Buffer.from([0, 10, 255, 0, 42]).toString('base64') }] : [];
+    const admitted = await manager.sendMessage(session.id, body, files, options);
     const deadline = Date.now() + 25000;
     let delay = 250, record;
     do {

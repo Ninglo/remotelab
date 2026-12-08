@@ -526,9 +526,10 @@ Use `/agy-us hello zhangyu! calculate 1+1` to send the text after the first
 separator directly to the shared US Antigravity CLI. The selected Standard
 Session keeps this client for follow-ups. Native conversation history is scoped
 to the original sender, bot, chat and Session. Separate topics start fresh.
-The command accepts text, including multiline prompts. When a follow-up includes
-a picture or attachment, the bot explains the text-only limit in the same topic.
-Send a text reply there to continue the existing US conversation. The run records
+Send text, screenshots or files in the command or in a follow-up. The connector
+uses the same session attachment store as Claude and forwards the current
+message's files over the US transport. When a resource download fails, the bot
+asks for the attachment again before submitting the turn. The run records
 the US input digest, conversation ID and public CLI events. Feishu returns the
 final Gemini response to the originating conversation. US failures appear on that
 request. See [instance setup](#configure-us-antigravity) to enable the command.
@@ -1583,7 +1584,7 @@ Use an existing approved US shared Antigravity login and its pinned SSH transpor
 Install `scripts/agy-us-worker.py` as `~/.local/share/remotelab-agy-us/worker.py` on
 that Linux host. The worker uses the signed-in `~/.local/bin/agy` and util-linux
 `setpriv` with Landlock support. It runs Gemini 4 Hydrogen High in a separate
-text-only profile per origin with no station tools. The model must be available
+profile per origin. The native client can read files uploaded in that scope. The model must be available
 to that US account. Keep credentials on the US machine.
 
 In the instance config directory, set `agy-us.json` to an object with a
@@ -1597,8 +1598,9 @@ installed script path.
 {"id":"agy-us","name":"US Antigravity","command":"/path/to/remotelab/scripts/agy-us.mjs","runtimeFamily":"antigravity-stream-json","inputMode":"batch","promptMode":"bare-user","models":["gemini-4-hydrogen-high"]}
 ```
 
-The executable verifies the authenticated Feishu request and sends a JSON envelope
-to the fixed worker over stdin. Keep the source's existing sharing scope. The
+The executable verifies the authenticated Feishu request and streams a one-line JSON header
+and the exact attachment bytes to the fixed worker over stdin. The worker stores
+content-addressed, read-only inputs alongside that sender’s conversation profile. Keep the source's existing sharing scope. The
 worker replays the receipt for a duplicate completed input. An interrupted input
 with uncertain execution returns an error. Verify two consecutive turns against
 the same native conversation ID. To deactivate, remove only this tool entry.
