@@ -12,9 +12,14 @@ from contextlib import contextmanager
 
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 ROLLOUT = re.compile(r'rollout-(?:.*?-)?(' + UUID + r')(?:_' + UUID + r')?\.jsonl(?:\.zst)?')
-CLAUDE_PATH = re.compile(r'([A-Za-z0-9_.-]+)/(' + UUID + r')\.jsonl')
 CLAUDE_SYNTHETIC = re.compile(r'<(?:local-command-[\w-]+|command-(?:name|message|args)|system-reminder|task-notification|bash-(?:input|stdout|stderr))\b', re.I)
-CLAUDE_CREDENTIAL = re.compile(r'(?i)\b(?:sk-[a-z0-9_-]{12,}|(?:anthropic_(?:api_key|auth_token)|authorization|api[-_ ]?key|SS\s*SaiCode(?:\s+Key)?)["\x27]?\s*[:=]\s*["\x27]?(?:bearer\s+)?[^\s"\x27]{8,})')
+CODEX_SYNTHETIC = re.compile(r'^\s*(?:# AGENTS\.md instructions\b|<(?:environment_context|user_shell_command|system-reminder|tool_result)\b)', re.I)
+CREDENTIAL = re.compile(
+    r'(?i)\b(?:sk-[a-z0-9_-]{12,}|gh[opurs]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}'
+    r'|xox[baprs]-[a-z0-9-]{12,}|AKIA[A-Z0-9]{16}|Bearer\s+[a-z0-9._~+/-]{16,}'
+    r'|(?:[a-z0-9]+_)*(?:api[_ -]?key|auth[_ -]?token|access[_ -]?token|client[_ -]?secret'
+    r'|secret[_ -]?key|authorization|password|SS\s*SaiCode(?:\s+Key)?)["\x27]?\s*[:=]\s*["\x27]?'
+    r'(?:bearer\s+)?[^\s"\x27]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----')
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 TRAVERSE = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -87,7 +92,7 @@ def titles(root, uid, limit, gaps):
                     raise Gap('title-index-unavailable')
                 row = json.loads(data)
                 if isinstance(row, dict) and re.fullmatch(UUID, str(row.get('id', ''))) and isinstance(row.get('thread_name'), str):
-                    result[row['id']] = row['thread_name'][:240]
+                    result[row['id']] = safe_title(row['thread_name'])
     except FileNotFoundError:
         pass
     except (OSError, Gap, ValueError, RecursionError):
@@ -143,32 +148,40 @@ def codex_inventory(home, uid, limit):
 
 
 def claude_inventory(home, uid):
-    candidates, gaps = [], set()
+    candidates, gaps = {}, set()
     try:
-        with beneath(home, ('.claudemuka', 'index-v1'), DIR, uid) as registry:
-            for marker in sorted(os.listdir(registry)):
-                if not re.fullmatch(UUID, marker):
+        prefix = ('.claudemuka', 'sessions', 'projects')
+        with beneath(home, prefix, DIR, uid) as projects:
+            for project in os.listdir(projects):
+                if not re.fullmatch(r'[A-Za-z0-9_.-]+', project):
                     continue
                 try:
-                    with opened(registry, marker, FILE, uid) as record:
-                        relative = os.read(record, 1024).decode('ascii').rstrip('\n')
-                    match = CLAUDE_PATH.fullmatch(relative)
-                    if not match or match[2] != marker or match[1] in ('.', '..'):
-                        raise Gap('invalid-claudemuka-registry')
-                    path = ('.claudemuka', 'sessions', 'projects', *relative.split('/'))
-                    with beneath(home, path, FILE, uid) as fd:
-                        candidates.append(dict(path=path, threadId='claudemuka:' + marker, archived=False,
-                                               indexTitle='', **file_stamp(os.fstat(fd))))
-                except FileNotFoundError:
-                    # Claude records SessionStart before creating a transcript.
-                    continue
-                except (OSError, Gap, ValueError):
-                    gaps.add('claudemuka-transcript-unavailable')
+                    with opened(projects, project, DIR, uid) as folder:
+                        with os.scandir(folder) as entries:
+                            for entry in entries:
+                                if not re.fullmatch(UUID + r'\.jsonl', entry.name):
+                                    continue
+                                info = entry.stat(follow_symlinks=False)
+                                if info.st_uid != uid or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                    gaps.add('unsafe-claudemuka-transcript')
+                                    continue
+                                path = (*prefix, project, entry.name)
+                                thread_id = 'claudemuka:' + entry.name.removesuffix('.jsonl')
+                                key = (info.st_mtime_ns, path)
+                                if thread_id not in candidates or key > candidates[thread_id][0]:
+                                    candidates[thread_id] = (key, dict(path=path, threadId=thread_id, archived=False,
+                                                                      indexTitle='', **file_stamp(info)))
+                except (OSError, Gap):
+                    gaps.add('claudemuka-project-unavailable')
     except FileNotFoundError:
         pass
     except (OSError, Gap):
-        gaps.add('claudemuka-registry-unavailable')
-    return candidates, sorted(gaps)
+        gaps.add('claudemuka-projects-unavailable')
+    return [value[1] for _, value in sorted(candidates.items())], sorted(gaps)
+
+
+def safe_title(text):
+    return '' if CREDENTIAL.search(text) else text
 
 
 def claude_message(row, native_id):
@@ -189,7 +202,7 @@ def claude_message(row, native_id):
     text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and part.get('type') == 'text'
                      and isinstance(part.get('text'), str)
                      and not CLAUDE_SYNTHETIC.search(part['text'])
-                     and not CLAUDE_CREDENTIAL.search(part['text']))
+                     and not CREDENTIAL.search(part['text']))
     return role, text
 
 
@@ -254,7 +267,7 @@ def record_lines(source, candidate, prior, limit, compressed):
             break
         if len(line) > remaining:
             raise Gap('rollout-too-large' if compressed else 'rollout-changed')
-        if len(line) >= MAX_LINE and not line.endswith(b'\n') and (compressed or len(line) < remaining):
+        if len(line) > MAX_LINE or (len(line) == MAX_LINE and not line.endswith(b'\n') and len(line) < remaining):
             raise Gap('rollout-line-too-large')
         terminated = line.endswith(b'\n')
         try:
@@ -290,7 +303,7 @@ def record_lines(source, candidate, prior, limit, compressed):
                 if payload.get('id') and payload['id'] != candidate['threadId']:
                     raise Gap('thread-id-mismatch')
                 cwd = string(payload.get('cwd'))
-                metadata = dict(cwd=cwd, title=string(payload.get('title'))[:240])
+                metadata = dict(cwd=cwd, title=safe_title(string(payload.get('title'))))
                 seen_meta = True
             latest = max(latest, timestamp)
             role = payload.get('role')
@@ -299,7 +312,10 @@ def record_lines(source, candidate, prior, limit, compressed):
             parts = payload.get('content')
             if not isinstance(parts, list):
                 raise Gap('invalid-message')
-            text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str))
+            accepted_types = ('input_text', 'text', None) if role == 'user' else ('output_text', 'text', None)
+            text = '\n'.join(part['text'] for part in parts if isinstance(part, dict)
+                             and part.get('type') in accepted_types and isinstance(part.get('text'), str)
+                             and not CODEX_SYNTHETIC.search(part['text']) and not CREDENTIAL.search(part['text']))
         if text.strip():
             latest = max(latest, timestamp)
             text_bytes += len(text.encode('utf-8'))

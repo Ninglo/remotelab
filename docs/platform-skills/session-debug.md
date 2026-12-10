@@ -8,6 +8,11 @@ Default behavior:
 - Keep the investigation scoped to the target session or run.
 - Report the concrete state, blocker, and next repair step.
 
+For a request-scoped API read from a runtime, `remotelab api` forwards its
+current Session and Request IDs when present. Keep both IDs from the same
+accepted input. The server verifies source attribution for [SG conversation
+search](sg-codex-content.md).
+
 ## Response time
 
 For ordinary "how fast are replies now?" questions, use `remotelab response-time --json`.

@@ -1,6 +1,6 @@
-import { CLAUDEMUKA_PREFIX } from '../lib/sg-codex-content-store.mjs';
+import { CLAUDEMUKA_PREFIX, SG_CODEX_COMPANY_TENANT } from '../lib/sg-codex-content-store.mjs';
 import { canReferenceOwnSession, hrBrowserRestricted, sessionAccessFilter } from './session-access.mjs';
-import { getAuthReadSnapshot } from '../lib/auth-config.mjs';
+import { findIdentity, findPerson, getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +14,7 @@ import { loadSessionsMeta } from './session-meta-store.mjs';
 import { sessionReferenceOwner, sgCodexReferences } from './sg-codex-references.mjs';
 import { feishuSearchGroup, sameSearchGroup, searchSgCodexContent } from './sg-codex-content-search.mjs';
 import { loadReferenceContentFilter } from './request-access-guard.mjs';
+import { requests } from './requests.mjs';
 
 const VERSION = 3;
 const STOP_WORDS = new Set('the a an is are was were to of for in on and or with me my please find session sessions 帮我 找到 查找 相关 关于 之前 现在 一个 一下 会话 历史 记录 请问 能否 怎么 如何'.split(' '));
@@ -75,6 +76,15 @@ function privateChatKey(session) {
   return chatId && tenant ? JSON.stringify([route, tenant, chatId]) : '';
 }
 
+function companyFeishuSource(options, tenant, group, privateKey) {
+  const source = options?.sourceContext;
+  const sender = source?.sender;
+  if (!options?.feishuConnectorAuthenticated || source?.connector !== 'feishu'
+      || source.tenantKey !== tenant || sender?.tenantKey !== tenant || sender.senderType !== 'user') return false;
+  if (group) return sameSearchGroup(group, feishuSearchGroup({ sourceContext: source }));
+  return Boolean(privateKey && privateKey === privateChatKey({ sourceContext: source }));
+}
+
 async function mapConcurrent(items, concurrency, fn) {
   let cursor = 0;
   const results = new Array(items.length);
@@ -99,6 +109,9 @@ export function createSessionLogSearch({
   caseHref = id => buildLangSmithCaseNavigationHref(id, { requireAbsolute: true }),
   codexReferences = sgCodexReferences,
   codexContent = searchSgCodexContent,
+  companyTenant = SG_CODEX_COMPANY_TENANT,
+  authDirectory = getAuthReadSnapshot,
+  readSourceRequest = requests.byRequest,
 } = {}) {
   const cache = new ByteBudgetCache(cacheBudgetBytes('REMOTELAB_SESSION_SEARCH_CACHE_MIB', 64),
     entry => entry.estimatedBytes);
@@ -222,7 +235,7 @@ export function createSessionLogSearch({
   }
 
   return async function search(query, { scope = 'all', sessionId = '', authSession = null,
-    excludeRequestId, allowContent = () => true, sourceSessionId = '' } = {}) {
+    excludeRequestId, allowContent = () => true, sourceSessionId = '', sourceRequestId = '' } = {}) {
     const text = String(query || '').trim();
     if (!text || text.length > 1000) {
       const error = new Error('Search query must contain 1–1000 characters');
@@ -236,7 +249,7 @@ export function createSessionLogSearch({
     if (personalContext && (!authSession?.personId || authSession.authKind === 'service' || hrBrowserRestricted(authSession))) {
       throw Object.assign(new Error('当前账号无法引用会话历史。'), { statusCode: 403 });
     }
-    const document = getAuthReadSnapshot();
+    const document = authDirectory();
     const visible = personalContext ? session => canReferenceOwnSession(authSession, session, document)
       : authSession ? sessionAccessFilter(authSession, document) : () => true;
     const listed = await list();
@@ -275,8 +288,8 @@ export function createSessionLogSearch({
     if (!tokens.length) return { sessions: [], incomplete: false, ...coverage };
     const chatOwner = scope === 'private-chat' ? sessionReferenceOwner(all.find(session => session.id === sessionId), document) : null;
     // A service caller must be the runtime of this private chat; a person must own it.
-    const codexOwner = personalContext ? authSession : chatOwner && (!authSession
-      || (authSession.authKind === 'service' ? sourceSessionId === sessionId : authSession.personId === chatOwner.personId))
+    const codexOwner = personalContext ? authSession : chatOwner && authSession
+      && (authSession.authKind === 'service' ? sourceSessionId === sessionId : authSession.personId === chatOwner.personId)
       ? chatOwner : null;
     const tokenSet = new Set(tokens);
     const global = scope === 'all' && !group;
@@ -285,22 +298,33 @@ export function createSessionLogSearch({
       && !originSession.sourceContext?.connector && !originSession.internalRole && !originSession.groupFeed
       ? sessionReferenceOwner(originSession, document) : null;
     const codexPrincipal = ownBrowserHistory ? authSession : webRuntimeOwner || codexOwner;
-    const codex = codexContent({ principal: codexPrincipal, group, global: ownBrowserHistory, allowContent,
+    const directMember = global && authSession?.authKind !== 'service' && findPerson(document, authSession?.personId);
+    const runtimeOptions = companyTenant && originSession && sourceRequestId
+      ? (await readSourceRequest(originSession.id, sourceRequestId).catch(() => null))?.options : null;
+    const privateSource = !group && !originSession?.internalRole && (global || codexOwner)
+      ? privateChatKey(originSession) : '';
+    const feishuMember = companyTenant && companyFeishuSource(runtimeOptions, companyTenant, group, privateSource);
+    const runtimeMember = webRuntimeOwner && !runtimeOptions?.sourceContext?.connector
+      && findIdentity(document, runtimeOptions?.initiatedByIdentityId)?.person.id === webRuntimeOwner.personId;
+    const contentGroup = !companyTenant || feishuMember ? group : null;
+    const codex = codexContent({ principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory, allowContent,
+      companyReader: Boolean(directMember || runtimeMember || (privateSource && feishuMember)), personalOnly: personalContext,
       match: row => {
         const titleHits = matchingTerms(row.title, tokenSet).size;
         const hits = row.segments.map(segment => ({ segment, hits: matchingTerms(segment.text, tokenSet).size }))
           .filter(item => item.hits).sort((a, b) => b.hits - a.hits || b.segment.seq - a.segment.seq);
         if (!titleHits && !hits.length) return null;
-        const chosen = hits.length ? hits.slice(0, 3).map(item => item.segment) : row.segments.slice(0, 1);
-        const matches = chosen.map(({ seq, role, timestamp, text: body }) => ({
-          seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
-        }));
-        const claude = row.source === 'claudemuka';
-        const id = claude ? row.threadId.slice(CLAUDEMUKA_PREFIX.length) : row.threadId;
-        return { score: titleHits * 3 + (hits[0]?.hits || 0),
-          result: { source: claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
+        return { score: titleHits * 3 + (hits[0]?.hits || 0), updatedAt: row.updatedAt, result: () => {
+          const chosen = hits.length ? hits.slice(0, 3).map(item => item.segment) : row.segments.slice(0, 1);
+          const matches = chosen.map(({ seq, role, timestamp, text: body }) => ({
+            seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
+          }));
+          const claude = row.source === 'claudemuka';
+          const id = claude ? row.threadId.slice(CLAUDEMUKA_PREFIX.length) : row.threadId;
+          return { source: claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
             updatedAt: row.updatedAt, archived: row.archived, excerpt: matches[0]?.excerpt || '',
-            matches, resume: claude ? `claudemuka resume ${id}` : `codex resume ${id}` } };
+            matches, resume: claude ? `claudemuka resume ${id}` : `codex resume ${id}` };
+        } };
       } }).catch(() => ({ rows: [], incomplete: true, available: true }));
     let { docs, incomplete } = await refresh(selected, tokenSet, !global);
     incomplete ||= groupFilterFailed;
@@ -363,7 +387,8 @@ export function createSessionLogSearch({
         langsmithStatus: snapshot?.url ? 'available' : unavailable ? 'unavailable' : snapshot?.status || 'missing' };
     }));
     const body = await codex;
-    const legacy = (!body.available || body.claudemukaOnly) && codexOwner ? await matchingCodexTitles(codexOwner, tokens) : null;
+    const legacy = (!companyTenant || personalContext) && (!body.available || body.claudemukaOnly) && codexOwner
+      ? await matchingCodexTitles(codexOwner, tokens) : null;
     incomplete ||= body.incomplete || Boolean(legacy?.incomplete);
     const seenReferences = new Set(body.rows.map(row => `${row.source}:${row.id}`));
     const references = [...body.rows, ...(legacy?.rows || []).filter(row => !seenReferences.has(`${row.source}:${row.id}`))];

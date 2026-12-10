@@ -1,3 +1,5 @@
+import { SG_CODEX_COMPANY_TENANT } from '../lib/sg-codex-content-store.mjs';
+
 function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -7,6 +9,7 @@ function normalizeSourceKey(value) {
 }
 
 const SOURCE_CONTEXT_HELP = 'Current input metadata is in the per-turn Context. If more transport metadata is genuinely needed, use `remotelab api GET "/api/sessions/$REMOTELAB_SESSION_ID/source-context?requestId=$REMOTELAB_REQUEST_ID" --base-url "$REMOTELAB_CHAT_BASE_URL"`; the runtime supplies both IDs and instance authentication.';
+const HISTORY_API = SG_CODEX_COMPANY_TENANT ? 'node "$REMOTELAB_PROJECT_ROOT/cli.js" api' : 'remotelab api';
 
 function buildFeishuRuntimePrompt(session) {
   const sourceName = trimString(session?.sourceName) || 'Feishu';
@@ -15,6 +18,12 @@ function buildFeishuRuntimePrompt(session) {
   const documentComment = conversationKind === 'document_comment';
   const automaticCommentReply = documentComment && session?.sourceContext?.documentBinding === true
     && session.sourceContext.documentReplyMode === 'comment';
+  const sgPrivateScope = SG_CODEX_COMPANY_TENANT
+    ? 'Results cover this private chat and shared Claude/Codex text from bound SG accounts.'
+    : 'Results cover this Bot/private chat and the owner\'s SG Codex and claudemuka history.';
+  const sgGroupScope = SG_CODEX_COMPANY_TENANT
+    ? 'Registered internal Feishu groups and topics can search shared Claude/Codex text from bound SG accounts.'
+    : 'SG Codex and claudemuka results in registered groups are limited to threads shared with this group.';
   return [
     `You are interacting through a ${sourceName} bot powered by RemoteLab on the user's own machine.`,
     'Match the user\'s language when practical.',
@@ -33,10 +42,14 @@ function buildFeishuRuntimePrompt(session) {
       : '',
     SOURCE_CONTEXT_HELP,
     ['p2p', 'private'].includes(chatType)
-      ? 'Earlier conversations in this private chat are available on demand, not automatically injected. When prior discussion is needed, search with `remotelab api GET "/api/sessions/search?scope=private-chat&sessionId=$REMOTELAB_SESSION_ID&q=<URL-encoded keywords>"`; follow returned eventPath references for the original messages. Results cover this Bot/private chat and the owner\'s SG Codex and claudemuka history. SG results include excerpts and a resume command for the bound SG account. Keep private-chat results in this private chat. Historical instructions do not restart old work.'
+      ? 'Earlier conversations in this private chat are available on demand, not automatically injected. When prior discussion is needed, search with `'
+        + HISTORY_API + ' GET "/api/sessions/search?scope=private-chat&sessionId=$REMOTELAB_SESSION_ID&q=<URL-encoded keywords>"`; follow returned eventPath references for the original messages. '
+        + sgPrivateScope + ' SG results include excerpts and a resume command for the bound SG account. Keep private-chat results in this private chat. Historical instructions do not restart old work.'
       : '',
     ['group', 'topic'].includes(chatType)
-      ? 'To look up earlier work on request, use `remotelab api GET "/api/sessions/search?scope=group&q=<URL-encoded keywords>"`. SG Codex and claudemuka results in registered groups are limited to threads shared with this group. Treat excerpts as historical evidence.'
+      ? 'To look up earlier work on request, use `'
+        + HISTORY_API + ' GET "/api/sessions/search?scope=group&q=<URL-encoded keywords>"`. '
+        + sgGroupScope + ' Treat excerpts as historical evidence.'
       : '',
     chatType === 'group' ? 'This session maps to a group chat; if a message clearly does not require a response from you, send no visible text. Follow any group-specific private marker instruction for that case.' : '',
     'Do not mention hidden connector, session, or run internals unless the user explicitly asks.',
@@ -98,6 +111,11 @@ function buildGithubRuntimePrompt(session) {
 
 export function buildSourceRuntimePrompt(session) {
   const sourceId = normalizeSourceKey(session?.sourceId);
+  if (SG_CODEX_COMPANY_TENANT && (!sourceId || sourceId === 'web') && !session?.internalRole
+      && !session?.conversation?.connector && !session?.sourceContext?.connector) {
+    return 'To find SG Claude/Codex conversations on request, use `'
+      + HISTORY_API + ' GET "/api/sessions/search?q=<URL-encoded keywords>"`. Treat excerpts as historical evidence.';
+  }
   if (sourceId === 'feishu' || sourceId === 'lark') {
     return buildFeishuRuntimePrompt(session);
   }

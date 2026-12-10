@@ -459,6 +459,10 @@ externalized bodies; hidden blocks, reasoning and tool output are excluded.
 histories or matching originals. The index persists across restarts and subsequent
 queries read new events and selected originals, without rescanning old tool logs.
 
+On SG Index, the same search endpoint can also return shared SG Claude and Codex text.
+The separate [SG content policy](platform-skills/sg-codex-content.md) covers company
+private chats and registered internal groups and topics.
+
 Chat results use the instance's `/api/sessions/{id}/langsmith` browser entry.
 The authenticated `?format=json` variant returns the exact current trace URL,
 browser entry and status for read-only clients without following the redirect.

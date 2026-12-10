@@ -13,7 +13,7 @@ import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import {
   boundSgAccount, CLAUDEMUKA_PREFIX, digest, isClaudemukaThread, MAX_ROLLOUT_BYTES, ordinarySgAccount,
   privateContentDirectory, readSgContentSnapshot, readContentState, readSgCodexBindings,
-  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, validSgThreadId,
+  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, SG_CODEX_PROJECTION_VERSION, validSgThreadId,
 } from '../lib/sg-codex-content-store.mjs';
 import { assignmentLease } from './sg-codex-directory/assignment-lease.mjs';
 
@@ -22,7 +22,8 @@ const command = new URL('./sg-codex-content-reader.py', import.meta.url);
 const emptyState = () => ({ schema: 1, accounts: {}, files: {} });
 const snapshotFile = (root, account, id) => join(root, account, `${id}.json`);
 const iso = timestamp => Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toISOString() : '';
-const reportFor = account => ({ account, threads: 0, parsed: 0, skipped: 0, gaps: [], bytesText: 0, bytesParsed: 0 });
+const reportFor = account => ({ account, threads: 0, parsed: 0, skipped: 0, indexed: 0, excluded: 0,
+  sources: { codex: 0, claudemuka: 0 }, gaps: [], bytesSource: 0, bytesText: 0, bytesParsed: 0, bytesStored: 0 });
 const snapshotStamp = info => `${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`;
 
 async function systemSource(account, binding, home) {
@@ -73,10 +74,10 @@ function merge(frame, result, base, account, prior, allow) {
   const explicitTitle = frame.indexTitle || result.metadata.title || (prior?.explicitTitle ? base?.title : '');
   const candidateTitle = explicitTitle
     || [...(segments.find(segment => segment.role === 'user')?.text || '')].slice(0, 80).join('');
-  const title = stripHiddenBlocks(candidateTitle) || '未命名会话';
+  const title = [...stripHiddenBlocks(candidateTitle)].slice(0, 240).join('') || '未命名会话';
   const cwd = result.metadata.cwd ?? base?.cwd ?? '';
   if (!allow(cwd + '\n' + candidateTitle)
-      || segments.some(segment => !allow(title + '\n' + segment.text))) return null;
+      || segments.some(segment => !allow(candidateTitle + '\n' + segment.text))) return null;
   const latest = [iso(result.metadata.timestamp), base ? prior.latest : ''].sort().at(-1);
   const row = { schema: 1, source: isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex', account, threadId: frame.threadId, title, cwd,
     updatedAt: latest || new Date(frame.mtimeMs).toISOString(), archived: frame.archived,
@@ -111,6 +112,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         if (seen.has(frame.threadId)) throw new Error('DUPLICATE_SOURCE_THREAD');
         seen.add(frame.threadId);
         observed++;
+        report.sources[isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex']++;
+        report.bytesSource += frame.size;
         const titleHash = digest(frame.indexTitle);
         let prior = previous.files[frame.path];
         if (prior?.bindingId !== binding.id || prior?.threadId !== frame.threadId || prior?.titleHash !== titleHash
@@ -151,9 +154,10 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
             if (error.message !== 'rollout-text-too-large') throw error;
             entry.gap = error.message;
           }
-          if (projection) {
+          if (projection?.row.segments.length) {
             const { row, bytesText, latest, explicitTitle } = projection;
-            const recordHash = digest(JSON.stringify(row));
+            const serialized = JSON.stringify(row);
+            const recordHash = digest(serialized);
             let persisted;
             if (!dryRun) {
               const file = snapshotFile(root, account, source.threadId);
@@ -161,17 +165,23 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
               persisted = snapshotStamp(await lstat(file, { bigint: true }));
             }
             Object.assign(entry, { bytesConsumed: frame.bytesConsumed, prefixHash: frame.prefixHash,
-              resumable: frame.resumable, seenMeta: frame.seenMeta, snapshotStamp: persisted, recordHash, bytesText, latest, explicitTitle });
+              resumable: frame.resumable, seenMeta: frame.seenMeta, snapshotStamp: persisted, recordHash,
+              bytesText, bytesStored: Buffer.byteLength(serialized), latest, explicitTitle });
             if (!row.complete) entry.gap = 'pending-partial-line';
             report.parsed++;
+          } else if (projection) {
+            entry.restricted = true;
           } else if (!entry.gap) {
             entry.gap = 'reference-content-filtered';
           }
         }
         if (entry.gap) report.gaps.push({ threadId: source.threadId, reason: entry.gap });
+        if (entry.restricted) report.excluded++;
         if (entry.recordHash) {
           records[source.threadId] = entry.recordHash;
+          report.indexed++;
           report.bytesText += entry.bytesText;
+          report.bytesStored += entry.bytesStored;
         }
         // Transient errors can recover with no change in the source stamp.
         if (!['rollout-changed', 'rollout-unavailable'].includes(entry.gap)) files[source.path] = entry;
@@ -220,7 +230,8 @@ export async function syncSgCodexContent({
     return [{ ...reportFor('(invalid)'), gaps: [{ reason: 'account-not-bound' }] }];
   }
   async function sync() {
-    const policyHash = guardFile ? digest(await readFile(guardFile)) : 'unconfigured';
+    const policyHash = digest(JSON.stringify([SG_CODEX_PROJECTION_VERSION,
+      guardFile ? digest(await readFile(guardFile)) : 'unconfigured']));
     const allow = await loadReferenceContentFilter(guardFile);
     const previous = await readContentState(root) || emptyState();
     const bindings = await loadBindings();
@@ -267,7 +278,10 @@ export async function syncSgCodexContent({
       reports.push(result.report);
     }
     if (!dryRun) {
-      if (!account) next.claudemukaOnly = claudemukaOnly;
+      if (!account) {
+        next.claudemukaOnly = claudemukaOnly;
+        next.projectionVersion = claudemukaOnly ? null : SG_CODEX_PROJECTION_VERSION;
+      }
       await writeDurableJson(join(root, 'state.json'), next);
       await pruneSnapshots(root, next, account);
     }

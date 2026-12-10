@@ -229,7 +229,7 @@ test('concurrent writers serialize and removal hides the snapshot after the next
   await assert.rejects(f.snapshot(ids[0]), { code: 'ENOENT' });
 });
 
-test('claudemuka only scans registered transcripts, isolates thread shares, and projects user/assistant text', async t => {
+test('claudemuka scans historical transcripts and projects main user/assistant text', async t => {
   const f = await fixture(t);
   const registry = join(f.home, '.claudemuka', 'index-v1');
   const project = join(f.home, '.claudemuka', 'sessions', 'projects', '-fixture');
@@ -252,10 +252,10 @@ test('claudemuka only scans registered transcripts, isolates thread shares, and 
     + claude('user', '<local-command-stdout>hiddenneedle</local-command-stdout>')
     + claude('user', 'ANTHROPIC_AUTH_TOKEN: synthetic-credential-fixture')
     + claude('user', 'hiddenneedle', {}, ids[1]));
-  await writeFile(join(project, ids[1] + '.jsonl'), '{old transcript deliberately unreadable}\n');
+  await writeFile(join(project, ids[1] + '.jsonl'), claude('user', 'historical Claude transcript', {}, ids[1]));
   await writeFile(f.rollout(nativeId), 'old Codex rollout deliberately unreadable\n');
   const dry = await f.run({ claudemukaOnly: true, dryRun: true });
-  assert.deepEqual([dry.threads, dry.parsed, dry.gaps], [1, 1, []]);
+  assert.deepEqual([dry.threads, dry.parsed, dry.gaps], [2, 2, []]);
   assert.deepEqual(await f.run({ claudemukaOnly: true }), dry);
   const snapshot = await f.snapshot(id);
   assert.equal(snapshot.source, 'claudemuka');
@@ -266,7 +266,7 @@ test('claudemuka only scans registered transcripts, isolates thread shares, and 
   const inc = claude('assistant', [text('secondnightneedle')]);
   await appendFile(file, inc);
   assert.equal((await f.run({ claudemukaOnly: true })).bytesParsed, Buffer.byteLength(inc));
-  assert.equal((await f.run({ claudemukaOnly: true })).skipped, 1);
+  assert.equal((await f.run({ claudemukaOnly: true })).skipped, 2);
 
   const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
   const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
@@ -291,4 +291,71 @@ test('claudemuka only scans registered transcripts, isolates thread shares, and 
   account.threadShares = {};
   assert.deepEqual((await search(q, groupSearch)).sessions, []);
   assert.deepEqual((await search('hiddenneedle', { authSession: { personId: 'person-owner' } })).sessions, []);
+});
+
+test('company search requires a signed-in Person or verified source and an internal registered group', async t => {
+  const f = await fixture(t);
+  const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
+  const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
+  const { loadReferenceContentFilter } = await import('../chat/request-access-guard.mjs');
+  const guardFile = join(f.dir, 'guard.json');
+  await writeFile(guardFile, JSON.stringify({ version: 2, policyId: 'synthetic', allowPairs: [],
+    rules: [{ id: 'synthetic-hr', category: 'protected', all: ['SYNTHETIC_HR_POLICY'] }] }));
+  const needle = 'bodyonlycompany';
+  await writeFile(f.rollout(ids[0], true), event('session_meta', { id: ids[0], title: 'Old Codex' })
+    + message('user', needle) + event('response_item', { type: 'function_call_output', output: 'tooloutputneedle' })
+    + message('assistant', 'OPENAI_API_KEY=synthetic-credential-fixture')
+    + message('user', '<user_shell_command>tooloutputneedle</user_shell_command>'));
+  await writeFile(f.rollout(ids[1]), event('session_meta', { id: ids[1], cwd: '/data/home/hr/team' })
+    + message('user', 'synthetichronly'));
+  await writeFile(f.rollout(ids[2]), message('user', 'SYNTHETIC_HR_POLICY synthetichronly'));
+  const project = join(f.home, '.claudemuka', 'sessions', 'projects', '-fixture');
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, ids[3] + '.jsonl'),
+    JSON.stringify({ type: 'user', sessionId: ids[3], timestamp, cwd: '/fixture',
+      message: { role: 'user', content: needle } }) + '\n');
+  await f.run({ account: undefined, guardFile });
+
+  const people = [{ id: 'other', identities: [{ id: 'other-identity', kind: 'web' }] }];
+  const service = { authKind: 'service', personId: 'other' };
+  const route = 'fixture-bot', tenant = 'company', visitor = 'external-tenant';
+  const origin = (letter, chatType, senderTenant = tenant) => {
+    const sourceContext = { connector: 'feishu', sourceRouteId: route, chatId: letter, tenantKey: tenant, chatType,
+      sender: { senderType: 'user', tenantKey: senderTenant } };
+    return { id: letter.repeat(32), name: 'Fixture', sourceContext, creatorIdentityId: 'other-identity' };
+  };
+  const p2p = origin('a', 'p2p'), group = origin('b', 'group'), topic = origin('c', 'topic'),
+    externalGroup = origin('d', 'group'), unregistered = origin('e', 'group'), externalSender = origin('f', 'p2p', visitor);
+  const web = { id: '1'.repeat(32), name: 'Browser', creatorIdentityId: 'other-identity' };
+  const sessions = [p2p, group, topic, externalGroup, unregistered, externalSender, web];
+  let restricted = false;
+  const search = createSessionLogSearch({
+    companyTenant: tenant, authDirectory: () => ({ people }), list: async () => sessions,
+    historyDir: join(f.dir, 'history'), indexDir: join(f.dir, 'index'), readCaseConfig: async () => ({}),
+    readSourceRequest: async (id, requestId) => requestId === 'verified' ? { options: {
+      feishuConnectorAuthenticated: true, initiatedByIdentityId: 'other-identity',
+      sourceContext: sessions.find(session => session.id === id)?.sourceContext,
+    } } : null,
+    codexContent: createSgCodexContentSearch({ root: f.root, companySharing: true,
+      loadBindings: f.options.loadBindings, loadFilter: () => loadReferenceContentFilter(guardFile),
+      registeredGroup: async origin => origin.target.chatId !== 'e',
+      internalGroup: async origin => ['b', 'c'].includes(origin.target.chatId),
+      restrictedRuntime: () => restricted }),
+  });
+  const webOptions = { authSession: { personId: 'other', identityId: 'other-identity' } };
+  const from = (session, scope) => ({ scope, authSession: service, sourceSessionId: session.id,
+    sourceRequestId: 'verified', sessionId: session.id });
+  const idsFor = async (query, options) => (await search(query, options)).sessions.map(row => row.id).sort();
+  const matches = [ids[0], ids[3]];
+  for (const opts of [webOptions, from(web, 'all'), from(p2p, 'private-chat'), from(group, 'group'), from(topic, 'group')])
+    assert.deepEqual(await idsFor(needle, opts), matches);
+  for (const opts of [undefined, { authSession: service }, { authSession: { personId: visitor } },
+    from(externalSender, 'private-chat'), from(externalGroup, 'group'), from(unregistered, 'group'),
+    { ...from(group, 'group'), sourceRequestId: 'unknown' },
+    { ...webOptions, scope: 'personal-context' }])
+    assert.deepEqual(await idsFor(needle, opts), []);
+  for (const query of ['synthetichronly', 'tooloutputneedle', 'credential'])
+    assert.deepEqual(await idsFor(query, webOptions), []);
+  restricted = true;
+  assert.deepEqual(await idsFor(needle, webOptions), []);
 });

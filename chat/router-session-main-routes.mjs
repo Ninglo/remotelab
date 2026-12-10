@@ -201,7 +201,8 @@ export async function handleSessionMainRoutes({
       const scope = parsedUrl.query.scope ?? 'all';
       const sessionId = parsedUrl.query.sessionId ?? '';
       const sourceSessionId = trimString(req.headers['x-remotelab-source-session-id']);
-      writeJson(res, 200, await searchSessionLogs(query, { scope, sessionId, authSession, sourceSessionId }));
+      const sourceRequestId = trimString(req.headers['x-remotelab-source-request-id']);
+      writeJson(res, 200, await searchSessionLogs(query, { scope, sessionId, authSession, sourceSessionId, sourceRequestId }));
     } catch (error) {
       const status = [400, 403].includes(error.statusCode) ? error.statusCode : 503;
       writeJson(res, status, { error: status === 503 ? 'Session search is temporarily unavailable' : error.message });
