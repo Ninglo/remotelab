@@ -1,4 +1,5 @@
 import { SG_CODEX_COMPANY_TENANT } from '../lib/sg-codex-content-store.mjs';
+import { DEFAULT_SESSION_SOURCE_ID } from './session-source-resolution.mjs';
 
 function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -111,7 +112,7 @@ function buildGithubRuntimePrompt(session) {
 
 export function buildSourceRuntimePrompt(session) {
   const sourceId = normalizeSourceKey(session?.sourceId);
-  if (SG_CODEX_COMPANY_TENANT && (!sourceId || sourceId === 'web') && !session?.internalRole
+  if (SG_CODEX_COMPANY_TENANT && (!sourceId || sourceId === DEFAULT_SESSION_SOURCE_ID || sourceId === 'web') && !session?.internalRole
       && !session?.conversation?.connector && !session?.sourceContext?.connector) {
     return 'To find SG Claude/Codex conversations on request, use `'
       + HISTORY_API + ' GET "/api/sessions/search?q=<URL-encoded keywords>"`. Treat excerpts as historical evidence.';

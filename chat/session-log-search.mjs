@@ -306,6 +306,10 @@ export function createSessionLogSearch({
     const feishuMember = companyTenant && companyFeishuSource(runtimeOptions, companyTenant, group, privateSource);
     const runtimeMember = webRuntimeOwner && !runtimeOptions?.sourceContext?.connector
       && findIdentity(document, runtimeOptions?.initiatedByIdentityId)?.person.id === webRuntimeOwner.personId;
+    if (companyTenant && runtimeMember) {
+      // Shared SG references must not widen the native Session results for a Web member.
+      selected = selected.filter(sessionAccessFilter(webRuntimeOwner, document));
+    }
     const contentGroup = !companyTenant || feishuMember ? group : null;
     const codex = codexContent({ principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory, allowContent,
       companyReader: Boolean(directMember || runtimeMember || (privateSource && feishuMember)), personalOnly: personalContext,

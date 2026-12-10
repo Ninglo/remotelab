@@ -11,7 +11,7 @@
 
 ## 谁能查
 
-Index 设置 `REMOTELAB_SG_CODEX_COMPANY_TENANT` 后启用 SG 默认共享。登录 Index 的公司成员可在 Web 查询 `GET /api/sessions/search?q=...`。飞书私聊用 `scope=private-chat&sessionId=...`，系统根据已受理请求验证来源和发件人的公司租户。运行时的 `remotelab api` 会传入当前 Session 和请求 ID。
+Index 设置 `REMOTELAB_SG_CODEX_COMPANY_TENANT` 后启用 SG 默认共享。登录 Index 的公司成员可在 Web 对话里请 Index 按关键词查询，接口为 `GET /api/sessions/search?q=...`。Web 运行时按当前成员的正常权限返回 RemoteLab 原生会话。飞书私聊用 `scope=private-chat&sessionId=...`，系统根据已受理请求验证来源和发件人的公司租户。运行时的 `remotelab api` 会传入当前 Session 和请求 ID。
 
 来自飞书群或话题的查询用 `scope=group`。系统核对已受理请求、`group-routing-pilot.json` 中登记的 Bot 路由／租户／群，以及飞书返回的当前 `external: false` 群属性。外部、未登记或无法确认属性的群没有 SG 结果。没有可核验来源的服务查询也没有 SG 结果。在 SG 默认共享模式下，`threadShares` 可留作兼容字段，不参与这项授权。个人上下文和旧标题目录保留各自的本人访问规则。未启用默认共享的实例继续使用原来的正文访问规则。
 

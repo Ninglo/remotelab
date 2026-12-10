@@ -327,7 +327,8 @@ test('company search requires a signed-in Person or verified source and an inter
   const p2p = origin('a', 'p2p'), group = origin('b', 'group'), topic = origin('c', 'topic'),
     externalGroup = origin('d', 'group'), unregistered = origin('e', 'group'), externalSender = origin('f', 'p2p', visitor);
   const web = { id: '1'.repeat(32), name: 'Browser', creatorIdentityId: 'other-identity' };
-  const sessions = [p2p, group, topic, externalGroup, unregistered, externalSender, web];
+  const foreignWeb = { id: '2'.repeat(32), name: 'websessionneedle', creatorIdentityId: 'another-identity' };
+  const sessions = [p2p, group, topic, externalGroup, unregistered, externalSender, web, foreignWeb];
   let restricted = false;
   const search = createSessionLogSearch({
     companyTenant: tenant, authDirectory: () => ({ people }), list: async () => sessions,
@@ -356,6 +357,7 @@ test('company search requires a signed-in Person or verified source and an inter
     assert.deepEqual(await idsFor(needle, opts), []);
   for (const query of ['synthetichronly', 'tooloutputneedle', 'credential'])
     assert.deepEqual(await idsFor(query, webOptions), []);
+  assert.deepEqual(await idsFor('websessionneedle', from(web, 'all')), []);
   restricted = true;
   assert.deepEqual(await idsFor(needle, webOptions), []);
 });
