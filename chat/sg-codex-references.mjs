@@ -1,23 +1,18 @@
-import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { findIdentity, getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { CHAT_SESSIONS_FILE } from '../lib/config.mjs';
+import { SG_CODEX_BINDINGS_FILE, sgCodexBindingId } from '../lib/sg-codex-content-store.mjs';
 import { createSessionCatalog } from '../lib/session-catalog.mjs';
 import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { hrBrowserRestricted, sessionCreatorIdentity } from './session-access.mjs';
 
-const digest = text => createHash('sha256').update(text).digest('hex');
-
-// SG Codex references are owner-only metadata: unlike native Sessions, an
-// administrator or group never sees another Person's entries. The root-owned
-// binding file maps SG accounts to People and must match the sync writer.
-export function sgCodexBindingId(account, entry) {
-  return `${account}-${entry.uid}-${digest(entry.personId || 'unbound').slice(0, 8)}`;
-}
+// The metadata directory remains owner-only. The body source checks its
+// own current grants before opening any snapshot.
+export { sgCodexBindingId };
 
 export function createSgCodexReferences({
   catalogFile = CHAT_SESSIONS_FILE,
-  bindingsFile = process.env.REMOTELAB_SG_CODEX_BINDINGS || '/var/lib/sg-codex-directory/bindings.json',
+  bindingsFile = SG_CODEX_BINDINGS_FILE,
   contentFilter = loadReferenceContentFilter,
   trustBindings = async file => {
     const info = await lstat(file);
@@ -58,8 +53,8 @@ export function createSgCodexReferences({
   };
 }
 
-// The private-chat owner is the creator of that Feishu p2p Session.
-export function privateChatOwner(session, document = getAuthReadSnapshot()) {
+// Resolve the owner from recorded session creation identity.
+export function sessionReferenceOwner(session, document = getAuthReadSnapshot()) {
   const found = findIdentity(document, sessionCreatorIdentity(session));
   return found ? { personId: found.person.id, identityId: found.identity.id } : null;
 }

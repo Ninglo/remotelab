@@ -57,7 +57,7 @@ export async function createPersonalAntigravityContextLookup(record, signal) {
           excerpt: match.excerpt, timestamp: match.timestamp, role: match.role,
         }))).concat((result.codexReferences || []).map(ref => ({
           kind, title: ref.title, url: '', timestamp: ref.updatedAt, role: 'sg-codex',
-          excerpt: `SG Codex 会话（账号 ${ref.account}），原文在 SG 用 ${ref.resume} 打开。`,
+          excerpt: ref.excerpt || `SG Codex 会话（账号 ${ref.account}），原文在 SG 用 ${ref.resume} 打开。`,
         }))).slice(0, 4)
       : rankIndexReferences(result.records.filter(source => allowedSessions.has(source.sourceSessionId)),
         query, { allowContent, limit: 4 }).map(({ title, url, excerpt }) => ({ kind, title, url, excerpt }));

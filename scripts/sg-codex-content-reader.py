@@ -1,0 +1,315 @@
+"""Private Codex source adapter. Only the collecting parent receives frames."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import stat
+import subprocess
+import sys
+from contextlib import contextmanager
+
+UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+ROLLOUT = re.compile(r'rollout-(?:.*?-)?(' + UUID + r')(?:_' + UUID + r')?\.jsonl(?:\.zst)?')
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+TRAVERSE = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+MAX_LINE = 32 * 1024 * 1024
+MAX_TEXT = 16 * 1024 * 1024
+BLOCK = 256 * 1024
+
+
+class Gap(Exception):
+    pass
+
+
+class Restricted(Exception):
+    pass
+
+
+def emit(kind, **data):
+    print(json.dumps(dict(kind=kind, **data), ensure_ascii=True, separators=(',', ':')), flush=True)
+
+
+def receive():
+    value = json.loads(sys.stdin.readline())
+    if not isinstance(value, dict):
+        raise ValueError('invalid request')
+    return value
+
+
+@contextmanager
+def opened(parent, name, flags, uid=None):
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if uid is not None and info.st_uid != uid:
+            raise Gap('unexpected-owner')
+        if flags == FILE and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+            raise Gap('unsafe-file')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def beneath(parent, parts, flags, uid):
+    if not parts or any(part in ('', '.', '..') or '/' in part for part in parts):
+        raise Gap('unsafe-path')
+    with opened(parent, parts[0], DIR if len(parts) > 1 else flags, uid) as fd:
+        if len(parts) == 1:
+            yield fd
+        else:
+            with beneath(fd, parts[1:], flags, uid) as child:
+                yield child
+
+
+def file_stamp(info):
+    return dict(size=info.st_size, mtimeMs=info.st_mtime_ns / 1_000_000,
+                stamp=f'{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}:{info.st_mtime_ns}:{info.st_size}',
+                inode=f'{info.st_dev}:{info.st_ino}')
+
+
+def titles(root, uid, limit, gaps):
+    result = {}
+    try:
+        with opened(root, 'session_index.jsonl', FILE, uid) as fd, os.fdopen(fd, 'rb', closefd=False) as raw:
+            end = os.fstat(fd).st_size
+            if end > limit:
+                raise Gap('title-index-too-large')
+            while raw.tell() < end:
+                data = raw.readline(min(end - raw.tell(), MAX_LINE) + 1)
+                if not data or raw.tell() > end or len(data) > MAX_LINE:
+                    raise Gap('title-index-unavailable')
+                row = json.loads(data)
+                if isinstance(row, dict) and re.fullmatch(UUID, str(row.get('id', ''))) and isinstance(row.get('thread_name'), str):
+                    result[row['id']] = row['thread_name'][:240]
+    except FileNotFoundError:
+        pass
+    except (OSError, Gap, ValueError, RecursionError):
+        gaps.add('title-index-unavailable')
+    return result
+
+
+def walk(fd, prefix, uid, archived, index, candidates, gaps):
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            path = (*prefix, entry.name)
+            match = ROLLOUT.fullmatch(entry.name)
+            try:
+                if entry.is_symlink():
+                    gaps.add('symlink-refused')
+                elif entry.is_dir(follow_symlinks=False):
+                    with opened(fd, entry.name, DIR, uid) as directory:
+                        walk(directory, path, uid, archived, index, candidates, gaps)
+                elif match:
+                    info = entry.stat(follow_symlinks=False)
+                    thread_id = match[1]
+                    if info.st_uid != uid or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        gaps.add('unsafe-rollout')
+                        continue
+                    candidate = dict(path=path, threadId=thread_id, archived=archived,
+                                     indexTitle=index.get(thread_id, ''), **file_stamp(info))
+                    key = (info.st_mtime_ns, archived, not entry.name.endswith('.zst'), path)
+                    if thread_id not in candidates or key > candidates[thread_id][0]:
+                        candidates[thread_id] = (key, candidate)
+            except (Gap, OSError, RecursionError):
+                gaps.add('rollout-tree-unavailable')
+
+
+def inventory(home, uid, limit):
+    candidates, gaps = {}, set()
+    for root_name in ('.codex', '.codex-sg'):
+        try:
+            with opened(home, root_name, DIR, uid) as root:
+                index = titles(root, uid, limit, gaps)
+                for tree in ('sessions', 'archived_sessions'):
+                    try:
+                        with opened(root, tree, DIR, uid) as directory:
+                            walk(directory, (root_name, tree), uid, tree == 'archived_sessions', index, candidates, gaps)
+                    except FileNotFoundError:
+                        pass
+                    except (Gap, OSError):
+                        gaps.add('rollout-tree-unavailable')
+        except FileNotFoundError:
+            pass
+        except (Gap, OSError):
+            gaps.add('codex-home-unavailable')
+    return [value[1] for _, value in sorted(candidates.items())], sorted(gaps)
+
+
+@contextmanager
+def stream(raw, compressed):
+    if not compressed:
+        yield raw
+        return
+    with subprocess.Popen(['/usr/bin/zstd', '-q', '-M512MB', '-dc'], stdin=raw, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'}) as child:
+        try:
+            yield child.stdout
+            if child.wait() != 0:
+                raise Gap('zstd-failed')
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def prefix_digest(raw, byte_count):
+    digest = hashlib.sha256()
+    while byte_count:
+        data = raw.read(min(BLOCK, byte_count))
+        if not data:
+            raise Gap('rollout-changed')
+        digest.update(data)
+        byte_count -= len(data)
+    return digest
+
+
+def string(value):
+    return value if isinstance(value, str) else ''
+
+
+def protected_cwd(cwd):
+    path = os.path.normpath(cwd)
+    return any(path == root or path.startswith(root + '/') for root in ('/home/hr', '/data/home/hr'))
+
+
+def record_lines(source, candidate, prior, limit, compressed):
+    offset, digest, append = 0, hashlib.sha256(), False
+    if prior and not compressed and prior['inode'] == candidate['inode'] and 0 < prior['bytesConsumed'] < candidate['size']:
+        digest = prefix_digest(source, prior['bytesConsumed'])
+        if digest.hexdigest() == prior['prefixHash']:
+            offset, append = prior['bytesConsumed'], True
+        else:
+            source.seek(0)
+            digest = hashlib.sha256()
+    start = offset
+    seen_meta = bool(append and prior.get('seenMeta'))
+    complete, segments, text_bytes = True, [], 0
+    metadata, latest, terminated = {}, '', True
+    end = limit if compressed else candidate['size']
+    while offset < end:
+        remaining = end - offset
+        line = source.readline(min(remaining, MAX_LINE) + (1 if compressed else 0))
+        if not line:
+            if not compressed:
+                raise Gap('rollout-changed')
+            break
+        if len(line) > remaining:
+            raise Gap('rollout-too-large' if compressed else 'rollout-changed')
+        if len(line) >= MAX_LINE and not line.endswith(b'\n') and (compressed or len(line) < remaining):
+            raise Gap('rollout-line-too-large')
+        terminated = line.endswith(b'\n')
+        try:
+            row = json.loads(line) if line.strip() else None
+        except (ValueError, RecursionError):
+            if not terminated and not compressed and not candidate['archived']:
+                complete = False
+                terminated = True  # Offset still points at the preceding newline.
+                break
+            raise Gap('invalid-rollout-line') from None
+        offset += len(line)
+        digest.update(line)
+        if not line.strip():
+            continue
+        if not isinstance(row, dict):
+            raise Gap('invalid-rollout-line')
+        payload = row.get('payload')
+        if not isinstance(payload, dict):
+            continue
+        if row.get('type') in ('session_meta', 'turn_context') and protected_cwd(string(payload.get('cwd'))):
+            raise Restricted()
+        if row.get('type') == 'session_meta' and not seen_meta:
+            if payload.get('id') and payload['id'] != candidate['threadId']:
+                raise Gap('thread-id-mismatch')
+            cwd = string(payload.get('cwd'))
+            metadata = dict(cwd=cwd, title=string(payload.get('title'))[:240])
+            seen_meta = True
+        timestamp = string(row.get('timestamp'))
+        latest = max(latest, timestamp)
+        if row.get('type') != 'response_item' or payload.get('type') != 'message' or payload.get('role') not in ('user', 'assistant'):
+            continue
+        parts = payload.get('content')
+        if not isinstance(parts, list):
+            raise Gap('invalid-message')
+        text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str))
+        if text.strip():
+            text_bytes += len(text.encode('utf-8'))
+            if text_bytes > MAX_TEXT:
+                raise Gap('rollout-text-too-large')
+            segments.append(dict(role=payload['role'], timestamp=timestamp, text=text))
+    if compressed and offset == end and source.read(1):
+        raise Gap('rollout-too-large')
+    return dict(append=append, complete=complete, segments=segments, metadata=dict(metadata, timestamp=latest),
+                bytesConsumed=offset, prefixHash=digest.hexdigest(), bytesParsed=offset-start,
+                resumable=not compressed and terminated, seenMeta=seen_meta)
+
+
+def read_candidate(home, uid, candidate, prior, limit):
+    if candidate['size'] > limit:
+        raise Gap('rollout-too-large')
+    with beneath(home, candidate['path'], FILE, uid) as fd, os.fdopen(fd, 'rb', closefd=False) as file:
+        first = os.fstat(fd)
+        if candidate['stamp'] != file_stamp(first)['stamp']:
+            raise Gap('rollout-changed')
+        compressed = candidate['path'][-1].endswith('.zst')
+        with stream(file, compressed) as source:
+            result = record_lines(source, candidate, prior, limit, compressed)
+        last = os.fstat(fd)
+        # Parse a fixed prefix of a live file. Growth is checked against its
+        # full digest on the next pass; replacement or truncation can be retried.
+        if file_stamp(first)['stamp'] != file_stamp(last)['stamp'] and (compressed or last.st_size <= first.st_size):
+            raise Gap('rollout-changed')
+        return result
+
+
+def collect(home, home_path, uid, limit):
+    candidates, gaps = inventory(home, uid, limit)
+    emit('scan', threads=len(candidates), gaps=gaps)
+    for candidate in candidates:
+        absolute = str(home_path.joinpath(*candidate['path']))
+        if Path(os.path.abspath(absolute)) != Path(absolute) or not Path(absolute).is_relative_to(home_path):
+            raise Gap('unsafe-path')
+        emit('candidate', **{**candidate, 'path': absolute})
+        request = receive()
+        if request.get('skip') is True:
+            emit('skipped')
+            continue
+        try:
+            result = read_candidate(home, uid, candidate, request.get('prior'), limit)
+            emit('record', **result)
+        except Restricted:
+            emit('restricted')
+        except Gap as error:
+            emit('gap', reason=str(error))
+        except (OSError, ValueError, RecursionError):
+            emit('gap', reason='rollout-unavailable')
+    emit('end')
+
+
+def main():
+    uid = os.getuid()
+    account = pwd.getpwuid(uid)
+    path = Path(account.pw_dir)
+    mode = os.fstat(1).st_mode
+    if (not uid or uid != os.geteuid() or len(sys.argv) != 2 or account.pw_name != sys.argv[1]
+            or path.parent != Path('/data/home') or path.name != account.pw_name
+            or account.pw_name in ('hr', 'index', 'muka') or account.pw_name.startswith('cdxrepro')
+            or not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode))):
+        raise ValueError('source UID required')
+    options = receive()
+    limit = options['maxBytes']
+    if type(limit) is not int or not 0 < limit <= 512 * 1024 * 1024:
+        raise ValueError('invalid read limit')
+    # /data/home is searchable by ordinary accounts but cannot be listed.
+    with opened(None, '/', TRAVERSE) as root, opened(root, 'data', TRAVERSE) as data:
+        with opened(data, 'home', TRAVERSE) as parent, opened(parent, account.pw_name, DIR, uid) as home:
+            collect(home, path, uid, limit)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (Gap, OSError, ValueError, KeyError, RecursionError):
+        sys.exit(1)

@@ -10,7 +10,9 @@ import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import { buildLangSmithCaseNavigationHref, buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { getLangSmithCaseStatus, readLangSmithCaseConfig } from '../lib/langsmith-case-link.mjs';
 import { loadSessionsMeta } from './session-meta-store.mjs';
-import { privateChatOwner, sgCodexReferences } from './sg-codex-references.mjs';
+import { sessionReferenceOwner, sgCodexReferences } from './sg-codex-references.mjs';
+import { feishuSearchGroup, sameSearchGroup, searchSgCodexContent } from './sg-codex-content-search.mjs';
+import { loadReferenceContentFilter } from './request-access-guard.mjs';
 
 const VERSION = 3;
 const STOP_WORDS = new Set('the a an is are was were to of for in on and or with me my please find session sessions 帮我 找到 查找 相关 关于 之前 现在 一个 一下 会话 历史 记录 请问 能否 怎么 如何'.split(' '));
@@ -95,6 +97,7 @@ export function createSessionLogSearch({
   sessionHref = id => buildSessionNavigationHref(id, { requireAbsolute: true }),
   caseHref = id => buildLangSmithCaseNavigationHref(id, { requireAbsolute: true }),
   codexReferences = sgCodexReferences,
+  codexContent = searchSgCodexContent,
 } = {}) {
   const cache = new ByteBudgetCache(cacheBudgetBytes('REMOTELAB_SESSION_SEARCH_CACHE_MIB', 64),
     entry => entry.estimatedBytes);
@@ -201,9 +204,8 @@ export function createSessionLogSearch({
     return { docs: docs.filter(Boolean), incomplete };
   }
 
-  // Owner-only SG Codex metadata. Only the conversation owner's own entries,
-  // never a group's or another Person's, even for administrators.
-  async function matchingCodex(owner, tokens) {
+  // Preserve the private title directory during migration, before any body manifest exists.
+  async function matchingCodexTitles(owner, tokens) {
     if (!owner) return { rows: [], incomplete: false };
     try {
       const tokenSet = new Set(tokens);
@@ -213,7 +215,7 @@ export function createSessionLogSearch({
           updatedAt: new Date(ref.updatedAt * 1000).toISOString(), archived: ref.archived, resume: `codex resume ${ref.id}` }));
       return { rows, incomplete: false };
     } catch (error) {
-      console.warn(`[session-log-search] SG Codex references unavailable: ${error.code || error.message}`);
+      console.warn(`[session-log-search] SG Codex references unavailable: ${error.code || error.name}`);
       return { rows: [], incomplete: true };
     }
   }
@@ -227,7 +229,7 @@ export function createSessionLogSearch({
       throw error;
     }
     const personalContext = scope === 'personal-context';
-    if (!['all', 'private-chat', 'personal-context'].includes(scope)) {
+    if (!['all', 'private-chat', 'personal-context', 'group'].includes(scope)) {
       throw Object.assign(new Error('Unknown history search scope'), { statusCode: 400 });
     }
     if (personalContext && (!authSession?.personId || authSession.authKind === 'service' || hrBrowserRestricted(authSession))) {
@@ -238,8 +240,26 @@ export function createSessionLogSearch({
       : authSession ? sessionAccessFilter(authSession, document) : () => true;
     const listed = await list();
     const all = listed.filter(visible);
+    const fromRuntime = authSession?.authKind === 'service' && sourceSessionId;
+    const originSession = fromRuntime ? all.find(session => session.id === sourceSessionId) : null;
+    const originGroup = feishuSearchGroup(originSession);
+    if (originGroup && scope !== 'all' && scope !== 'group') {
+      throw Object.assign(new Error('History search from a group must use its group scope'), { statusCode: 403 });
+    }
+    const group = (scope === 'group' || scope === 'all') ? originGroup : null;
+    if (scope === 'group' && (!group || (sessionId && sessionId !== sourceSessionId))) {
+      throw Object.assign(new Error('Group history search requires the originating Feishu group runtime'), { statusCode: 403 });
+    }
+    let groupFilter;
+    let groupFilterFailed = false;
+    if (group) {
+      try { groupFilter = await loadReferenceContentFilter(); }
+      catch { groupFilterFailed = true; groupFilter = () => false; }
+    }
     let selected = all.filter(session => /^[0-9a-f]{32}$/.test(session.id)
       && (!session.internalRole?.trim() || session.internalRole.trim() === 'scheduled_execution'));
+    if (group) selected = selected.filter(session => sameSearchGroup(group, feishuSearchGroup(session))
+      && groupFilter((session.name || '') + '\n' + (session.description || '')));
     const ids = new Set(listed.map(session => session.id));
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
     if (scope === 'private-chat') {
@@ -247,17 +267,40 @@ export function createSessionLogSearch({
       if (!key) throw Object.assign(new Error('private-chat search requires a Session with a known Feishu private-chat source'), { statusCode: 400 });
       selected = selected.filter(session => privateChatKey(session) === key);
     }
-    const coverage = scope === 'private-chat'
-      ? { scope, sourceSessionId: sessionId, searchedSessionCount: selected.length } : {};
+    const coverage = group || scope === 'private-chat'
+      ? { scope: group ? 'group' : scope, sourceSessionId: group ? sourceSessionId : sessionId,
+        searchedSessionCount: selected.length } : {};
     const tokens = [...new Set(terms(text, { query: true }))].slice(0, 128);
     if (!tokens.length) return { sessions: [], incomplete: false, ...coverage };
-    const chatOwner = scope === 'private-chat' ? privateChatOwner(all.find(session => session.id === sessionId), document) : null;
+    const chatOwner = scope === 'private-chat' ? sessionReferenceOwner(all.find(session => session.id === sessionId), document) : null;
     // A service caller must be the runtime of this private chat; a person must own it.
     const codexOwner = personalContext ? authSession : chatOwner && (!authSession
       || (authSession.authKind === 'service' ? sourceSessionId === sessionId : authSession.personId === chatOwner.personId))
       ? chatOwner : null;
-    const codex = scope === 'all' ? null : matchingCodex(codexOwner, tokens);
-    let { docs, incomplete } = await refresh(selected, new Set(tokens), scope !== 'all');
+    const tokenSet = new Set(tokens);
+    const global = scope === 'all' && !group;
+    const ownBrowserHistory = global && authSession?.authKind !== 'service';
+    const webRuntimeOwner = global && originSession && !originSession.conversation?.connector
+      && !originSession.sourceContext?.connector && !originSession.internalRole && !originSession.groupFeed
+      ? sessionReferenceOwner(originSession, document) : null;
+    const codexPrincipal = ownBrowserHistory ? authSession : webRuntimeOwner || codexOwner;
+    const codex = codexContent({ principal: codexPrincipal, group, global: ownBrowserHistory, allowContent,
+      match: row => {
+        const titleHits = matchingTerms(row.title, tokenSet).size;
+        const hits = row.segments.map(segment => ({ segment, hits: matchingTerms(segment.text, tokenSet).size }))
+          .filter(item => item.hits).sort((a, b) => b.hits - a.hits || b.segment.seq - a.segment.seq);
+        if (!titleHits && !hits.length) return null;
+        const chosen = hits.length ? hits.slice(0, 3).map(item => item.segment) : row.segments.slice(0, 1);
+        const matches = chosen.map(({ seq, role, timestamp, text: body }) => ({
+          seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
+        }));
+        return { score: titleHits * 3 + (hits[0]?.hits || 0),
+          result: { source: 'sg-codex', id: row.threadId, title: row.title, account: row.account,
+            updatedAt: row.updatedAt, archived: row.archived, excerpt: matches[0]?.excerpt || '',
+            matches, resume: `codex resume ${row.threadId}` } };
+      } }).catch(() => ({ rows: [], incomplete: true, available: true }));
+    let { docs, incomplete } = await refresh(selected, tokenSet, !global);
+    incomplete ||= groupFilterFailed;
     const averageLength = docs.reduce((sum, doc) => sum + doc.length, 0) / Math.max(1, docs.length) || 1;
     const idf = new Map(tokens.map(token => {
       const count = docs.filter(doc => doc.title.has(token) || doc.summary.has(token) || doc.body.has(token)).length;
@@ -282,11 +325,11 @@ export function createSessionLogSearch({
       || a.session.id.localeCompare(b.session.id)).slice(0, 3);
     let config;
     let configError = false;
-    if (scope === 'all') {
+    if (global) {
       try { config = await readCaseConfig(); } catch { configError = true; }
     }
     const sessions = await Promise.all(ranked.map(async ({ session, postings }) => {
-      if (scope !== 'all') {
+      if (!global) {
         const scores = new Map();
         for (const token of tokens) {
           for (const seq of postings.get(token) || []) scores.set(seq, (scores.get(seq) || 0) + idf.get(token));
@@ -297,6 +340,7 @@ export function createSessionLogSearch({
           try {
             const message = await readMessage(session.id, seq);
             if (!message) { incomplete = true; return null; }
+            if (group && !groupFilter((session.name || '') + '\n' + message.content)) return null;
             if (personalContext && (!message.final || !message.content
                 || (excludeRequestId && session.id === sessionId && message.requestId === excludeRequestId)
                 || !allowContent((session.name || '') + '\n' + message.content))) return null;
@@ -315,9 +359,12 @@ export function createSessionLogSearch({
         langsmithKind: snapshot?.kind || '',
         langsmithStatus: snapshot?.url ? 'available' : unavailable ? 'unavailable' : snapshot?.status || 'missing' };
     }));
-    if (!codex) return { sessions, incomplete, ...coverage };
-    const { rows: codexReferences, incomplete: codexIncomplete } = await codex;
-    return { sessions, codexReferences, incomplete: incomplete || codexIncomplete, ...coverage };
+    const body = await codex;
+    const legacy = !body.available && codexOwner ? await matchingCodexTitles(codexOwner, tokens) : null;
+    incomplete ||= body.incomplete || Boolean(legacy?.incomplete);
+    return { sessions: [...sessions.filter(session => !group || session.matches.length), ...body.rows],
+      ...(!global && !group ? { codexReferences: body.rows.length ? body.rows : legacy?.rows || [] } : {}),
+      incomplete, ...coverage };
   };
 }
 
