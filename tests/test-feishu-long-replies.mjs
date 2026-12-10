@@ -6,6 +6,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const home = await mkdtemp(join(tmpdir(), 'feishu-long-replies-'));
 setIsolatedTestHome(home);
+process.env.REMOTELAB_PUBLIC_BASE_URL = 'https://chat.example.test';
 const { sendFeishuText, processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
 const outbox = await import('../chat/source-deliveries.mjs');
 const { publishLiveAssistantReplies } = await import('../chat/native-final-publication.mjs');
@@ -75,8 +76,9 @@ try {
   const meetingPlan = { connector: 'feishu', sourceRouteId: 'meeting-digest',
     target: { ...target, sourceKind: 'feishu_meeting_digest', meetingId: '123456789025' } };
   const attachment = { mimeType: 'image/png', originalName: 'native.png', data: 'aW1hZ2U=' };
+  const file = { mimeType: 'application/pdf', originalName: '补充材料.pdf', assetId: 'asset-example' };
   const final = { text: '## 独立纪要\n\n保留完整正文。\n\n## 章节时间线\n\n00:00 开场',
-    attachments: [attachment] };
+    attachments: [attachment, file] };
   // A 5,000-character generic Markdown limit must not split a meeting post
   // which is still within the provider's rich-text byte limit.
   final.text += '\n\n' + '正文。'.repeat(1750) + '末尾。';
@@ -88,8 +90,8 @@ try {
     store: { get: () => assert.fail('meeting digest must publish only at terminal settlement') } });
   const parts = outbox.buildReplyDeliveries(meetingPlan, final, { running: false });
   assert.equal(parts.length, 1);
-  assert.deepEqual(parts[0].attachments, [attachment]);
-  assert.equal(outbox.buildReplyDeliveries({ ...meetingPlan, target }, final, { running: false }).length, 2);
+  assert.deepEqual(parts[0].attachments, [attachment, file]);
+  assert.equal(outbox.buildReplyDeliveries({ ...meetingPlan, target }, final, { running: false }).length, 3);
   await outbox.enqueueSourceDelivery({ sessionId: 'digest', responseId: 'digest', sourceDelivery: meetingPlan, ...final });
   await processSourceDeliveryOnce(digest.runtime, { requestRemoteLab });
   assert.equal(digest.uploads.length, 1);
@@ -101,7 +103,8 @@ try {
   const rows = JSON.parse(reply.data.content).zh_cn.content;
   assert(rows.flat().some(row => row.tag === 'img' && row.image_key === 'img_native_view'));
   assert.match(JSON.stringify(rows), /独立纪要[\s\S]+章节时间线[\s\S]+末尾。/);
-  console.log('meeting digest: one Feishu topic post retains text, timeline and inline image');
+  assert.match(JSON.stringify(rows), /https:\/\/chat\.example\.test\/api\/assets\/asset-example\/download/);
+  console.log('meeting digest: one Feishu topic post retains text, timeline, inline image and authenticated file link');
 
   // A lost acknowledgement, before or after controller commit, is recovered
   // from the durable connector receipt with zero additional provider calls.

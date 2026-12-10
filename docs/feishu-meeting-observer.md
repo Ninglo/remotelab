@@ -224,7 +224,8 @@ writes an empty array. At final publication the Connector reads the original
 Bot-owned root, edits its action line and verifies it by reading the message
 back. `group-digest-receipt.json` records the outcome. A failed edit is called
 out in the topic answer. The output contains one final topic post with the
-existing analysis and inline native images. Publication errors, including a
+existing analysis and inline native images. Other attachments link to the
+original RemoteLab assets through the configured public address. Publication errors, including a
 Feishu size limit, remain visible in delivery state. An uncertain root create
 without a message ID stops for inspection to avoid attaching to another
 meeting's identically worded digest. Manual uploads retain their own workflow.

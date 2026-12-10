@@ -4,6 +4,7 @@ import {
   shouldReplyToFeishuMessage,
 } from './index.mjs';
 import { feishuResponseError } from './delivery-errors.mjs';
+import { PUBLIC_BASE_URL } from '../../lib/config.mjs';
 
 export const MAX_FEISHU_OUTBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_FEISHU_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
@@ -165,7 +166,8 @@ export async function appendFeishuInlineReplyAttachments(runtime, text, attachme
       }
     }
     const filename = resolveFeishuAttachmentFilename(attachment).replace(/[\[\]\r\n]/g, '');
-    const download = new URL(resolveRemoteLabAttachmentDownloadPath(attachment), runtime.config.chatBaseUrl);
+    if (!PUBLIC_BASE_URL) return `附件保存在原会话：${filename}`;
+    const download = new URL(resolveRemoteLabAttachmentDownloadPath(attachment), PUBLIC_BASE_URL);
     return `[${filename}](${download.href})`;
   }));
   return [text, ...rows].filter(Boolean).join('\n\n');
