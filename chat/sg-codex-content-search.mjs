@@ -3,7 +3,7 @@ import { getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { routingPilotCardScope } from '../lib/group-routing-pilot.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import {
-  boundSgAccount, readCodexSnapshot, readContentState, readSgCodexBindings, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE,
+  boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readSgCodexBindings, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE,
 } from '../lib/sg-codex-content-store.mjs';
 import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { hrBrowserRestricted, isSessionAdministrator } from './session-access.mjs';
@@ -48,15 +48,18 @@ export function createSgCodexContentSearch({
         return response;
       }
       response.available = true;
+      response.claudemukaOnly = state.claudemukaOnly === true;
       const accounts = await loadBindings();
       const referenceAllowed = await loadFilter();
-      const isOwner = binding => Boolean(principal?.personId && (binding.personId === principal.personId
-        || (global && principal.authKind !== 'service' && isSessionAdministrator(principal, getAuthReadSnapshot()))));
-      const canReference = (binding, id) => group ? sharedThread(binding, id, group) : isOwner(binding);
+      const isOwner = binding => principal?.personId === binding.personId;
+      const canReadCodex = global && principal?.authKind !== 'service'
+        && isSessionAdministrator(principal, getAuthReadSnapshot());
+      const canReference = (binding, id) => group ? sharedThread(binding, id, group)
+        : isOwner(binding) || (canReadCodex && !isClaudemukaThread(id));
       const jobs = [];
       for (const account of Object.keys(accounts)) {
         const binding = boundSgAccount(account, accounts);
-        if (!binding || (!group && !isOwner(binding))) continue;
+        if (!binding || (!group && !isOwner(binding) && !canReadCodex)) continue;
         if (group && !Object.keys(binding.threadShares || {}).some(id => sharedThread(binding, id, group))) continue;
         const stored = state.accounts[account];
         if (stored?.bindingId !== binding.id) {
@@ -76,7 +79,7 @@ export function createSgCodexContentSearch({
         while (cursor < jobs.length) {
           const job = jobs[cursor++];
           try {
-            const row = await readCodexSnapshot(root, job.account, job.id, job.hash);
+            const row = await readSgContentSnapshot(root, job.account, job.id, job.hash);
             response.incomplete ||= !row.complete;
             if (!referenceAllowed(row.title + '\n' + row.cwd) || !allowContent(row.title + '\n' + row.cwd)
                 || row.segments.some(segment => !referenceAllowed(row.title + '\n' + segment.text)

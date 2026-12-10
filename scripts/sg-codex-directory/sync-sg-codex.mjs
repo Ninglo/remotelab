@@ -14,6 +14,7 @@ import { syncBoundSource } from './import-bound-refs.mjs';
 
 const run = promisify(execFile);
 const ROOT = process.env.INDEX_CATALOG_RELEASE_ROOT || '/data/remotelab-main';
+const CONTENT_ROOT = process.env.SG_CODEX_CONTENT_RELEASE_ROOT || ROOT;
 const STATE = process.env.SG_CODEX_DIRECTORY || '/var/lib/sg-codex-directory';
 const CATALOG = process.env.INDEX_CATALOG_FILE || '/home/index/.config/remotelab/chat-sessions.json';
 const ADAPTER = '/etc/codex/skills/sg-codex-history/source_refs.py';
@@ -126,8 +127,9 @@ export async function main() {
   } finally { await rm(tmp, { recursive: true, force: true }); }
   let content;
   try {
-    const { syncSgCodexContent } = await import(pathToFileURL(join(ROOT, 'scripts/sg-codex-content.mjs')));
-    content = { accounts: await syncSgCodexContent({ bindingsFile: BINDINGS, lockFile: LOCK }) };
+    const { syncSgCodexContent } = await import(pathToFileURL(join(CONTENT_ROOT, 'scripts/sg-codex-content.mjs')));
+    content = { accounts: await syncSgCodexContent({ bindingsFile: BINDINGS, lockFile: LOCK,
+      claudemukaOnly: process.env.SG_CODEX_CLAUDEMUKA_ONLY === '1' }) };
   } catch {
     content = { incomplete: true, error: 'CONTENT_SYNC_UNAVAILABLE' };
   }

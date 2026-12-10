@@ -1,3 +1,4 @@
+import { CLAUDEMUKA_PREFIX } from '../lib/sg-codex-content-store.mjs';
 import { canReferenceOwnSession, hrBrowserRestricted, sessionAccessFilter } from './session-access.mjs';
 import { getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -294,10 +295,12 @@ export function createSessionLogSearch({
         const matches = chosen.map(({ seq, role, timestamp, text: body }) => ({
           seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
         }));
+        const claude = row.source === 'claudemuka';
+        const id = claude ? row.threadId.slice(CLAUDEMUKA_PREFIX.length) : row.threadId;
         return { score: titleHits * 3 + (hits[0]?.hits || 0),
-          result: { source: 'sg-codex', id: row.threadId, title: row.title, account: row.account,
+          result: { source: claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
             updatedAt: row.updatedAt, archived: row.archived, excerpt: matches[0]?.excerpt || '',
-            matches, resume: `codex resume ${row.threadId}` } };
+            matches, resume: claude ? `claudemuka resume ${id}` : `codex resume ${id}` } };
       } }).catch(() => ({ rows: [], incomplete: true, available: true }));
     let { docs, incomplete } = await refresh(selected, tokenSet, !global);
     incomplete ||= groupFilterFailed;
@@ -360,10 +363,12 @@ export function createSessionLogSearch({
         langsmithStatus: snapshot?.url ? 'available' : unavailable ? 'unavailable' : snapshot?.status || 'missing' };
     }));
     const body = await codex;
-    const legacy = !body.available && codexOwner ? await matchingCodexTitles(codexOwner, tokens) : null;
+    const legacy = (!body.available || body.claudemukaOnly) && codexOwner ? await matchingCodexTitles(codexOwner, tokens) : null;
     incomplete ||= body.incomplete || Boolean(legacy?.incomplete);
+    const seenReferences = new Set(body.rows.map(row => `${row.source}:${row.id}`));
+    const references = [...body.rows, ...(legacy?.rows || []).filter(row => !seenReferences.has(`${row.source}:${row.id}`))];
     return { sessions: [...sessions.filter(session => !group || session.matches.length), ...body.rows],
-      ...(!global && !group ? { codexReferences: body.rows.length ? body.rows : legacy?.rows || [] } : {}),
+      ...(!global && !group ? { codexReferences: references } : {}),
       incomplete, ...coverage };
   };
 }

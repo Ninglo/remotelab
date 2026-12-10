@@ -11,9 +11,9 @@ import { writeDurableJson } from '../lib/durable-records.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import {
-  boundSgAccount, CODEX_THREAD_ID, digest, MAX_ROLLOUT_BYTES, ordinarySgAccount,
-  privateContentDirectory, readCodexSnapshot, readContentState, readSgCodexBindings,
-  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE,
+  boundSgAccount, CLAUDEMUKA_PREFIX, digest, isClaudemukaThread, MAX_ROLLOUT_BYTES, ordinarySgAccount,
+  privateContentDirectory, readSgContentSnapshot, readContentState, readSgCodexBindings,
+  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, validSgThreadId,
 } from '../lib/sg-codex-content-store.mjs';
 import { assignmentLease } from './sg-codex-directory/assignment-lease.mjs';
 
@@ -37,21 +37,25 @@ async function systemSource(account, binding, home) {
   });
 }
 
-function checkedCandidate(frame, home) {
-  if (!CODEX_THREAD_ID.test(frame.threadId || '') || typeof frame.path !== 'string'
+function checkedCandidate(frame, home, claudemukaOnly) {
+  if (!validSgThreadId(frame.threadId || '') || typeof frame.path !== 'string'
       || !Number.isSafeInteger(frame.size) || frame.size < 0 || !Number.isFinite(frame.mtimeMs)
       || typeof frame.stamp !== 'string' || typeof frame.indexTitle !== 'string' || typeof frame.archived !== 'boolean')
     throw new Error('INVALID_SOURCE_FRAME');
   const canonical = resolve(frame.path);
   const parts = relative(home, canonical).split(sep);
-  if (canonical !== frame.path || !isAbsolute(canonical) || parts.length < 3
-      || !['.codex', '.codex-sg'].includes(parts[0])
-      || !['sessions', 'archived_sessions'].includes(parts[1])) throw new Error('UNSAFE_ROLLOUT_PATH');
+  const claude = isClaudemukaThread(frame.threadId);
+  const safePath = claude ? parts.length === 5 && parts[0] === '.claudemuka' && parts[1] === 'sessions'
+    && parts[2] === 'projects' && /^[A-Za-z0-9_.-]+$/.test(parts[3])
+    && parts[4] === frame.threadId.slice(CLAUDEMUKA_PREFIX.length) + '.jsonl'
+    : !claudemukaOnly && parts.length >= 3 && ['.codex', '.codex-sg'].includes(parts[0])
+      && ['sessions', 'archived_sessions'].includes(parts[1]);
+  if (canonical !== frame.path || !isAbsolute(canonical) || !safePath) throw new Error('UNSAFE_ROLLOUT_PATH');
 }
 
 async function storedSnapshot(root, account, frame, prior) {
   if (!prior?.recordHash) return null;
-  const row = await readCodexSnapshot(root, account, frame.threadId, prior.recordHash).catch(() => null);
+  const row = await readSgContentSnapshot(root, account, frame.threadId, prior.recordHash).catch(() => null);
   return row?.threadId === frame.threadId ? row : null;
 }
 
@@ -74,13 +78,13 @@ function merge(frame, result, base, account, prior, allow) {
   if (!allow(cwd + '\n' + candidateTitle)
       || segments.some(segment => !allow(title + '\n' + segment.text))) return null;
   const latest = [iso(result.metadata.timestamp), base ? prior.latest : ''].sort().at(-1);
-  const row = { schema: 1, source: 'codex', account, threadId: frame.threadId, title, cwd,
+  const row = { schema: 1, source: isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex', account, threadId: frame.threadId, title, cwd,
     updatedAt: latest || new Date(frame.mtimeMs).toISOString(), archived: frame.archived,
     complete: result.complete, segments };
   return { row, bytesText, latest, explicitTitle: Boolean(explicitTitle) };
 }
 
-async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, allow, policyHash }) {
+async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, allow, policyHash, claudemukaOnly }) {
   const report = reportFor(account);
   const files = {}, records = {};
   const child = await openSource(account, binding, home);
@@ -94,7 +98,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
   let pending, seenScan = false, ended = false, observed = 0;
   const seen = new Set();
   try {
-    await send({ maxBytes });
+    await send({ maxBytes, claudemukaOnly });
     for await (const line of frames) {
       const frame = JSON.parse(line);
       if (ended) throw new Error('INVALID_SOURCE_FRAME');
@@ -103,7 +107,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         report.threads = frame.threads;
         report.gaps.push(...frame.gaps.map(reason => ({ reason })));
       } else if (frame.kind === 'candidate' && seenScan && !pending) {
-        checkedCandidate(frame, home);
+        checkedCandidate(frame, home, claudemukaOnly);
         if (seen.has(frame.threadId)) throw new Error('DUPLICATE_SOURCE_THREAD');
         seen.add(frame.threadId);
         observed++;
@@ -197,7 +201,7 @@ async function pruneSnapshots(root, state, account) {
       await privateContentDirectory(directory);
       for (const file of await readdir(directory)) {
         const [id, extension, tempId, suffix] = file.split('.');
-        if (extension !== 'json' || !CODEX_THREAD_ID.test(id)) continue;
+        if (extension !== 'json' || !validSgThreadId(id)) continue;
         if ((!tempId && !state.accounts[name]?.records[id])
             || (/^[a-f0-9]{16}$/.test(tempId || '') && suffix === 'tmp'))
           await unlink(join(directory, file));
@@ -207,7 +211,7 @@ async function pruneSnapshots(root, state, account) {
 }
 
 export async function syncSgCodexContent({
-  account, dryRun = false, root = SG_CODEX_CONTENT_DIR, bindingsFile = SG_CODEX_BINDINGS_FILE,
+  account, dryRun = false, claudemukaOnly = false, root = SG_CODEX_CONTENT_DIR, bindingsFile = SG_CODEX_BINDINGS_FILE,
   lockFile = join(bindingsFile, '..', 'assignment.lock'), loadBindings = () => readSgCodexBindings(bindingsFile),
   openSource = systemSource, homeFor = name => `/data/home/${name}`, maxBytes = MAX_ROLLOUT_BYTES,
   guardFile = process.env.REMOTELAB_REQUEST_ACCESS_GUARD || (openSource === systemSource ? SG_CODEX_GUARD_FILE : undefined),
@@ -236,15 +240,25 @@ export async function syncSgCodexContent({
             if (binding.id !== known.id) throw new Error('BINDING_CHANGED');
             if (!dryRun) await privateContentDirectory(join(root, name), true);
             return collectAccount({ root, account: name, binding, previous, dryRun, maxBytes, home,
-              openSource, allow, policyHash });
+              openSource, allow, policyHash, claudemukaOnly });
           });
         } catch {
           result.report.gaps.push({ reason: 'account-source-unavailable' });
         }
       }
+      const home = resolve(homeFor(name)) + sep;
       if (account) {
-        const home = resolve(homeFor(name));
-        for (const path of Object.keys(next.files)) if (path.startsWith(home + sep)) delete next.files[path];
+        for (const path of Object.keys(next.files)) if (path.startsWith(home)) delete next.files[path];
+      }
+      const stored = previous.accounts[name];
+      if (claudemukaOnly && known && stored?.bindingId === known.id) {
+        for (const [path, file] of Object.entries(previous.files)) {
+          if (path.startsWith(home) && !isClaudemukaThread(file.threadId) && file.bindingId === known.id)
+            next.files[path] = file;
+        }
+        for (const [id, hash] of Object.entries(stored.records)) {
+          if (!isClaudemukaThread(id)) result.records[id] = hash;
+        }
       }
       Object.assign(next.files, result.files);
       if (known) next.accounts[name] = { bindingId: known.id, records: result.records,
@@ -253,6 +267,7 @@ export async function syncSgCodexContent({
       reports.push(result.report);
     }
     if (!dryRun) {
+      if (!account) next.claudemukaOnly = claudemukaOnly;
       await writeDurableJson(join(root, 'state.json'), next);
       await pruneSnapshots(root, next, account);
     }
@@ -265,11 +280,11 @@ export async function syncSgCodexContent({
 
 async function cli(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    account: { type: 'string' }, all: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, json: { type: 'boolean' },
+    account: { type: 'string' }, all: { type: 'boolean' }, 'claudemuka-only': { type: 'boolean' }, 'dry-run': { type: 'boolean' }, json: { type: 'boolean' },
   } });
   if (positionals.length !== 1 || positionals[0] !== 'sync' || (values.account !== undefined && values.all))
     throw new Error('USAGE');
-  const accounts = await syncSgCodexContent({ account: values.account, dryRun: values['dry-run'] });
+  const accounts = await syncSgCodexContent({ account: values.account, dryRun: values['dry-run'], claudemukaOnly: values['claudemuka-only'] });
   if (values.json) console.log(JSON.stringify(accounts));
   else for (const row of accounts) console.log(JSON.stringify(row));
   if (accounts.some(row => row.gaps.length)) process.exitCode = 2;
@@ -278,7 +293,7 @@ async function cli(args) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { await cli(process.argv.slice(2)); }
   catch {
-    console.error('SG Codex sync unavailable. Usage: sg-codex-content.mjs sync [--account NAME | --all] [--dry-run] [--json]');
+    console.error('SG Codex sync unavailable. Usage: sg-codex-content.mjs sync [--account NAME | --all] [--claudemuka-only] [--dry-run] [--json]');
     process.exitCode = 1;
   }
 }

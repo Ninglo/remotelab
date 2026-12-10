@@ -17,7 +17,7 @@ from pathlib import Path
 r = runpy.run_path(sys.argv[1])
 with r['opened'](None, sys.argv[2], r['DIR'], os.getuid()) as fd:
     options = r['receive']()
-    r['collect'](fd, Path(sys.argv[2]), os.getuid(), options['maxBytes'])
+    r['collect'](fd, Path(sys.argv[2]), os.getuid(), options['maxBytes'], options.get('claudemukaOnly', False))
 `;
 
 async function fixture(t, overrides = {}) {
@@ -227,4 +227,68 @@ test('concurrent writers serialize and removal hides the snapshot after the next
   const revoked = await syncSgCodexContent({ ...f.options, account: undefined, loadBindings: async () => ({}) });
   assert.deepEqual(revoked, []);
   await assert.rejects(f.snapshot(ids[0]), { code: 'ENOENT' });
+});
+
+test('claudemuka only scans registered transcripts, isolates thread shares, and projects user/assistant text', async t => {
+  const f = await fixture(t);
+  const registry = join(f.home, '.claudemuka', 'index-v1');
+  const project = join(f.home, '.claudemuka', 'sessions', 'projects', '-fixture');
+  await mkdir(registry, { recursive: true });
+  await mkdir(project, { recursive: true });
+  const nativeId = ids[0], id = 'claudemuka:' + nativeId;
+  const file = join(project, nativeId + '.jsonl');
+  const claude = (role, content, flags = {}, sessionId = nativeId) =>
+    JSON.stringify({ type: role, sessionId, timestamp, cwd: '/fixture', message: { role, content }, ...flags }) + '\n';
+  const text = text => ({ type: 'text', text });
+  await writeFile(join(registry, nativeId), '-fixture/' + nativeId + '.jsonl\n');
+  await writeFile(file, claude('user', '普通测试标题') + claude('assistant', [
+    text('bodyonlyneedle'), text('<private>hiddenneedle</private>'),
+    { type: 'thinking', thinking: 'hiddenneedle' }, { type: 'tool_use', input: { label: 'hiddenneedle' } },
+  ]) + claude('user', [{ type: 'tool_result', content: [text('hiddenneedle')] }, { type: 'document', source: 'hiddenneedle' }])
+    + claude('user', [text('hiddenneedle')], { toolUseResult: { value: 'hiddenneedle' } })
+    + claude('assistant', [text('hiddenneedle')], { isSidechain: true })
+    + claude('assistant', [text('hiddenneedle')], { isApiErrorMessage: true })
+    + claude('user', 'hiddenneedle', { isCompactSummary: true })
+    + claude('user', '<local-command-stdout>hiddenneedle</local-command-stdout>')
+    + claude('user', 'ANTHROPIC_AUTH_TOKEN: synthetic-credential-fixture')
+    + claude('user', 'hiddenneedle', {}, ids[1]));
+  await writeFile(join(project, ids[1] + '.jsonl'), '{old transcript deliberately unreadable}\n');
+  await writeFile(f.rollout(nativeId), 'old Codex rollout deliberately unreadable\n');
+  const dry = await f.run({ claudemukaOnly: true, dryRun: true });
+  assert.deepEqual([dry.threads, dry.parsed, dry.gaps], [1, 1, []]);
+  assert.deepEqual(await f.run({ claudemukaOnly: true }), dry);
+  const snapshot = await f.snapshot(id);
+  assert.equal(snapshot.source, 'claudemuka');
+  assert.equal(snapshot.title, '普通测试标题');
+  assert.deepEqual(snapshot.segments.map(({ role, text }) => [role, text]), [
+    ['user', '普通测试标题'], ['assistant', 'bodyonlyneedle'],
+  ]);
+  const inc = claude('assistant', [text('secondnightneedle')]);
+  await appendFile(file, inc);
+  assert.equal((await f.run({ claudemukaOnly: true })).bytesParsed, Buffer.byteLength(inc));
+  assert.equal((await f.run({ claudemukaOnly: true })).skipped, 1);
+
+  const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
+  const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
+  const group = { sourceRouteId: 'fixture-bot', tenantKey: 'tenant', chatId: 'group' };
+  const groupSession = { id: 'c'.repeat(32), name: 'Fixture group', conversation: {
+    connector: 'feishu', sourceRouteId: group.sourceRouteId, target: { ...group, chatType: 'group' },
+  } };
+  const account = { uid: 1200, personId: 'person-owner', threadShares: { [nativeId]: [group] } };
+  const codexContent = createSgCodexContentSearch({ root: f.root, loadBindings: async () => ({ employee: account }),
+    loadFilter: async () => () => true, registeredGroup: async () => true });
+  const search = createSessionLogSearch({ codexContent, historyDir: join(f.dir, 'history'), indexDir: join(f.dir, 'index'),
+    list: async () => [groupSession], readCaseConfig: async () => ({}) });
+  const q = 'bodyonlyneedle';
+  const mine = await search(q, { authSession: { personId: 'person-owner' } });
+  assert.deepEqual(mine.sessions.map(({ source, id, resume, excerpt }) => ({ source, id, resume, excerpt })),
+    [{ source: 'claudemuka', id: nativeId, resume: 'claudemuka resume ' + nativeId, excerpt: q }]);
+  assert.deepEqual((await search(q, { authSession: { personId: 'other' } })).sessions, []);
+  const groupSearch = { scope: 'group', sourceSessionId: groupSession.id, authSession: { authKind: 'service' } };
+  assert.deepEqual((await search(q, groupSearch)).sessions, [], 'a Codex grant for the same UUID does not grant Claude access');
+  account.threadShares = { [id]: [group] };
+  assert.equal((await search(q, groupSearch)).sessions[0].id, nativeId);
+  account.threadShares = {};
+  assert.deepEqual((await search(q, groupSearch)).sessions, []);
+  assert.deepEqual((await search('hiddenneedle', { authSession: { personId: 'person-owner' } })).sessions, []);
 });

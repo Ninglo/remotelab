@@ -12,6 +12,9 @@ from contextlib import contextmanager
 
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 ROLLOUT = re.compile(r'rollout-(?:.*?-)?(' + UUID + r')(?:_' + UUID + r')?\.jsonl(?:\.zst)?')
+CLAUDE_PATH = re.compile(r'([A-Za-z0-9_.-]+)/(' + UUID + r')\.jsonl')
+CLAUDE_SYNTHETIC = re.compile(r'<(?:local-command-[\w-]+|command-(?:name|message|args)|system-reminder|task-notification|bash-(?:input|stdout|stderr))\b', re.I)
+CLAUDE_CREDENTIAL = re.compile(r'(?i)\b(?:sk-[a-z0-9_-]{12,}|(?:anthropic_(?:api_key|auth_token)|authorization|api[-_ ]?key|SS\s*SaiCode(?:\s+Key)?)["\x27]?\s*[:=]\s*["\x27]?(?:bearer\s+)?[^\s"\x27]{8,})')
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 TRAVERSE = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -118,7 +121,7 @@ def walk(fd, prefix, uid, archived, index, candidates, gaps):
                 gaps.add('rollout-tree-unavailable')
 
 
-def inventory(home, uid, limit):
+def codex_inventory(home, uid, limit):
     candidates, gaps = {}, set()
     for root_name in ('.codex', '.codex-sg'):
         try:
@@ -137,6 +140,57 @@ def inventory(home, uid, limit):
         except (Gap, OSError):
             gaps.add('codex-home-unavailable')
     return [value[1] for _, value in sorted(candidates.items())], sorted(gaps)
+
+
+def claude_inventory(home, uid):
+    candidates, gaps = [], set()
+    try:
+        with beneath(home, ('.claudemuka', 'index-v1'), DIR, uid) as registry:
+            for marker in sorted(os.listdir(registry)):
+                if not re.fullmatch(UUID, marker):
+                    continue
+                try:
+                    with opened(registry, marker, FILE, uid) as record:
+                        relative = os.read(record, 1024).decode('ascii').rstrip('\n')
+                    match = CLAUDE_PATH.fullmatch(relative)
+                    if not match or match[2] != marker or match[1] in ('.', '..'):
+                        raise Gap('invalid-claudemuka-registry')
+                    path = ('.claudemuka', 'sessions', 'projects', *relative.split('/'))
+                    with beneath(home, path, FILE, uid) as fd:
+                        candidates.append(dict(path=path, threadId='claudemuka:' + marker, archived=False,
+                                               indexTitle='', **file_stamp(os.fstat(fd))))
+                except FileNotFoundError:
+                    # Claude records SessionStart before creating a transcript.
+                    continue
+                except (OSError, Gap, ValueError):
+                    gaps.add('claudemuka-transcript-unavailable')
+    except FileNotFoundError:
+        pass
+    except (OSError, Gap):
+        gaps.add('claudemuka-registry-unavailable')
+    return candidates, sorted(gaps)
+
+
+def claude_message(row, native_id):
+    role = row.get('type')
+    message = row.get('message')
+    if (role not in ('user', 'assistant') or row.get('sessionId') != native_id
+            or not isinstance(message, dict) or message.get('role') != role
+            or any(row.get(flag) for flag in ('isSidechain', 'isMeta', 'isCompactSummary',
+                                              'isVisibleInTranscriptOnly', 'isApiErrorMessage',
+                                              'sourceToolAssistantUUID', 'toolUseResult'))
+            or message.get('model') == '<synthetic>'):
+        return '', ''
+    parts = message.get('content')
+    if isinstance(parts, str):
+        parts = [{'type': 'text', 'text': parts}]
+    if not isinstance(parts, list):
+        raise Gap('invalid-message')
+    text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and part.get('type') == 'text'
+                     and isinstance(part.get('text'), str)
+                     and not CLAUDE_SYNTHETIC.search(part['text'])
+                     and not CLAUDE_CREDENTIAL.search(part['text']))
+    return role, text
 
 
 @contextmanager
@@ -189,6 +243,8 @@ def record_lines(source, candidate, prior, limit, compressed):
     complete, segments, text_bytes = True, [], 0
     metadata, latest, terminated = {}, '', True
     end = limit if compressed else candidate['size']
+    claude = candidate['threadId'].startswith('claudemuka:')
+    native_id = candidate['threadId'].removeprefix('claudemuka:')
     while offset < end:
         remaining = end - offset
         line = source.readline(min(remaining, MAX_LINE) + (1 if compressed else 0))
@@ -215,30 +271,41 @@ def record_lines(source, candidate, prior, limit, compressed):
             continue
         if not isinstance(row, dict):
             raise Gap('invalid-rollout-line')
-        payload = row.get('payload')
-        if not isinstance(payload, dict):
-            continue
-        if row.get('type') in ('session_meta', 'turn_context') and protected_cwd(string(payload.get('cwd'))):
-            raise Restricted()
-        if row.get('type') == 'session_meta' and not seen_meta:
-            if payload.get('id') and payload['id'] != candidate['threadId']:
-                raise Gap('thread-id-mismatch')
-            cwd = string(payload.get('cwd'))
-            metadata = dict(cwd=cwd, title=string(payload.get('title'))[:240])
-            seen_meta = True
         timestamp = string(row.get('timestamp'))
-        latest = max(latest, timestamp)
-        if row.get('type') != 'response_item' or payload.get('type') != 'message' or payload.get('role') not in ('user', 'assistant'):
-            continue
-        parts = payload.get('content')
-        if not isinstance(parts, list):
-            raise Gap('invalid-message')
-        text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str))
+        if claude:
+            cwd = string(row.get('cwd'))
+            if protected_cwd(cwd):
+                raise Restricted()
+            if cwd and not seen_meta:
+                metadata = dict(cwd=cwd)
+                seen_meta = True
+            role, text = claude_message(row, native_id)
+        else:
+            payload = row.get('payload')
+            if not isinstance(payload, dict):
+                continue
+            if row.get('type') in ('session_meta', 'turn_context') and protected_cwd(string(payload.get('cwd'))):
+                raise Restricted()
+            if row.get('type') == 'session_meta' and not seen_meta:
+                if payload.get('id') and payload['id'] != candidate['threadId']:
+                    raise Gap('thread-id-mismatch')
+                cwd = string(payload.get('cwd'))
+                metadata = dict(cwd=cwd, title=string(payload.get('title'))[:240])
+                seen_meta = True
+            latest = max(latest, timestamp)
+            role = payload.get('role')
+            if row.get('type') != 'response_item' or payload.get('type') != 'message' or role not in ('user', 'assistant'):
+                continue
+            parts = payload.get('content')
+            if not isinstance(parts, list):
+                raise Gap('invalid-message')
+            text = '\n'.join(part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str))
         if text.strip():
+            latest = max(latest, timestamp)
             text_bytes += len(text.encode('utf-8'))
             if text_bytes > MAX_TEXT:
                 raise Gap('rollout-text-too-large')
-            segments.append(dict(role=payload['role'], timestamp=timestamp, text=text))
+            segments.append(dict(role=role, timestamp=timestamp, text=text))
     if compressed and offset == end and source.read(1):
         raise Gap('rollout-too-large')
     return dict(append=append, complete=complete, segments=segments, metadata=dict(metadata, timestamp=latest),
@@ -264,8 +331,12 @@ def read_candidate(home, uid, candidate, prior, limit):
         return result
 
 
-def collect(home, home_path, uid, limit):
-    candidates, gaps = inventory(home, uid, limit)
+def collect(home, home_path, uid, limit, claudemuka_only=False):
+    candidates, gaps = claude_inventory(home, uid)
+    if not claudemuka_only:
+        codex, codex_gaps = codex_inventory(home, uid, limit)
+        candidates += codex
+        gaps = sorted(set(gaps + codex_gaps))
     emit('scan', threads=len(candidates), gaps=gaps)
     for candidate in candidates:
         absolute = str(home_path.joinpath(*candidate['path']))
@@ -305,7 +376,7 @@ def main():
     # /data/home is searchable by ordinary accounts but cannot be listed.
     with opened(None, '/', TRAVERSE) as root, opened(root, 'data', TRAVERSE) as data:
         with opened(data, 'home', TRAVERSE) as parent, opened(parent, account.pw_name, DIR, uid) as home:
-            collect(home, path, uid, limit)
+            collect(home, path, uid, limit, options.get('claudemukaOnly') is True)
 
 
 if __name__ == '__main__':
