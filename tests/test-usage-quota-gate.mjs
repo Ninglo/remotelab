@@ -3,18 +3,24 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mock } from 'node:test';
 import { promisify } from 'node:util';
 import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const tempHome = await mkdtemp(join(tmpdir(), 'remotelab-usage-quota-'));
 setIsolatedTestHome(tempHome);
+process.env.TZ = 'Etc/UTC';
 const { loadQuotaConfig, recordRunPerson, enforceUsageQuota } = await import('../lib/usage-quota-gate.mjs');
 
 const tool = 'claude-topic-pilot';
 const personId = 'person_alice';
 const otherPerson = 'person_bob';
-const now = new Date('2026-12-07T16:05:00Z'); // Dec 8 in Shanghai, Dec 7 in UTC.
+const now = new Date('2026-12-08T02:00:00Z');
+const earlyNow = new Date('2026-12-07T16:45:00Z'); // Dec 8 in Shanghai, Dec 7 in UTC.
+const midnight = new Date('2026-12-07T16:00:00Z');
 const day = '2026-12-08';
+const previousFileDay = '2026-12-07';
+mock.timers.enable({ apis: ['Date'], now });
 const defaults = {
   version: 1, enabled: true, tool, timeZone: 'Asia/Shanghai',
   perPersonDailyTokens: 400000, perPersonDailyMessages: 30, totalDailyTokens: 8000000, overrides: {},
@@ -38,13 +44,22 @@ async function ledger(root, rows, date = day) {
 const usage = (runId, totalTokens, extra = {}) => ({
   type: 'run_usage', tool, runId, sessionId: 'session-test', totalTokens, operationGroup: 'foreground', ...extra,
 });
-const check = (root, extra = {}) => enforceUsageQuota({ tool, personId, operationGroup: 'foreground', ...extra }, { root, now });
-async function rejectQuota(root, message, extra = {}) {
-  await assert.rejects(check(root, extra), error => {
+async function record(runId, owner, root, at = now) {
+  mock.timers.setTime(at.getTime());
+  try { await recordRunPerson(runId, owner, { tool, root }); }
+  finally { mock.timers.setTime(now.getTime()); }
+}
+const readPeople = async root => JSON.parse(await readFile(peoplePath(root), 'utf8'));
+const check = (root, extra = {}, at = now) => enforceUsageQuota(
+  { tool, personId, operationGroup: 'foreground', ...extra }, { root, now: at },
+);
+async function rejectQuota(root, message, extra = {}, at = now, timeZone = '北京时间') {
+  await assert.rejects(check(root, extra, at), error => {
     assert.equal(error.code, 'USAGE_QUOTA_EXCEEDED');
     assert.equal(error.statusCode, 429);
     assert.match(error.message, message);
-    assert.match(error.message, /额度每天北京时间 0 点重置/);
+    assert.ok(error.message.includes(`额度每天${timeZone}`), error.message);
+    assert.match(error.message, / 0 点重置/);
     return true;
   });
 }
@@ -71,25 +86,25 @@ try {
   await run('under personal limits; missing daily ledger is empty', async () => {
     const root = await fixture();
     await check(root);
-    await recordRunPerson('under', personId, root);
+    await record('under', personId, root);
     await ledger(root, [usage('under', 399999)]);
     await check(root);
   });
   await run('personal tokens exceeded', async () => {
     const root = await fixture();
-    await recordRunPerson('over', personId, root);
+    await record('over', personId, root);
     await ledger(root, [usage('over', 412000)]);
     await rejectQuota(root, /已用 41\.2 万 tokens \/ 上限 40 万/);
   });
   await run('personal message count exceeded even with low tokens', async () => {
     const root = await fixture();
-    await recordRunPerson('many', personId, root);
+    await record('many', personId, root);
     await ledger(root, Array.from({ length: 31 }, () => usage('many', 10)));
     await rejectQuota(root, /消息额度.*31 条 \/ 上限 30 条/);
   });
   await run('at the token, message and site thresholds rejects (>=)', async () => {
     const root = await fixture();
-    await recordRunPerson('equal', personId, root);
+    await record('equal', personId, root);
     await ledger(root, [usage('equal', 400000)]);
     await rejectQuota(root, /已用 40 万 tokens/);
     await ledger(root, Array.from({ length: 30 }, () => usage('equal', 1)));
@@ -103,9 +118,9 @@ try {
       [otherPerson]: { perPersonDailyMessages: 1 },
       person_tight: { perPersonDailyTokens: 100 },
     } });
-    await recordRunPerson('alice', personId, root);
-    await recordRunPerson('bob', otherPerson, root);
-    await recordRunPerson('tight', 'person_tight', root);
+    await record('alice', personId, root);
+    await record('bob', otherPerson, root);
+    await record('tight', 'person_tight', root);
     await ledger(root, [usage('alice', 500000), usage('bob', 10), usage('tight', 100)]);
     await check(root);
     await rejectQuota(root, /消息额度/, { personId: otherPerson });
@@ -115,8 +130,8 @@ try {
   });
   await run('Shanghai calendar day only; yesterday and other rows ignored', async () => {
     const root = await fixture();
-    await recordRunPerson('day-test', personId, root);
-    await ledger(root, [usage('day-test', 900000)], '2026-12-07');
+    await record('day-test', personId, root);
+    await ledger(root, [usage('day-test', 900000, { ts: '2026-12-07T15:59:00Z' })], previousFileDay);
     await ledger(root, [
       usage('day-test', 1), usage('day-test', 900000, { tool: 'codex' }),
       usage('day-test', 900000, { type: 'other' }),
@@ -127,7 +142,7 @@ try {
   });
   await run('background usage not attributed; background invocation exempt even over site budget', async () => {
     const root = await fixture();
-    await recordRunPerson('background', personId, root);
+    await record('background', personId, root);
     await ledger(root, Array.from({ length: 40 }, () => usage('background', 20000, { operationGroup: 'background' })));
     await check(root);
     await ledger(root, [usage('background', 9000000, { operationGroup: 'background' })]);
@@ -136,7 +151,7 @@ try {
   });
   await run('unmapped run IDs and other people do not count toward a person', async () => {
     const root = await fixture();
-    await recordRunPerson('bob', otherPerson, root);
+    await record('bob', otherPerson, root);
     await ledger(root, [usage('unmapped', 1000000), usage('bob', 1000000)]);
     await check(root);
     await rejectQuota(root, /额度已用完/, { personId: otherPerson });
@@ -149,7 +164,7 @@ try {
   });
   await run('site budget includes mapped, unmapped and background usage of configured tool only', async () => {
     const root = await fixture();
-    await recordRunPerson('site-bob', otherPerson, root);
+    await record('site-bob', otherPerson, root);
     await ledger(root, [
       usage('site-bob', 4000000), usage('unmapped', 3000000),
       usage('bg', 1000001, { operationGroup: 'background' }),
@@ -177,12 +192,14 @@ try {
   });
   await run('idempotent attribution, overwrite, atomic mode 0600', async () => {
     const root = await fixture();
-    await recordRunPerson('a', personId, root);
-    await recordRunPerson('b', otherPerson, root);
-    await recordRunPerson('a', personId, root);
-    assert.deepEqual(JSON.parse(await readFile(peoplePath(root), 'utf8')), { a: personId, b: otherPerson });
-    await recordRunPerson('a', otherPerson, root);
-    assert.deepEqual(JSON.parse(await readFile(peoplePath(root), 'utf8')), { a: otherPerson, b: otherPerson });
+    await record('a', personId, root);
+    await record('b', otherPerson, root);
+    const before = await stat(peoplePath(root));
+    await record('a', personId, root);
+    assert.equal((await stat(peoplePath(root))).ino, before.ino);
+    assert.deepEqual(await readPeople(root), { version: 2, days: { [day]: { a: personId, b: otherPerson } } });
+    await record('a', otherPerson, root);
+    assert.deepEqual(await readPeople(root), { version: 2, days: { [day]: { a: otherPerson, b: otherPerson } } });
     assert.equal((await stat(peoplePath(root))).mode & 0o777, 0o600);
   });
   await run('mtime changes reload config; removal disables it; default time zone works', async () => {
@@ -203,21 +220,182 @@ try {
     const moduleUrl = new URL('../lib/usage-quota-gate.mjs', import.meta.url).href;
     await Promise.all(Array.from({ length: 8 }, (_, index) =>
       exec(process.execPath, ['--input-type=module', '-e',
-        `import { recordRunPerson } from ${JSON.stringify(moduleUrl)};
-         await recordRunPerson(process.argv[1], process.argv[2], process.argv[3]);`,
-        `child-${index}`, personId, root])));
-    const people = JSON.parse(await readFile(peoplePath(root), 'utf8'));
-    assert.equal(Object.keys(people).length, 8);
-    for (let i = 0; i < 8; i++) assert.equal(people[`child-${i}`], personId);
+        `import { mock } from 'node:test';
+         import { recordRunPerson } from ${JSON.stringify(moduleUrl)};
+         const [runId, personId, tool, root, now] = process.argv.slice(1);
+         mock.timers.enable({ apis: ['Date'], now: new Date(now) });
+         await recordRunPerson(runId, personId, { tool, root });`,
+        `child-${index}`, personId, tool, root, (index % 2 === 0 ? now : earlyNow).toISOString()])));
+    const { version, days } = await readPeople(root);
+    assert.equal(version, 2);
+    assert.deepEqual(Object.keys(days).sort(), [previousFileDay, day]);
+    assert.equal(Object.keys(days[day]).length, 4);
+    assert.equal(Object.keys(days[previousFileDay]).length, 4);
+    for (let i = 0; i < 8; i++) {
+      const bucket = i % 2 === 0 ? day : previousFileDay;
+      assert.equal(days[bucket][`child-${i}`], personId);
+    }
   });
   await run('mapping corruption cannot overwrite existing attribution', async () => {
     const root = await fixture();
-    await recordRunPerson('original', personId, root);
+    await record('original', personId, root);
     await writeFile(peoplePath(root), '{bad');
-    await assert.rejects(recordRunPerson('new', personId, root));
+    await assert.rejects(record('new', personId, root));
     assert.equal(await readFile(peoplePath(root), 'utf8'), '{bad');
+  });
+  await run('Beijing 00:30 usage counts in the previous UTC file', async () => {
+    const root = await fixture();
+    await record('early', personId, root, earlyNow);
+    await ledger(root, [usage('early', 400000, { ts: '2026-12-07T16:30:00Z' })], previousFileDay);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, earlyNow);
+  });
+  await run('the window includes Beijing midnight and excludes 23:59 and now', async () => {
+    const root = await fixture();
+    await record('boundary', personId, root, midnight);
+    const excluded = [
+      usage('boundary', 900000, { ts: '2026-12-07T15:59:00Z', recordedAt: '2026-12-07T16:10:00Z' }),
+      usage('boundary', 900000, { ts: earlyNow.toISOString() }),
+    ];
+    await ledger(root, excluded, previousFileDay);
+    await check(root, {}, earlyNow);
+    await ledger(root, [...excluded, usage('boundary', 400000, { ts: midnight.toISOString() })], previousFileDay);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, earlyNow);
+  });
+  await run('two ledger files and their mapping buckets contribute to one quota day', async () => {
+    const root = await fixture();
+    await record('outside-bucket', personId, root, new Date('2026-12-06T23:00:00Z'));
+    await record('previous-file', personId, root, earlyNow);
+    await record('current-file', personId, root);
+    await ledger(root, [usage('previous-file', 230000, { ts: '2026-12-07T17:00:00Z' })], previousFileDay);
+    await ledger(root, [
+      usage('current-file', 160000, { ts: '2026-12-08T00:05:00Z' }),
+      usage('previous-file', 10000, { ts: '2026-12-08T00:10:00Z' }),
+      usage('outside-bucket', 900000, { ts: '2026-12-08T00:15:00Z' }),
+    ]);
+    await rejectQuota(root, /已用 40 万 tokens/);
+  });
+  await run('recordedAt is used only when ts is missing or unparseable', async () => {
+    const root = await fixture();
+    await record('fallback', personId, root, earlyNow);
+    await ledger(root, [
+      usage('fallback', 250000, { recordedAt: '2026-12-07T16:20:00Z' }),
+      usage('fallback', 150000, { ts: 'invalid', recordedAt: '2026-12-07T16:30:00Z' }),
+      usage('fallback', 900000, { recordedAt: '2026-12-07T15:59:00Z' }),
+      usage('fallback', 900000, { ts: '2026-12-07T16:50:00Z', recordedAt: '2026-12-07T16:30:00Z' }),
+    ], previousFileDay);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, earlyNow);
+  });
+  await run('rows without usable timestamps count only when their file day overlaps the window', async () => {
+    const root = await fixture();
+    await record('unknown-date', personId, root, earlyNow);
+    await ledger(root, [usage('unknown-date', 900000)], '2026-12-06');
+    await ledger(root, [usage('unknown-date', 1)], previousFileDay);
+    await ledger(root, [usage('unknown-date', 399999, { ts: 'bad', recordedAt: 'bad' })]);
+    await check(root, {}, midnight);
+    await check(root, {}, new Date('2026-12-08T00:00:00Z'));
+    await rejectQuota(root, /已用 40 万 tokens/, {}, new Date('2026-12-08T00:00:00.001Z'));
+    await ledger(root, [usage('unknown-date', 400000)], previousFileDay);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, earlyNow);
+  });
+  await run('site quota uses the same window and includes unmapped and background rows', async () => {
+    const root = await fixture();
+    await ledger(root, [
+      usage('outside', 9000000, { ts: '2026-12-07T15:59:00Z' }),
+      usage('unmapped', 4500000, { ts: '2026-12-07T16:30:00Z' }),
+    ], previousFileDay);
+    await ledger(root, [
+      usage('background', 3500000, { ts: '2026-12-08T01:00:00Z', operationGroup: 'background' }),
+      usage('future', 9000000, { ts: now.toISOString() }),
+    ]);
+    await check(root, {}, earlyNow);
+    await rejectQuota(root, /全站额度.*已用 800 万 tokens/);
+  });
+  await run('valid config writes only its target tool, including when disabled', async () => {
+    for (const enabled of [true, false]) {
+      const root = await fixture({ ...defaults, enabled });
+      await recordRunPerson('codex-run', personId, { tool: 'codex', root });
+      await assert.rejects(readPeople(root), { code: 'ENOENT' });
+      await record('claude-run', personId, root);
+      await recordRunPerson('gemini-run', personId, { tool: 'gemini', root });
+      assert.deepEqual(await readPeople(root), { version: 2, days: { [day]: { 'claude-run': personId } } });
+    }
+    const unconfigured = await fixture(null);
+    await recordRunPerson('codex-run', personId, { tool: 'codex', root: unconfigured });
+    assert.deepEqual(await readPeople(unconfigured), { version: 2, days: { [day]: { 'codex-run': personId } } });
+  });
+  await run('mapping buckets follow the process time zone like the ledger filenames', async () => {
+    process.env.TZ = 'America/New_York';
+    try {
+      const root = await fixture();
+      await record('local-date', personId, root);
+      assert.deepEqual(await readPeople(root), {
+        version: 2, days: { [previousFileDay]: { 'local-date': personId } },
+      });
+      await ledger(root, [usage('local-date', 400000, { ts: '2026-12-08T01:59:00Z' })], previousFileDay);
+      await rejectQuota(root, /已用 40 万 tokens/);
+    } finally { process.env.TZ = 'Etc/UTC'; }
+  });
+  await run('the configured time zone determines the start even if midnight is skipped', async () => {
+    const timeZone = 'America/Santiago';
+    const root = await fixture({ ...defaults, timeZone });
+    const date = '2026-09-06';
+    const at = new Date(date + 'T05:00:00Z');
+    await record('dst', personId, root, at);
+    await ledger(root, [
+      usage('dst', 900000, { ts: date + 'T03:59:59.999Z' }),
+      usage('dst', 400000, { ts: date + 'T04:00:00Z' }),
+    ], date);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, at, timeZone);
+  });
+  await run('a repeated midnight starts the configured day at its first occurrence', async () => {
+    const timeZone = 'America/Goose_Bay';
+    const root = await fixture({ ...defaults, timeZone });
+    const date = '2009-11-01';
+    const at = new Date(date + 'T05:00:00Z');
+    await record('dst-repeat', personId, root, at);
+    await ledger(root, [
+      usage('dst-repeat', 900000, { ts: date + 'T02:59:59.999Z' }),
+      usage('dst-repeat', 400000, { ts: date + 'T03:00:00Z' }),
+    ], date);
+    await rejectQuota(root, /已用 40 万 tokens/, {}, at, timeZone);
+  });
+  await run('writing prunes buckets older than the two previous local dates', async () => {
+    const root = await fixture();
+    await record('expired', personId, root, new Date('2026-12-05T12:00:00Z'));
+    await record('two-days-ago', personId, root, new Date('2026-12-06T12:00:00Z'));
+    await record('yesterday', otherPerson, root, earlyNow);
+    assert.ok(Object.hasOwn((await readPeople(root)).days, '2026-12-05'));
+    await record('today', personId, root);
+    assert.deepEqual(await readPeople(root), { version: 2, days: {
+      '2026-12-06': { 'two-days-ago': personId },
+      [previousFileDay]: { yesterday: otherPerson },
+      [day]: { today: personId },
+    } });
+  });
+  await run('legacy flat mappings are ignored and replaced on the next write', async () => {
+    const root = await fixture();
+    await mkdir(join(root, 'usage-quota'));
+    const legacy = { 'old-claude': personId, 'old-codex': otherPerson };
+    await writeFile(peoplePath(root), JSON.stringify(legacy));
+    await ledger(root, [usage('old-claude', 900000)]);
+    await check(root);
+    assert.deepEqual(await readPeople(root), legacy);
+    await ledger(root, [usage('old-claude', 8000000)]);
+    await rejectQuota(root, /全站额度/);
+    await record('new-claude', personId, root);
+    assert.deepEqual(await readPeople(root), { version: 2, days: { [day]: { 'new-claude': personId } } });
+  });
+  await run('corrupt mappings fail open for reads but still count the site budget', async () => {
+    const root = await fixture();
+    await mkdir(join(root, 'usage-quota'));
+    await writeFile(peoplePath(root), '{bad');
+    await ledger(root, [usage('run-x', 1000)]);
+    await check(root);
+    await ledger(root, [usage('run-x', 8000000)]);
+    await rejectQuota(root, /全站额度/);
   });
   console.log(`usage-quota-gate: ${cases} cases passed`);
 } finally {
+  mock.timers.reset();
   await rm(tempHome, { recursive: true, force: true });
 }

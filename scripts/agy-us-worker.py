@@ -12,7 +12,10 @@ import sys
 import tempfile
 
 ROOT = Path.home() / ".local/share/remotelab-agy-us"
-MODEL = "gemini-4-hydrogen-high"
+MODEL = "gemini-4-hydrogen-xhigh"
+MODELS = {f"gemini-4-{family}-{effort}" for family, efforts in
+          (("hydrogen", "low medium high xhigh"), ("neon", "low medium high xhigh"), ("carbon", "low medium high"))
+          for effort in efforts.split()}
 
 
 def invocation(profile, text, model, conversation, uploads=None):
@@ -101,7 +104,7 @@ def run(item, stream):
             raise ValueError("invalid US conversation scope")
     text = item["text"]
     model = item.get("model") or MODEL
-    if model != MODEL or not isinstance(text, str) or (not text.strip() and not item.get("attachments")) or "\0" in text:
+    if model not in MODELS or not isinstance(text, str) or (not text.strip() and not item.get("attachments")) or "\0" in text:
         raise ValueError("unsupported US Antigravity input")
     directory = ROOT / "threads" / item["scope"]
     directory.mkdir(parents=True, exist_ok=True)

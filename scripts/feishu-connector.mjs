@@ -50,7 +50,7 @@ import {
 } from '../connectors/feishu/runtime-commands.mjs';
 import { prepareFeishuLogContinuation } from '../connectors/feishu/log-command.mjs';
 import { getSummaryFeishuResources } from '../connectors/feishu/inbound-envelope.mjs';
-import { commandDefinition, parseFeishuCommandBlock } from '../connectors/feishu/command-parser.mjs';
+import { AGY_SHORTCUTS, commandDefinition, parseFeishuCommandBlock } from '../connectors/feishu/command-parser.mjs';
 import {
   approveAndConsumePoolBReset,
   formatPoolBResetResult,
@@ -1901,7 +1901,7 @@ function extractLocalCommand(summary, config) {
   let commandText = stripLeadingMentionTokens(rawText);
   if (summary.messageType === 'post' && commandText.trimStart().startsWith('[image]')) {
     const caption = stripLeadingMentionTokens(extractPostMessageText(parseMessageContent(summary.rawContent), { skipLeadingImages: true }));
-    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:claude(?:-x)?|agy-us)(?=\s|$)/i.test(caption)) commandText = caption;
+    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:claude(?:-x)?|agy-(?:us|h|c|n))(?=\s|$)/i.test(caption)) commandText = caption;
   }
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'
@@ -2336,10 +2336,11 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
     }
     return (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, text);
   }
-  const agyWithAttachments = commandNames.includes('agy-us') && getSummaryFeishuResources(summary).length > 0;
-  if (commandNames.includes('agy-us') && isFeishuBotSender(summary)) return enqueue(runtime, summary, '/agy-us 只接受用户发送的消息。');
+  const agyShortcut = commandNames.find(name => AGY_SHORTCUTS.includes(name));
+  const agyWithAttachments = !!agyShortcut && getSummaryFeishuResources(summary).length > 0;
+  if (agyShortcut && isFeishuBotSender(summary)) return enqueue(runtime, summary, `/${agyShortcut} 只接受用户发送的消息。`);
   if (command && taskCommand && !command.body.trim() && !agyWithAttachments) return enqueue(runtime, summary, '任务命令需要正文，例如：/thread 帮我调查这个问题。');
-  if (command && (command.body || agyWithAttachments) && command.commands.some(entry => ['harness', 'model', 'effort', 'tier', 'sota', 'agy-us', 'claude', 'claude-x'].includes(entry.name))) {
+  if (command && (command.body || agyWithAttachments) && command.commands.some(entry => ['harness', 'model', 'effort', 'tier', 'sota', ...AGY_SHORTCUTS, 'claude', 'claude-x'].includes(entry.name))) {
     const commandPlan = helpers.preparedRuntimeCommand || await prepareFeishuRuntimeCommandPlan(runtime, summary, command.commands, {
       request: helpers.requestRemoteLab || ((path, options) => requestRemoteLab(runtime, path, options)),
       resolveDefault: () => (helpers.resolveFeishuRuntimeSelection || resolveFeishuRuntimeSelection)(runtime, summary),

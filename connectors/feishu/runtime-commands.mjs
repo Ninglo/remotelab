@@ -1,7 +1,7 @@
 import { describeFeishuWorkboards } from './workboard-component.mjs';
 import { buildExternalTriggerId } from './index.mjs';
 import { findFeishuThreadSessionBinding } from './session-flow.mjs';
-import { commandDefinition } from './command-parser.mjs';
+import { AGY_SHORTCUT_MODELS, AGY_SHORTCUTS, commandDefinition } from './command-parser.mjs';
 import { buildFeishuSessionConversationTarget, isFeishuThreadConversation } from './reply-routing.mjs';
 import { describeFeishuMuteSetting } from './conversation-settings.mjs';
 import { describeSessionProgressPolicy, FEISHU_PROGRESS_MODES, progressPolicyForRun, usesOctober7GroupMessaging } from '../../lib/session-progress-policy.mjs';
@@ -35,7 +35,8 @@ const HELP = [
   '/thread [修饰参数] 正文 — 从主线新建 Thread Session 并在线程中回复',
   '/quick 正文 — 在当前新主线或新话题创建 Quick Session；回复位置遵循聊天拓扑',
   '/sota 正文 — 使用 SOTA 档位执行任务；已有 Standard Session 切换为 SOTA，回复位置遵循聊天拓扑',
-  '/agy-us 正文 — 使用 US Antigravity 处理文字、图片和文件，同一话题可继续对话',
+  '/agy-h 正文 — 使用 US Antigravity、Gemini 4 Hydrogen、XHigh 处理文字、图片和文件，同一话题可继续对话；/agy-us 同 /agy-h',
+  '/agy-c 正文 — 同上，使用 Gemini 4 Carbon、High；/agy-n 使用 Gemini 4 Neon、XHigh',
   '/claude 正文 — 使用 Claude Code、Opus 5.5、high 执行任务；当前 Standard Session 后续继续使用此配置，回复位置遵循聊天拓扑',
   '/help — 查看命令',
 ].join('\n');
@@ -127,7 +128,7 @@ function validateCommandSet(commands) {
   if (commands.some(command => command.name === 'inline') && commands.some(command => command.name === 'thread')) {
     return '/inline 和 /thread 不能同时使用。';
   }
-  for (const shortcut of ['quick', 'sota', 'agy-us', ...Object.keys(CLAUDE_SHORTCUT_MODELS)]) {
+  for (const shortcut of ['quick', 'sota', ...AGY_SHORTCUTS, ...Object.keys(CLAUDE_SHORTCUT_MODELS)]) {
     if (commands.some(command => command.name === shortcut)
       && commands.some(command => command.name !== shortcut
         && (commandDefinition(command.name)?.task || CONFIG_COMMANDS.has(command.name)))) {
@@ -181,7 +182,10 @@ export async function prepareFeishuRuntimeCommandPlan(runtime, summary, rawComma
   }
   // Shortcuts reuse ordinary runtime validation, persistence and inbox retry.
   const commands = inputCommands.flatMap(command => {
-    if (command.name === 'agy-us') return [{ name: 'harness', value: 'agy-us' }];
+    if (Object.hasOwn(AGY_SHORTCUT_MODELS, command.name)) return [
+      { name: 'harness', value: 'agy-us' },
+      { name: 'model', value: AGY_SHORTCUT_MODELS[command.name] },
+    ];
     if (command.name === 'sota') return [{ name: 'tier', value: 'sota' }];
     if (command === claudeShortcut) return [
       { name: 'harness', value: claudeShortcutHarness || 'claude' },

@@ -335,7 +335,11 @@ async function main() {
     tool: manifest.tool, personId: manifest.modelSourcePersonId,
     operationGroup: manifest.operationGroup ?? classifyUsageOperation(manifest).group,
   });
-  if (manifest.modelSourcePersonId) await recordRunPerson(runId, manifest.modelSourcePersonId);
+  if (manifest.modelSourcePersonId) {
+    // Attribution is best-effort: a locked or corrupt mapping must not fail the run.
+    try { await recordRunPerson(runId, manifest.modelSourcePersonId, { tool: manifest.tool }); }
+    catch (error) { console.error(`[usage-quota] Failed to attribute ${runId}: ${error.message}`); }
+  }
   const materializedImages = await materializeFileAssetAttachments(manifest.options?.images || []);
   if (materializedImages.some((attachment) => typeof attachment?.assetId === 'string' && typeof attachment?.savedPath === 'string')) {
     await appendRunSpoolRecord(runId, {

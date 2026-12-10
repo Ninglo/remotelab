@@ -34,7 +34,7 @@ try{
  assert.equal(patches.at(-1).card.header.template,'grey');
  assert.equal(cardButtons(patches.at(-1).card).length,0);
  await state('baseline-choice',1);const baseline=await maybeSendDemoStageCard(runtime,{...delivery,id:'d2',text:'请选择任务'},target);
- assert.deepEqual(card.body.elements.filter(x=>x.tag==='column_set').flatMap(x=>x.columns).map(x=>x.elements[0].text.content),['积木入孔','擦黑板']);
+ assert.deepEqual(card.body.elements.filter(x=>x.tag==='column_set').flatMap(x=>x.columns).map(x=>x.elements[0].text.content),['翻车架','擦黑板','拾积木投孔','摇骰子','立两个长方块']);
  const click=(messageId,choice,actor='ou_human')=>{
    const event=structuredClone(raw);
    event.event.context.open_message_id=messageId;
@@ -46,14 +46,16 @@ try{
  const baselineLeft=click(baseline.message_id,baselineButtons[0].behaviors[0].value);
  const baselineRight=click(baseline.message_id,baselineButtons[1].behaviors[0].value);
  const baselineDeps={authorize:helpers.authorize,submit:async(_,p)=>{
-   assert.match(p.payload.text,/\n积木入孔$/);
+   assert.match(p.payload.text,/\n翻车架$/);
    return {requestId:p.payload.requestId};
  }};
  assert.equal((await handleDemoStageCardAction(runtime,baselineLeft,baselineDeps)).toast.type,'success');
  assert.equal((await handleDemoStageCardAction(runtime,baselineRight,baselineDeps)).toast.type,'error');
  assert.equal(patches.at(-1).card.header.template,'grey');
  assert.equal(cardButtons(patches.at(-1).card).length,0);
- for(const phase of ['codex','tianyu','alpha','learned','collect-ready','collect'])assert.ok(demoChoices({phase}).includes('跳过'));
+ for(const phase of ['codex','tianyu','alpha','learned','collect-ready'])assert.ok(demoChoices({phase}).includes('跳过'));
+ assert.deepEqual(demoChoices({phase:'collect'}),[]);
+ assert.deepEqual(demoChoices({phase:'collect',prompt:'摇骰子'}),['已完成3条数据采集，前往墨子内机']);
  await state('collect-ready',2);const outer=await maybeSendDemoStageCard(runtime,{...delivery,id:'d-outer',text:'去墨子 2 示范'},target);
  const outerButton=card.body.elements.find(x=>x.tag==='column_set').columns[0].elements[0];
  assert.equal(outerButton.text.content,'前往墨子外机开始采集');

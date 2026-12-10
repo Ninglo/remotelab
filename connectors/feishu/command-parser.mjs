@@ -17,9 +17,21 @@ const COMMANDS = Object.freeze({
   quick: { args: 'none', task: true, aliases: ['q'] },
   sota: { args: 'none', task: true },
   'agy-us': { args: 'none', task: true },
+  'agy-h': { args: 'none', task: true },
+  'agy-c': { args: 'none', task: true },
+  'agy-n': { args: 'none', task: true },
   claude: { args: 'none', task: true },
   'claude-x': { args: 'none', task: true },
 });
+
+// US Antigravity shortcuts select the strongest Thinking variant of each family.
+export const AGY_SHORTCUT_MODELS = Object.freeze({
+  'agy-us': 'gemini-4-hydrogen-xhigh',
+  'agy-h': 'gemini-4-hydrogen-xhigh',
+  'agy-c': 'gemini-4-carbon-high',
+  'agy-n': 'gemini-4-neon-xhigh',
+});
+export const AGY_SHORTCUTS = Object.freeze(Object.keys(AGY_SHORTCUT_MODELS));
 
 const RETIRED_RUNTIME_COMMANDS = new Set(['default', 'follow']);
 const IMMUTABLE_DEFAULT_MESSAGE = '新 Session 的默认运行方式固定为 Auto，不能修改。模型、档位和 Effort 调整只作用于当前 Session。';
@@ -109,8 +121,8 @@ function parseTaskArguments(name, rawArgs, lineNumber) {
  */
 export function parseFeishuCommandBlock(input) {
   // This shortcut takes one literal prompt, including CLI-looking text and newlines.
-  const literal = String(input || '').match(/^\s*(?:@[^/\r\n]+?[ \t]+)?\/agy-us(?:\r?\n|[ \t]|$)([\s\S]*)$/i);
-  if (literal) return { commands: [{ name: 'agy-us' }], body: literal[1] };
+  const literal = String(input || '').match(/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(agy-(?:us|h|c|n))(?:\r?\n|[ \t]|$)([\s\S]*)$/i);
+  if (literal) return { commands: [{ name: literal[1].toLowerCase() }], body: literal[2] };
   const text = normalizeText(input);
   const lines = text.split('\n');
   let index = 0;

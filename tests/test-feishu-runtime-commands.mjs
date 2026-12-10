@@ -28,7 +28,7 @@ try {
   let claudeAvailable = true;
   let denyProvider = false;
   let usAvailable = false;
-  catalog['agy-us'] = { defaultModel: 'gemini-4-hydrogen-high', models: [{ id: 'gemini-4-hydrogen-high' }] };
+  catalog['agy-us'] = { defaultModel: 'gemini-4-hydrogen-xhigh', models: ['gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-carbon-high', 'gemini-4-neon-xhigh'].map(id => ({ id })) };
   const request = async (path, options = {}) => {
     calls.push({ path, ...options });
     let json;
@@ -333,7 +333,13 @@ try {
   usAvailable = true;
   await handleMessage(runtime, { ...summary, messageId: 'us-existing', messageText: '/agy-us hello' }, 'test', sotaHelpers);
   assert.equal(session.feishuRuntimeSelection.tool, 'agy-us');
+  assert.equal(session.feishuRuntimeSelection.model, 'gemini-4-hydrogen-xhigh');
   assert.equal(sotaSummary.messageText, 'hello');
+  for (const [shortcut, model] of [['agy-c', 'gemini-4-carbon-high'], ['agy-n', 'gemini-4-neon-xhigh'], ['agy-h', 'gemini-4-hydrogen-xhigh']]) {
+    await handleMessage(runtime, { ...summary, messageId: `us-${shortcut}`, messageText: `/${shortcut} --model x\n第二行` }, 'test', sotaHelpers);
+    assert.deepEqual([session.feishuRuntimeSelection.tool, session.feishuRuntimeSelection.model], ['agy-us', model]);
+    assert.equal(sotaSummary.messageText, '--model x\n第二行');
+  }
   assert.equal(sotaSummary.threadId, 'thread');
   const claudeSelection = { tool: 'claude', model: 'claude-opus-5-5', effort: 'high', thinking: false };
   await handleMessage(runtime, { ...summary, threadId: '', rootId: '', messageId: 'claude-new',
