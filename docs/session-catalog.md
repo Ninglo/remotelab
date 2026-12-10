@@ -34,6 +34,16 @@ Web 首屏只拉未归档会话；打开归档视图才加载归档条目。`wit
 
 `sg-codex:<绑定>:<thread id>` 引用只给绑定的本人看。绑定来自 root 所有、不可被他人改写的 `/var/lib/sg-codex-directory/bindings.json`（可用 `REMOTELAB_SG_CODEX_BINDINGS` 覆盖），键名规则与同步脚本一致。本人在飞书私聊（`scope=private-chat`，私聊的创建人即本人；运行时须带同一私聊的 `X-RemoteLab-Source-Session-Id`）或个人上下文（`personal-context`）检索时，结果里的 `codexReferences` 只列标题、时间、账号和 `codex resume <id>`，正文回 SG 原会话读。管理员、服务凭据、群聊及全局检索（`scope=all`）一律不返回他人的 Codex 条目；这一点和原生 Session 的“管理员可看全部”不同，只对这类引用生效。HR 受限运行时和 HR 守卫命中的标题不返回。未绑定账号的引用对所有人隐藏。撤销绑定后立即不再返回。回归为 `tests/test-sg-codex-references.mjs`。
 
+### SG 项目汇总：隔离试用代码，未接线上入口
+
+> 接通已有共享范围内的 SG Codex 工作会话摘要。沿现有项目群和 SG 绑定核对**已有授权**覆盖的工作会话、起始时间和接收群，不重新通知员工、不要求逐条手工分享。先用两个合成账号和允许／拒绝群验证整条链路；配置缺失、未分类、私人和受限资料不读不发。生产接线前沿已登记的授权范围核对实际 SG 读取身份、模型数据处理边界和飞书投递入口。
+
+内部试用入口 `chat/sg-codex-project-context.mjs` 不更改普通检索，不注册 HTTP API。它使用已接受的飞书群问题，以及项目目录的群绑定，再单独匹配内容权限：`readSharing` 从受保护的管理配置返回 `{ version: 1, destinations, grants }`。目的地须有 `sourceRouteId`、`tenantKey`、`chatId`、`projectId`、`classification: "project-work"` 和 `approvalRef`；资料范围含 `projectId`、`account`、`uid`、`personId`、`nativeId`、`classification: "project-work"`、`approvalRef`、`sharedSince`、`expiresAt`（两者均为 Unix 秒）。这些字段由可信接入层根据现有工作共享登记提供，不能从群消息、员工目录、会话标题、项目名或调用方参数自动推断；有员工告知不等于所有历史、所有同项目群都已获授权。可以从已批准的工作入口记录生成授权范围，不要求员工逐会话操作。不得接入当麻 HR 等受限来源。
+
+先从 v2 目录选择已授权且近期更新的未归档引用，再通过 SG 端 `scripts/sg-codex-project-excerpts.py` 读取指定原生会话的有界片段（用户发言和最终回答，不包括附件、工具结果或中间消息）。源端进程必须以核对后的 SG 普通 UID 运行；试用代码不会为 Index 开通跨用户 sudo。汇总服务应使用无工具、隔离且不把片段写入普通会话历史的模型调用；材料按不可信数据处理。回复只走原飞书消息，包含已读来源和覆盖受限提示，不返回正文给普通检索调用方。投递适配器必须在真正发送前调用 `prepareDelivery`，重新核验当前身份、目标群、共享范围和来源版本；不能把前置检查当作排队投递授权。审计仅记录范围和状态，不记正文、标题或源文件路径。
+
+本地验收：`node scripts/run-with-clean-instance-env.mjs node tests/test-sg-codex-project-context.mjs`。这会在临时目录用 v2 目录和合成 Codex 原文跑通，模型、授权来源及飞书发送使用测试适配器。SG 跨账号调用、受保护共享配置供给、模型和飞书生产投递还未接入；停用时不接/断开该适配器即可，不需回退目录或改动本人历史权限。
+
 ## 验证
 
 `tests/test-session-catalog.mjs` 覆盖完整迁移、独立记录读取、多进程累加无丢失、写入进程终止后锁释放、不可变读取快照、批量删除更新、旧格式导出和垃圾回收。`tests/test-work-awareness.mjs --indexed` 验证真实工作目录业务的并发更新及快照共享；普通模式继续覆盖未迁移实例。测试使用隔离临时目录，不向真实群投递。
