@@ -355,6 +355,28 @@
           ]
         },
         {
+          "id": "server-antigravity-auth",
+          "name": "标准 Antigravity 服务器登录",
+          "purpose": "在浏览器授权后使用服务器上的 Antigravity CLI，不需要电脑配对，也不新增 Harness 选项。",
+          "entry": "设置 → 账号 → Google / Antigravity → Antigravity · 服务器登录。按 Google 页面提示取得授权码，返回设置页输入。",
+          "condition": "仅对有独立 Unix 用户及本地访问边界的 Linux 实例开放，默认关闭。飞书使用同一实例的已绑定本人身份；不替共用实例写入个人授权。",
+          "example": "在网页绑定后，在同一实例的飞书话题发送 /harness antigravity，再发送任务。",
+          "sources": [
+            "docs/personal-antigravity.md",
+            "chat/antigravity-server-auth.mjs",
+            "chat/router-antigravity-server-auth.mjs",
+            "chat/native-request-dispatch.mjs",
+            "chat/router.mjs",
+            "chat/runner-sidecar.mjs",
+            "chat/session-manager.mjs",
+            "scripts/antigravity-ssh-login.py",
+            "static/chat/antigravity-server-auth.js",
+            "static/chat/model-sources.js",
+            "templates/chat.html",
+            "tests/test-antigravity-server-auth.mjs"
+          ]
+        },
+        {
           "id": "personal-antigravity",
           "name": "个人 Google 账号调用 Antigravity",
           "purpose": "员工在本机登录自己的 Google 账号，用本人的 Antigravity 额度回答 Index 会话。",

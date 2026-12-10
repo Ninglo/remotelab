@@ -1315,7 +1315,10 @@ function switchTab(tab, { syncState = true } = {}) {
   if (showingSettings) window.restoreMonitoringSettingsPosition?.();
   if (showingSettings) window.remotelabModelSources?.shown();
   if (showingSettings) window.remotelabPersonalCodex?.shown();
-  if (showingSettings) window.remotelabPersonalAntigravity?.shown();
+  if (showingSettings) {
+    window.remotelabPersonalAntigravity?.shown();
+    window.remotelabAntigravityServer?.shown();
+  }
   if (!showingSessions && typeof isDesktop === "boolean" && !isDesktop && typeof closeSidebarFn === "function") {
     closeSidebarFn();
   }

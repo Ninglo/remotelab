@@ -13,6 +13,9 @@ const now = () => new Date().toISOString();
 // current execution. Internal work stays sequential on either side of the pair.
 export function canForwardNativeRequest(record, head) {
   if (!sameCodexExecutionOwner(record?.options?.codexAccountPolicy, head?.options?.codexAccountPolicy)) return false;
+  const binding = record?.options?.antigravityBindingRevision || '';
+  if (binding !== (head?.options?.antigravityBindingRevision || '')
+      || (binding && record.options.viewPersonId !== head.options.viewPersonId)) return false;
   if (!record || !head || record.key === head.key || record.preparedAt || record.executionClaimedAt
       || record.options?.freshThread || head.cancelRequestedAt
       || record.options?.internalOperation || record.options?.routingRethink

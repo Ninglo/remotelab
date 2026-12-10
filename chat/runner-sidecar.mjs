@@ -31,6 +31,7 @@ import { enforceModelSourceAccess } from '../lib/model-source-scope.mjs';
 import { enforceUsageQuota, recordRunPerson } from '../lib/usage-quota-gate.mjs';
 import { classifyUsageOperation } from './usage-ledger.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
+import { antigravityProfileEnv, antigravityServerAuth } from './antigravity-server-auth.mjs';
 import { usesCodexAccountPool } from './codex-account-context.mjs';
 import { resolvePiModelRoute } from './pi-models.mjs';
 import { preparePooledPiRuntime } from './pi-pooled-runtime.mjs';
@@ -377,6 +378,13 @@ async function main() {
   invocationOptions.pooledCodex = pooledPi;
   const initialInvocation = await createToolInvocation(manifest.tool, prompt, invocationOptions);
   const spawnEnv = await cleanEnv(manifest.tool, manifest, initialInvocation);
+  if (manifest.tool === 'antigravity' && manifest.antigravityBindingRevision) {
+    const home = await antigravityServerAuth.requireHome(manifest.modelSourcePersonId, manifest.antigravityBindingRevision);
+    Object.assign(spawnEnv, antigravityProfileEnv(home));
+    // A server-level API key must not replace this person's Google account.
+    for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
+      'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) delete spawnEnv[key];
+  }
   const piAgentDir = spawnEnv.PI_CODING_AGENT_DIR;
   const sessionStartPreflightPolicy = manifest.inputMode === 'native' && manifest.options?.skipSessionStartPreflight !== true
     ? await readSessionStartPreflightPolicy({

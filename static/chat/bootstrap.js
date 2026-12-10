@@ -25,6 +25,7 @@ function normalizeBootstrapAuthInfo(raw) {
     features: {
       personalCodexBinding: raw.features?.personalCodexBinding === true,
       personalAntigravityBinding: raw.features?.personalAntigravityBinding === true,
+      serverAntigravityBinding: raw.features?.serverAntigravityBinding === true,
     },
     person: {
       id: personId,

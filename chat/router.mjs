@@ -97,6 +97,8 @@ import { handleCodexAuthRoutes } from './router-codex-auth-routes.mjs';
 import { handlePersonalAntigravityRoutes, handlePersonalAntigravityDeviceRoutes } from './router-personal-antigravity.mjs';
 import { personalAntigravityEnabled } from './personal-antigravity.mjs';
 import { handlePersonalCodexRoutes } from './router-personal-codex-routes.mjs';
+import { handleAntigravityServerAuth } from './router-antigravity-server-auth.mjs';
+import { serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 import { handleModelSourceRoutes } from './router-model-source-routes.mjs';
 import { isPersonalCodexAvailable } from './personal-codex-access.mjs';
 import { handlePiAuthRoutes } from './router-pi-auth-routes.mjs';
@@ -649,6 +651,7 @@ function buildAuthInfo(authSession) {
   const info = {
     features: {
       personalCodexBinding: isPersonalCodexAvailable(authSession),
+      serverAntigravityBinding: authSession.authKind !== 'service' && serverAntigravityEnabled(authSession.personId),
       personalAntigravityBinding: personalAntigravityEnabled && authSession.authKind !== 'service'
         && Boolean(authSession.personId && authSession.personId !== 'person_system'),
     },
@@ -1473,6 +1476,7 @@ export async function handleRequest(req, res) {
   const authSession = getAuthSession(req);
   if (await handleHrAccessRoutes({req,res,pathname,authSession,writeJson})) return;
   if (await handlePersonalAntigravityRoutes({ req, res, pathname, authSession, writeJson })) return;
+  if (await handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson })) return;
   if (await handlePersonalCodexRoutes({ req, res, pathname, authSession, writeJson })) return;
   if (await handleModelSourceRoutes({ req, res, pathname, authSession, writeJson })) return;
   res.setHeader('Cache-Control', 'private, no-store');

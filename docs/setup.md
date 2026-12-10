@@ -265,4 +265,4 @@ If validation fails, the AI should stay in the conversation, inspect logs, retry
 
 ### Personal Google login for Antigravity
 
-[Enable personal Antigravity](personal-antigravity.md) to let each Index user connect a locally signed-in Antigravity CLI and answer with their own Google account.
+[Use browser-based server sign-in](personal-antigravity.md#standard-antigravity-sign-in-on-the-server) for standard Antigravity on a dedicated Linux guest. The [legacy local-device option](personal-antigravity.md#legacy-local-device-pairing) still supports files and sessions on the user's own computer.

@@ -132,13 +132,15 @@
     const google = document.getElementById('settings-accounts-google');
     const googleSources = data.sources.some(source => source.provider === 'google');
     google.dataset.hasSources = String(googleSources);
-    google.hidden = document.getElementById('settings-personal-antigravity').hidden && !googleSources;
+    const googleBindingVisible = ['settings-personal-antigravity', 'settings-server-antigravity']
+      .some(id => document.getElementById(id)?.hidden === false);
+    google.hidden = !googleBindingVisible && !googleSources;
     for (const [key, slot] of slots) {
       if (!root.contains(slot) || slot.childNodes.length) continue;
       const [provider, scope] = key.split(':');
       if (scope === 'shared' && providers.includes(provider) && provider !== 'google') continue;
       if (scope === 'personal' && ((provider === 'codex' && codex.canBind && bindingScope === 'personal')
-        || (provider === 'google' && !document.getElementById('settings-personal-antigravity').hidden))) continue;
+        || (provider === 'google' && googleBindingVisible))) continue;
       const empty = element('p', tr('empty')); empty.className = 'settings-section-note'; slot.append(empty);
     }
     for (const node of root.querySelectorAll('[data-source-editor]')) if (expanded.has(node.dataset.sourceEditor)) node.open = true;

@@ -414,6 +414,19 @@
                 <summary id="personalAntigravityNav">Google / Antigravity</summary>
                 <div class="settings-account-scope">
                   <h4 data-i18n="settings.accounts.personal">Personal</h4>
+            <section class="settings-group" id="settings-server-antigravity" hidden>
+              <h3>Antigravity · 服务器登录</h3>
+              <p>用浏览器绑定自己的 Google 账号。之后在网页或飞书选标准 Antigravity；不需要本地安装或保持设备连接。</p>
+              <p id="agyServerStatus" role="status"></p>
+              <button id="agyServerStart" type="button" class="settings-app-btn">绑定 Google 账号</button>
+              <button id="agyServerDisconnect" type="button" class="settings-app-btn" hidden>解除绑定</button>
+              <button id="agyServerCancel" type="button" class="settings-app-btn" hidden>取消授权</button>
+              <form id="agyServerForm" autocomplete="off" hidden>
+                <p><a id="agyServerLink" target="_blank" rel="noopener noreferrer">在 Google 授权</a>，再把 Google 显示的授权码贴在下面，请勿发到飞书。</p>
+                <label>Google 授权码 <input id="agyServerCode" type="password" spellcheck="false" maxlength="2048" required></label>
+                <button class="settings-app-btn" type="submit">验证并绑定</button>
+              </form>
+            </section>
             <section class="settings-group" id="settings-personal-antigravity" hidden>
               <div class="settings-group-header">
                 <h3>我的 Antigravity</h3>
@@ -1031,6 +1044,7 @@
 <script src="chat/personal-codex.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
 <script src="chat/model-sources.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
 <script src="chat/personal-antigravity.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
+<script src="chat/antigravity-server-auth.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
 <script src="chat/auto-routing-settings.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
 <script type="module" src="chat/message-reply-settings.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>
 <script type="module" src="chat/personal-memory-settings.js?v={{ASSET_VERSION}}" nonce="{{NONCE}}"></script>

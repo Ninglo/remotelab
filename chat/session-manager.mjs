@@ -1,6 +1,7 @@
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity, personalAntigravityEnabled } from './personal-antigravity.mjs';
+import { antigravityServerAuth } from './antigravity-server-auth.mjs';
 import { refreshRuntimeHrPolicy, runtimeHrPolicy, resolveHrActor, hrActorNotice } from '../lib/hr-policy.mjs';
 import { evaluateRequestAccess } from './request-access-guard.mjs';
 import { FEISHU_REPLY_UNASSIGNED, observeRecentError } from '../lib/recent-errors.mjs';
@@ -857,6 +858,7 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
       run.codexThreadId,
       run.antigravityConversationId,
       run.tool,
+      manifest.antigravityBindingRevision,
     ) || sessionChanged;
   }
 
@@ -1151,8 +1153,18 @@ function antigravityResumeField(tool) {
   return tool === 'agy-us' ? 'agyUsConversationId' : 'antigravityConversationId';
 }
 
-async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antigravityConversationId, tool) {
-  const agyField = antigravityResumeField(tool);
+function applyAntigravityResume(session, tool, id, revision = '') {
+  const field = antigravityResumeField(tool);
+  if (!id || (session[field] === id && (tool !== 'antigravity' || (session.antigravityBindingRevision || '') === revision))) return false;
+  session[field] = id;
+  if (tool === 'antigravity') {
+    if (revision) session.antigravityBindingRevision = revision;
+    else delete session.antigravityBindingRevision;
+  }
+  return true;
+}
+
+async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antigravityConversationId, tool, revision) {
   return (await mutateSessionMeta(sessionId, (session) => {
     let changed = false;
     if (claudeSessionId && session.claudeSessionId !== claudeSessionId) {
@@ -1163,13 +1175,7 @@ async function persistResumeIds(sessionId, claudeSessionId, codexThreadId, antig
       session.codexThreadId = codexThreadId;
       changed = true;
     }
-    if (
-      antigravityConversationId
-      && session[agyField] !== antigravityConversationId
-    ) {
-      session[agyField] = antigravityConversationId;
-      changed = true;
-    }
+    if (applyAntigravityResume(session, tool, antigravityConversationId, revision)) changed = true;
     if (changed) {
       session.updatedAt = nowIso();
     }
@@ -1194,6 +1200,7 @@ async function clearPersistedResumeIds(sessionId) {
     }
     if (session.antigravityConversationId) {
       delete session.antigravityConversationId;
+      delete session.antigravityBindingRevision;
       changed = true;
     }
     if (changed) {
@@ -1526,7 +1533,8 @@ function resolveResumeState(toolId, session, options = {}, runtimeFamily = '') {
   }
 
   if (tool === 'antigravity' || family === 'antigravity-stream-json') {
-    const antigravityConversationId = session?.[antigravityResumeField(tool)] || null;
+    const canResume = tool !== 'antigravity' || (session?.antigravityBindingRevision || '') === (options.antigravityBindingRevision || '');
+    const antigravityConversationId = canResume ? session?.[antigravityResumeField(tool)] || null : null;
     return {
       hasResume: !!antigravityConversationId,
       claudeSessionId: null,
@@ -1950,14 +1958,7 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
         session.codexThreadId = run.codexThreadId;
         changed = true;
       }
-      const agyField = antigravityResumeField(run.tool);
-      if (
-        run.antigravityConversationId
-        && session[agyField] !== run.antigravityConversationId
-      ) {
-        session[agyField] = run.antigravityConversationId;
-        changed = true;
-      }
+      if (applyAntigravityResume(session, run.tool, run.antigravityConversationId, manifest.antigravityBindingRevision)) changed = true;
     }
     if (changed) {
       session.updatedAt = nowIso();
@@ -3465,6 +3466,12 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
   authorizeInput: async (record, manifest, run) => {
     const definition = await getToolDefinitionAsync(manifest.tool);
     const personId = verifiedSourcePerson(record.options);
+    if (manifest.antigravityBindingRevision) {
+      if (personId !== manifest.modelSourcePersonId || record.options.antigravityBindingRevision !== manifest.antigravityBindingRevision) {
+        throw new Error('这条追加消息不能使用其他人的 Antigravity 绑定。');
+      }
+      await antigravityServerAuth.requireHome(personId, manifest.antigravityBindingRevision);
+    }
     await enforceModelSourceAccess(manifest.tool, personId, { managed: definition?.managedProviderSource });
     await enforceUsageQuota({ tool: manifest.tool, personId,
       operationGroup: manifest.operationGroup ?? classifyUsageOperation(manifest).group });
@@ -3764,6 +3771,17 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
       internalRole: session.internalRole }).group });
   if (!priorRequest && !usesCodexAccountPool(selectedDefinition?.runtimeFamily, runtimeSelection.model)) {
     options.codexAccountPolicy = null;
+  }
+  delete options.antigravityBindingRevision;
+  if (runtimeSelection.tool === 'antigravity') {
+    const revision = priorRequest ? priorRequest.options.antigravityBindingRevision
+      : sourcePersonId && !options.internalOperation && !options.scheduleId && !options.triggerId
+        && options.recordUserMessage !== false && !options.automationAttribution && !options.workReference && !options.confirmedHandoff
+        ? await antigravityServerAuth.getRevision(sourcePersonId) : '';
+    if (revision) options.antigravityBindingRevision = revision;
+    if (!priorRequest && options.nativeQuestionId && (revision || '') !== (activeRequest?.options?.antigravityBindingRevision || '')) {
+      throw Object.assign(new Error('这道问题绑定了不同的 Antigravity 账号，回答未应用。'), { code: 'QUESTION_EXPIRED' });
+    }
   }
   if (runtimeSelection.tool === PERSONAL_ANTIGRAVITY_TOOL) {
     if (!personalAntigravityEnabled) throw new Error('个人 Antigravity 尚未启用。');
@@ -4191,6 +4209,8 @@ async function prepareRequestRunOnce(record) {
       viewPersonId: typeof options.viewPersonId === 'string' ? options.viewPersonId.trim() : '',
       ...(effectiveToolDefinition?.managedProviderSource ? { managedProviderSource: true } : {}),
       modelSourcePersonId: verifiedSourcePerson(options),
+      ...(effectiveTool === 'antigravity' && options.antigravityBindingRevision
+        ? { antigravityBindingRevision: options.antigravityBindingRevision } : {}),
       operationGroup: classifyUsageOperation({ internalOperation: options.internalOperation,
         internalRole: session.internalRole }).group,
       ...(effectiveTool === PERSONAL_ANTIGRAVITY_TOOL
