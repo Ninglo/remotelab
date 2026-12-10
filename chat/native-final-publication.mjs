@@ -125,6 +125,9 @@ export async function publishLiveAssistantReplies(record, events, { store, plan,
     const messageReplyPolicy = owner.options?.messageReplyPolicy;
     const ownerPlan = owner === record ? plan : normalizeConversation(owner.deliveryPlan || owner.options?.sourceDelivery);
     if (!ownerPlan) continue;
+    // Meeting intake publishes only once from terminal settlement, after
+    // the Harness has saved the actions used to update the thread root.
+    if (ownerPlan.connector === 'feishu' && ownerPlan.target?.sourceKind === 'feishu_meeting_digest') continue;
     // Without a phase, a direct answer is indistinguishable from an opening.
     // Wait for terminal publication unless the Harness explicitly marks progress.
     if (plan.connector === 'feishu' && !event.phase && surface.surfaceKind === 'opening'
@@ -291,7 +294,8 @@ export function recoverTerminalReplyReceipt(record, delivery) {
     && part.target?.commentId === delivery.target?.commentId
     && part.target?.to === delivery.target?.to
     && part.target?.peerUserId === delivery.target?.peerUserId
-    && JSON.stringify(part.attachment) === JSON.stringify(delivery.attachment);
+    && JSON.stringify(part.attachment) === JSON.stringify(delivery.attachment)
+    && JSON.stringify(part.attachments) === JSON.stringify(delivery.attachments);
   const candidates = parts.filter(matches);
   if (candidates.length !== 1 || !candidates[0].providerMessageId
       || record.deliveries.filter(matches).length !== 1) return null;

@@ -879,11 +879,11 @@ export function cleanFeishuReplyText(text) {
   return normalizeWhitespaceOutsideCodeFences(stripHiddenBlocks(String(text || '').replace(/\r\n/g, '\n'))).trim();
 }
 
-export function normalizeReplyText(text) {
+export function normalizeReplyText(text, maxLength = MAX_FEISHU_TEXT_LENGTH) {
   const normalized = cleanFeishuReplyText(text);
   if (!normalized) return '';
-  if (normalized.length <= MAX_FEISHU_TEXT_LENGTH) return normalized;
-  return `${normalized.slice(0, MAX_FEISHU_TEXT_LENGTH - 16).trimEnd()}\n\n[truncated]`;
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength - 16).trimEnd()}\n\n[truncated]`;
 }
 
 function resolveMentionTargetId(mention) {
@@ -1090,7 +1090,7 @@ function consumeFeishuCodeBlock(blocks, startIndex) {
 }
 
 export async function buildFeishuPostContent(text, mentions, options = {}) {
-  const normalized = normalizeReplyText(text);
+  const normalized = normalizeReplyText(text, options.maxTextLength);
   const mentionEntries = normalizeMentionEntries(mentions)
     .sort((left, right) => Math.max(right.token.length, right.displayName.length) - Math.max(left.token.length, left.displayName.length));
   const document = await buildFeishuMathDocument(normalized, options);

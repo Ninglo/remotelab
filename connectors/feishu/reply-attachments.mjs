@@ -143,6 +143,34 @@ export async function loadRemoteLabReplyAttachment(runtime, attachment, {
   };
 }
 
+async function uploadFeishuReplyImage(runtime, prepared) {
+  const uploaded = await runtime.appClient.im.v1.image.create({
+    data: { image_type: 'message', image: prepared.buffer },
+  });
+  const imageKey = trimString(uploaded?.image_key || uploaded?.data?.image_key);
+  if ((uploaded?.code !== undefined && uploaded.code !== 0) || !imageKey)
+    throw feishuResponseError(uploaded, `Failed to upload Feishu image ${prepared.filename}`);
+  return imageKey;
+}
+
+export async function appendFeishuInlineReplyAttachments(runtime, text, attachments, ensureAuthCookie) {
+  const rows = await Promise.all(attachments.map(async attachment => {
+    if (FEISHU_OUTBOUND_IMAGE_MIME_TYPES.has(trimString(attachment?.mimeType).toLowerCase())
+        && !(Number(attachment.sizeBytes) > MAX_FEISHU_OUTBOUND_IMAGE_BYTES)) {
+      const prepared = await loadRemoteLabReplyAttachment(runtime, attachment, { ensureAuthCookie });
+      if (prepared.buffer.length <= MAX_FEISHU_OUTBOUND_IMAGE_BYTES) {
+        const imageKey = await uploadFeishuReplyImage(runtime, prepared);
+        if (!/^img_[\w-]+$/.test(imageKey)) throw Error('Invalid Feishu inline image key');
+        return `![图片](${imageKey})`;
+      }
+    }
+    const filename = resolveFeishuAttachmentFilename(attachment).replace(/[\[\]\r\n]/g, '');
+    const download = new URL(resolveRemoteLabAttachmentDownloadPath(attachment), runtime.config.chatBaseUrl);
+    return `[${filename}](${download.href})`;
+  }));
+  return [text, ...rows].filter(Boolean).join('\n\n');
+}
+
 async function prepareFeishuAttachmentMessage(runtime, attachment, ensureAuthCookie) {
   const prepared = await loadRemoteLabReplyAttachment(runtime, attachment, { ensureAuthCookie });
   const useImageMessage = FEISHU_OUTBOUND_IMAGE_MIME_TYPES.has(prepared.mimeType)
@@ -151,16 +179,7 @@ async function prepareFeishuAttachmentMessage(runtime, attachment, ensureAuthCoo
   let content;
 
   if (useImageMessage) {
-    const uploaded = await runtime.appClient.im.v1.image.create({
-      data: {
-        image_type: 'message',
-        image: prepared.buffer,
-      },
-    });
-    const imageKey = trimString(uploaded?.image_key || uploaded?.data?.image_key);
-    if ((uploaded?.code !== undefined && uploaded.code !== 0) || !imageKey) {
-      throw feishuResponseError(uploaded, `Failed to upload Feishu image ${prepared.filename}`);
-    }
+    const imageKey = await uploadFeishuReplyImage(runtime, prepared);
     msgType = 'image';
     content = JSON.stringify({ image_key: imageKey });
   } else {

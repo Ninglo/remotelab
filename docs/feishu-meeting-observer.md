@@ -198,6 +198,37 @@ Validate with read-only source decisions (including a negative control), then
 read back the next real eligible delivery. A historical source probe must not
 submit an intake job.
 
+### Meeting digest delivery
+
+Operator prompt: “Use the six-line meeting digest for this Connector's
+existing destination group. Start at the rollout time, keep material and
+analysis in the original intake, and render the root and final reply without
+sending a test message to the group.”
+
+Add `"deliveryFormat": "meeting_digest"` and an ISO timestamp
+`"deliveryNotBefore"` to the private meeting ingestion policy. The latter
+applies to meeting end time and only changes the presentation of newly sent
+roots. The existing scope checks still control admission. The root displays
+the actual start time in Asia/Shanghai, meeting title, native Smart Notes and
+standalone verbatim Docx links, verified names from the actual attendance
+snapshot and duration. Artifact tokens come from meeting or opted-in Note
+metadata. A transcript document linked from the original Note is also used
+when its timestamped contents can be verified. An empty field reports the
+reason. Minutes playback and unified transcripts still belong in the topic
+answer and intake record.
+
+The initial root reserves the last line while analysis runs. The Harness
+writes `group-todos.json` with `{"todos":["short action"]}`, in review order,
+in the existing material bundle. A completed review with no proposed actions
+writes an empty array. At final publication the Connector reads the original
+Bot-owned root, edits its action line and verifies it by reading the message
+back. `group-digest-receipt.json` records the outcome. A failed edit is called
+out in the topic answer. The output contains one final topic post with the
+existing analysis and inline native images. Publication errors, including a
+Feishu size limit, remain visible in delivery state. An uncertain root create
+without a message ID stops for inspection to avoid attaching to another
+meeting's identically worded digest. Manual uploads retain their own workflow.
+
 ### Scope receipts
 
 `meeting-ingest/scope/<meetingId>.json` records the decision and evidence. The
@@ -276,12 +307,12 @@ pending/failed entries and their original Request, retain unresolved reasons,
 and read available full transcripts even when analysis is still pending.
 
 Before sending, the worker persists its intention and a stable provider UUID.
-After success it reads the real message back and checks destination and source
-marker. Ambiguous sends are recovered by bounded history reads (up to 500 messages)
-and never blindly resent, even after the provider's UUID lifetime expires. A
-missing readback becomes `delivery_unknown`, not a new send. Successful recovery
-reuses the same message and thread. Definite provider rejection is recorded
-separately. The source marker is visible for audit and recovery.
+After success it reads the real message back and checks the destination and
+original message content. Legacy notices have a visible source marker and can
+recover an ambiguous send by bounded history reads (up to 500 messages).
+Digest roots verify the returned message ID, Bot sender and content. A missing
+readback becomes `delivery_unknown`. Successful recovery reuses the same
+message and thread. Definite provider rejection is recorded separately.
 
 Only after message readback does the worker submit to the existing Connector
 Session/Request path. The original group's current prompt is reused, with an

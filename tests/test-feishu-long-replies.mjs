@@ -8,6 +8,7 @@ const home = await mkdtemp(join(tmpdir(), 'feishu-long-replies-'));
 setIsolatedTestHome(home);
 const { sendFeishuText, processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
 const outbox = await import('../chat/source-deliveries.mjs');
+const { publishLiveAssistantReplies } = await import('../chat/native-final-publication.mjs');
 const target = { chatId: 'chat', messageId: 'anchor', threadId: 'thread', replyInThread: true };
 const text = '# 完整答复\n\n' + '中文完整内容。'.repeat(1600) + '\n\n最后一段：不能丢失。';
 const requestRemoteLab = async (path, { body = {} } = {}) => {
@@ -65,6 +66,42 @@ try {
   await sendFeishuText(f.runtime, { chatId: 'group', chatType: 'group', messageId: 'main' }, text, 'main-full');
   assert.equal(f.sends.at(-1).path.message_id, 'main');
   assert.equal(f.sends.at(-1).data.reply_in_thread, false);
+
+  const digest = fixture('meeting-digest');
+  digest.runtime.updateMeetingDigestRoot = async () => ({ status: 'verified' });
+  digest.runtime.appClient.im.v1.image = {
+    create: async payload => { digest.uploads.push(payload); return { image_key: 'img_native_view' }; },
+  };
+  const meetingPlan = { connector: 'feishu', sourceRouteId: 'meeting-digest',
+    target: { ...target, sourceKind: 'feishu_meeting_digest', meetingId: '123456789025' } };
+  const attachment = { mimeType: 'image/png', originalName: 'native.png', data: 'aW1hZ2U=' };
+  const final = { text: '## 独立纪要\n\n保留完整正文。\n\n## 章节时间线\n\n00:00 开场',
+    attachments: [attachment] };
+  // A 5,000-character generic Markdown limit must not split a meeting post
+  // which is still within the provider's rich-text byte limit.
+  final.text += '\n\n' + '正文。'.repeat(1750) + '末尾。';
+  assert.deepEqual(outbox.buildReplyDeliveries(meetingPlan, final, { running: true, surfaceKind: 'progress' }), []);
+  await publishLiveAssistantReplies({ runId: 'digest-run', options: {} }, [
+    { seq: 1, type: 'message', role: 'assistant', phase: 'commentary', content: '<progress>分析中</progress>' },
+    { seq: 2, type: 'message', role: 'assistant', phase: 'final', content: final.text },
+  ], { plan: meetingPlan, running: false,
+    store: { get: () => assert.fail('meeting digest must publish only at terminal settlement') } });
+  const parts = outbox.buildReplyDeliveries(meetingPlan, final, { running: false });
+  assert.equal(parts.length, 1);
+  assert.deepEqual(parts[0].attachments, [attachment]);
+  assert.equal(outbox.buildReplyDeliveries({ ...meetingPlan, target }, final, { running: false }).length, 2);
+  await outbox.enqueueSourceDelivery({ sessionId: 'digest', responseId: 'digest', sourceDelivery: meetingPlan, ...final });
+  await processSourceDeliveryOnce(digest.runtime, { requestRemoteLab });
+  assert.equal(digest.uploads.length, 1);
+  assert.equal(digest.sends.length, 1);
+  const [reply] = digest.sends;
+  assert.equal(reply.path.message_id, target.messageId);
+  assert.equal(reply.data.reply_in_thread, true);
+  assert.equal(reply.data.msg_type, 'post');
+  const rows = JSON.parse(reply.data.content).zh_cn.content;
+  assert(rows.flat().some(row => row.tag === 'img' && row.image_key === 'img_native_view'));
+  assert.match(JSON.stringify(rows), /独立纪要[\s\S]+章节时间线[\s\S]+末尾。/);
+  console.log('meeting digest: one Feishu topic post retains text, timeline and inline image');
 
   // A lost acknowledgement, before or after controller commit, is recovered
   // from the durable connector receipt with zero additional provider calls.

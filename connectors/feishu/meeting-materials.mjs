@@ -84,7 +84,7 @@ export function createMeetingMaterialReader(runtime, options = {}) {
     }
     return text;
   });
-  return async function readMaterials(state, hints = {}, policy = {}) {
+  return async function readMaterials(state, hints = {}, policy = {}, { includeDigestDocuments = false } = {}) {
     const dir = resolve(runtime.config.storageDir, 'meeting-ingest', 'materials', state.meetingId);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const evidence = { meetingId: state.meetingId, readAt: new Date().toISOString(), identity: 'bot', errors: [],
@@ -104,6 +104,8 @@ export function createMeetingMaterialReader(runtime, options = {}) {
     const docUrl = token => tokenPattern.test(token || '') && artifactToken(`${base}/docx/${token}`, 'docx')
       ? `${base}/docx/${token}` : '';
     evidence.noteUrl ||= docUrl(related.note_doc_token);
+    let summaryDocUrl = docUrl(related.note_doc_token);
+    let verbatimDocUrl = docUrl(related.verbatim_doc_token);
     let transcript = '';
     const minuteToken = artifactToken(evidence.minuteUrl, 'minutes');
     if (minuteToken) transcript = await attempt('minutes_transcript', () => exportTranscript(minuteToken)) || '';
@@ -114,7 +116,8 @@ export function createMeetingMaterialReader(runtime, options = {}) {
     // authorized identity only when this instance explicitly opts in. Normal
     // content reads and all group writes remain Bot operations; unified text
     // has its own explicit userNoteTranscript opt-in below.
-    if (!transcript.trim() && policy.userNoteLookup === true) {
+    if ((!transcript.trim() || (includeDigestDocuments && (!summaryDocUrl || !verbatimDocUrl)))
+        && policy.userNoteLookup === true) {
       const metadata = await attempt('meeting_note_id', () => api({ method: 'GET',
         url: `/open-apis/vc/v1/meetings/${state.meetingId}`, params: { query_mode: 0 } }));
       const noteId = metadata?.meeting?.note_id;
@@ -128,8 +131,11 @@ export function createMeetingMaterialReader(runtime, options = {}) {
         noteArtifacts = data?.note;
         evidence.noteLookup.displayType = noteArtifacts?.note_display_type || '';
         evidence.noteUrl ||= docUrl(noteArtifacts?.note_doc_token);
+        summaryDocUrl ||= docUrl(noteArtifacts?.note_doc_token);
+        verbatimDocUrl ||= docUrl(noteArtifacts?.verbatim_doc_token);
       }
     }
+    if (verbatimDocUrl === summaryDocUrl) verbatimDocUrl = '';
     if (!transcript.trim() && noteArtifacts?.note_display_type === 'unified' && policy.userNoteTranscript === true) {
       const original = await attempt('unified_transcript', async () => {
         const filename = `unified-${randomUUID()}.txt`;
@@ -154,16 +160,16 @@ export function createMeetingMaterialReader(runtime, options = {}) {
       note = data?.document?.content || '';
       if (note) await writeFile(join(dir, 'note.xml'), note, { mode: 0o600 });
     }
-    if (!transcript.trim()) {
-      const url = noteArtifacts?.note_display_type === 'unified' ? ''
-        : docUrl(related.verbatim_doc_token) || docUrl(noteArtifacts?.verbatim_doc_token) || transcriptLink(note);
+    if (!transcript.trim() || (includeDigestDocuments && !verbatimDocUrl)) {
+      const url = noteArtifacts?.note_display_type === 'unified' ? '' : verbatimDocUrl || transcriptLink(note);
       if (url) {
         const data = await attempt('verbatim_document', () => cli(['docs', '+fetch', '--doc', url]));
         const content = data?.document?.content || '';
         // Unified notes are not a standalone transcript. Keep the missing
         // capability explicit rather than analysing the summary tab.
         if (content && !content.includes('<vc-transcribe-tab') && /\d{2}:\d{2}:\d{2}/.test(content)) {
-          transcript = content; evidence.transcriptUrl = url;
+          verbatimDocUrl ||= url;
+          if (!transcript.trim()) { transcript = content; evidence.transcriptUrl = url; }
         }
       }
     }
@@ -176,6 +182,19 @@ export function createMeetingMaterialReader(runtime, options = {}) {
       evidence.sha256 = createHash('sha256').update(transcript).digest('hex');
       evidence.status = 'readable_transcript';
     } else evidence.status = evidence.errors.some(denied) ? 'permission_denied' : 'waiting_material';
+    if (includeDigestDocuments) {
+      const documentFailure = (...stages) => {
+        const failure = evidence.errors.find(error => stages.includes(error.stage));
+        return failure?.code ? `飞书接口返回 ${failure.code}`
+          : failure ? '飞书文档读取失败' : '飞书未返回独立文档链接';
+      };
+      evidence.summaryDocUrl = summaryDocUrl;
+      evidence.verbatimDocUrl = verbatimDocUrl;
+      if (!summaryDocUrl) evidence.summaryDocReason = documentFailure('note_metadata', 'meeting_note_id', 'artifacts');
+      if (!verbatimDocUrl) evidence.verbatimDocReason = noteArtifacts?.note_display_type === 'unified'
+        ? '飞书提供一体式纪要，未返回独立逐字稿文档'
+        : documentFailure('verbatim_document', 'note_metadata', 'meeting_note_id', 'artifacts');
+    }
     await writeDurableJson(join(dir, 'source.json'), evidence);
     return { ...evidence, sourcePath: join(dir, 'source.json'), minuteToken };
   };

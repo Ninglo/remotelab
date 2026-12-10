@@ -3800,9 +3800,11 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
     options.skipSessionContinuation = true;
   }
   const workboardPeople = await loadWorkboardOptIns();
-  const workboardEnabled = messageReplyPolicy ? session.groupFeed !== true
+  const meetingDigest = options.sourceDelivery?.connector === 'feishu'
+    && options.sourceDelivery.target?.sourceKind === 'feishu_meeting_digest';
+  const workboardEnabled = !meetingDigest && (messageReplyPolicy ? session.groupFeed !== true
     && (messageReplyPolicy.checklist || replyProgressUsesCard(messageReplyPolicy))
-    : isWorkboardTurnEnabled(session, options, workboardPeople);
+    : isWorkboardTurnEnabled(session, options, workboardPeople));
   const personOptedIn = messageReplyPolicy ? Boolean(options.viewPersonId && options.initiatedByIdentityId)
     : isWorkboardOptedIn(session, options, workboardPeople);
   if (workboardEnabled && personOptedIn && session.workboardOptInPersonId !== options.viewPersonId) {

@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFeishuMeetingIngest, meetingIngestKey } from '../connectors/feishu/meeting-ingest.mjs';
+import { meetingDigestFiles, renderMeetingDigest, updateMeetingDigestRoot } from '../connectors/feishu/meeting-digest.mjs';
 import { createFeishuMeetingObserver } from '../connectors/feishu/meeting-observer.mjs';
 import { createMeetingMaterialReader, transcriptLink, artifactToken } from '../connectors/feishu/meeting-materials.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
@@ -235,5 +236,90 @@ try {
   const mismatch = await lookupReader(discovery('123456789015'), {}, { ...p, userNoteLookup: true });
   assert.equal(mismatch.transcriptPath, undefined);
   assert.ok(mismatch.errors.some(e => e.message === 'Note metadata identity mismatch'));
+  // The transcript export and public Docx links are independent artifacts.
+  const digestReader = createMeetingMaterialReader(runtime, {
+    api: async args => {
+      if (args.url.endsWith('/recording')) return { recording: { url: 'https://tenant.feishu.cn/minutes/minute' } };
+      if (args.params.query_mode === 0) return { meeting: { note_id: '123456789099' } };
+      return { related_artifacts: {} };
+    },
+    exportTranscript: async () => '00:00:01 原始文字',
+    cli: async args => args[0] === 'note'
+      ? { note: { note_id: '123456789099', note_doc_token: 'note', verbatim_doc_token: 'transcript' } }
+      : { document: { content: '<p>智能纪要</p>' } },
+  });
+  const digestMaterial = await digestReader(discovery('123456789024'), {}, { ...p, userNoteLookup: true },
+    { includeDigestDocuments: true });
+  assert.equal(digestMaterial.transcriptUrl, 'https://tenant.feishu.cn/minutes/minute');
+  assert.equal(digestMaterial.summaryDocUrl, 'https://tenant.feishu.cn/docx/note');
+  assert.equal(digestMaterial.verbatimDocUrl, 'https://tenant.feishu.cn/docx/transcript');
+  const unavailable = await digestReader(discovery('123456789024'), {}, p, { includeDigestDocuments: true });
+  assert.equal(unavailable.verbatimDocUrl, '');
+  assert.match(unavailable.verbatimDocReason, /未返回独立文档/);
+
+  const meetingId = '123456789025';
+  const digestPolicy = { ...p, deliveryFormat: 'meeting_digest', deliveryNotBefore: new Date(Number(discovery(meetingId).endedAt) * 1000).toISOString() };
+  await writeDurableJson(policyPath, digestPolicy);
+  const digestApi = async args => {
+    if (args.url.endsWith(`/meetings/${meetingId}`)) return { meeting: {
+      id: meetingId, topic: '数据对齐（演示）', start_time: '1796623645', end_time: '1796625376',
+      participants: [
+        { id: 'ou_bot', first_join_time: '1' },
+        { id: 'ou_a', first_join_time: '1', name: '机器标签' },
+        { id: 'ou_a', first_join_time: '2' },
+        { id: 'ou_b', in_meeting_duration: '1' },
+        { id: 'ou_not_joined', first_join_time: '0' },
+        { id: 'ou_guest', user_type: 1, first_join_time: '1' },
+      ],
+    } };
+    if (args.method === 'PUT') {
+      calls.push(args);
+      messages.find(item => args.url.endsWith(item.message_id)).body.content = args.data.content;
+      return {};
+    }
+    return api(args);
+  };
+  const digestWorker = make({ api: digestApi, resolveParticipantName: id => ({ ou_a: '陈晨', ou_b: '李安' })[id],
+    readMaterials: async (d, hints, policy, options) => {
+      assert.equal(options.includeDigestDocuments, true);
+      return { ...material(d.meetingId), ...digestMaterial };
+    } });
+  workers.push(digestWorker);
+  failAdmission = true;
+  const priorMessageCount = messages.length;
+  await digestWorker.accept(discovery(meetingId));
+  await run(digestWorker);
+  const digestJob = await state(digestWorker, meetingId);
+  assert.equal(digestJob.status, 'submitting_analysis');
+  const headline = JSON.parse(messages.at(-1).body.content).text;
+  assert.equal(headline, [
+    '【2026-12-07 14:07】【数据对齐（演示）】',
+    '会议纪要：https://tenant.feishu.cn/docx/note',
+    '会议原文：https://tenant.feishu.cn/docx/transcript',
+    '参会人员：陈晨，李安（部分姓名待核实）',
+    '会议时长：29分钟',
+    '会后todo：暂无（待基础分析）',
+  ].join('\n'));
+  const digestTarget = submissions.at(-1).summary;
+  assert.equal(digestTarget.meetingId, meetingId);
+  assert.equal(digestTarget.sourceKind, 'feishu_meeting_digest');
+  const digestFiles = meetingDigestFiles(root, meetingId);
+  const finalize = () => updateMeetingDigestRoot(runtime, digestTarget, {
+    api: digestApi, getJob: id => state(digestWorker, id),
+  });
+  assert.equal((await finalize()).status, 'failed', 'missing analysis never becomes an empty list');
+  await writeDurableJson(digestFiles.todos, { todos: ['核对数据清单', '补齐统计口径'] });
+  assert.equal((await finalize()).status, 'verified');
+  assert.equal((await readRecord(digestFiles.receipt)).status, 'verified');
+  assert.match(JSON.parse(messages.at(-1).body.content).text, /会后todo：1\. 核对数据清单；2\. 补齐统计口径$/);
+  assert.equal((await finalize()).status, 'verified');
+  assert.equal(calls.filter(call => call.method === 'PUT').length, 1, 'retry observes the existing update');
+  clock += 5001;
+  await run(digestWorker);
+  assert.equal((await state(digestWorker, meetingId)).status, 'analysis_accepted');
+  assert.equal(messages.length, priorMessageCount + 1, 'updated root is reused after a lost admission receipt');
+  assert.match(renderMeetingDigest({ ...digestJob.meetingDigest, endedAt: '1796628085', verbatimDocUrl: '',
+    verbatimDocReason: '飞书接口返回 99991672' }, []), /会议原文：暂无（飞书接口返回 99991672）[\s\S]+会议时长：1小时14分\n会后todo：暂无$/);
+  console.log('meeting digest: verified display fields, native documents despite Minutes export, draft-action update and idempotent readback passed');
   console.log('meeting ingest: scope, observer handoff, subsequent event, retry, restart, material aliases, ambiguous send readback, durable admission, pause, limits and ACL fallback passed');
 } finally { for (const w of workers) w.stop(); await rm(root, { recursive: true, force: true }); }

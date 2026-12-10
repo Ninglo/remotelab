@@ -140,7 +140,7 @@ import { createFeishuInboundResourceService } from '../connectors/feishu/inbound
 import {
   loadRemoteLabReplyAttachment as loadRemoteLabReplyAttachmentImpl,
   resolveFeishuOutboundFileType,
-  sendFeishuAttachment as sendFeishuAttachmentImpl,
+  sendFeishuAttachment as sendFeishuAttachmentImpl, appendFeishuInlineReplyAttachments,
 } from '../connectors/feishu/reply-attachments.mjs';
 import { resolveFeishuFormulaImage } from '../connectors/feishu/math-renderer.mjs';
 import { withTimeout } from '../lib/connector-driver-transports.mjs';
@@ -154,7 +154,8 @@ import {
 } from '../connectors/feishu/reply-routing.mjs';
 import { createFeishuHttpInstance } from '../lib/feishu-http-client.mjs';
 import { createFeishuMeetingObserver } from '../connectors/feishu/meeting-observer.mjs';
-import { createFeishuMeetingIngest } from '../connectors/feishu/meeting-ingest.mjs';
+import { createFeishuMeetingIngest, meetingIngestKey } from '../connectors/feishu/meeting-ingest.mjs';
+import { updateMeetingDigestRoot } from '../connectors/feishu/meeting-digest.mjs';
 import { loadReplayableSummariesByMessageIds } from '../lib/feishu-replay.mjs';
 import {
   normalizeFeishuResponsePolicy,
@@ -1465,16 +1466,24 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
   // one durable delivery and one visible send: upload is preparation, and the
   // existing receipt/lease/error path still owns retries and restart recovery.
   const plainText = summary.deliveryNotice || summary.literalText;
+  const meetingDigest = summary.sourceKind === 'feishu_meeting_digest';
   const fullText = plainText ? text : cleanFeishuReplyText(text);
-  const sendFullReplyFile = () => sendFeishuAttachment(runtime, summary, {
-    originalName: '完整答复.md',
-    mimeType: 'text/markdown; charset=utf-8',
-    buffer: Buffer.from(fullText, 'utf8'),
-  }, uuid);
-  if (!summary.deliveryNotice && fullText.length > MAX_FEISHU_TEXT_LENGTH) {
+  const sendFullReplyFile = () => {
+    if (meetingDigest && /^ {0,3}!\[[^\]\n]*\]\(img_[\w-]+\)\s*$/m.test(fullText))
+      throw Object.assign(Error('Meeting topic text and inline images exceed the Feishu post limit'), {
+        deliveryPhase: 'prepare', definiteFailure: true,
+      });
+    return sendFeishuAttachment(runtime, summary, {
+      originalName: '完整答复.md',
+      mimeType: 'text/markdown; charset=utf-8',
+      buffer: Buffer.from(fullText, 'utf8'),
+    }, uuid);
+  };
+  if (!meetingDigest && !summary.deliveryNotice && fullText.length > MAX_FEISHU_TEXT_LENGTH) {
     return sendFullReplyFile();
   }
   const content = plainText ? JSON.stringify({ text }) : await buildFeishuPostContent(text, mentions, {
+    ...(meetingDigest ? { maxTextLength: Infinity } : {}),
     resolveFormulaImage: (formula) => resolveFeishuFormulaImage(runtime, formula),
     onFormulaError: (error, formula) => {
       console.warn(
@@ -1540,6 +1549,23 @@ async function sendFeishuText(runtime, summary, text, uuid = '', mentions = summ
     throw feishuResponseError(response, reply ? 'Failed to send Feishu topic reply' : 'Failed to send Feishu reply');
   }
   return response.data;
+}
+
+async function sendFeishuMeetingReply(runtime, summary, delivery, sendText) {
+  let text;
+  try {
+    text = await appendFeishuInlineReplyAttachments(runtime, delivery.text, delivery.attachments || [], ensureAuthCookie);
+  } catch (error) {
+    throw Object.assign(error, { deliveryPhase: 'prepare' });
+  }
+  try {
+    const receipt = await runtime.updateMeetingDigestRoot(summary);
+    if (receipt.status !== 'verified') throw Error(receipt.error?.message || '主线回读未通过');
+  } catch (error) {
+    console.warn(`[feishu-meeting-ingest] digest root update: ${error.message}`);
+    text += '\n\n主线会后待办回填未完成，本条保留当前分析与拟行动。';
+  }
+  return sendText(runtime, summary, text, delivery.id);
 }
 
 async function sendFeishuAttachment(runtime, summary, attachment, uuid = '') {
@@ -1758,6 +1784,8 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
         ? await outcomeReactionStore.apply(summary.messageId, delivery.emojiType,
           () => (helpers.addProcessingReaction || addProcessingReaction)(runtime, summary, delivery.emojiType),
           { stage: delivery.reactionStage || 1 })
+        : delivery.kind === 'content' && summary.sourceKind === 'feishu_meeting_digest'
+          ? await sendFeishuMeetingReply(runtime, summary, delivery, helpers.sendFeishuText || sendFeishuText)
         : delivery.attachment
           ? await (helpers.sendFeishuAttachment || sendFeishuAttachment)(runtime, summary, delivery.attachment, delivery.id)
           : (!delivery.literalText && await maybeSendDemoStageCard(runtime, delivery, summary)) || await (helpers.sendFeishuText || sendFeishuText)(runtime, summary, delivery.text, delivery.id);
@@ -2715,6 +2743,10 @@ async function main() {
   await restoreFeishuBotHandoffScopes(runtime);
   const inbox = initializeInbox(runtime);
   const meetingIngest = createFeishuMeetingIngest(runtime, {
+    resolveParticipantName: async openId => {
+      const { profile } = await loadFeishuUserProfile(runtime, openId);
+      return profile?.name || profile?.englishName;
+    },
     submit: async (summary, options) => {
       const receipt = await submitRemoteLabRequest(runtime, summary, options);
       if (receipt.sessionId) {
@@ -2723,6 +2755,9 @@ async function main() {
       }
       return receipt;
     },
+  });
+  runtime.updateMeetingDigestRoot = target => updateMeetingDigestRoot(runtime, target, {
+    getJob: id => meetingIngest.store.get(meetingIngestKey(id)),
   });
   const meetingObserver = createFeishuMeetingObserver(runtime, { onEnded: meetingIngest.accept });
   const wsClient = new Lark.WSClient({
