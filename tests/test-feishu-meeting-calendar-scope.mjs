@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createMeetingScopeChecker } from '../connectors/feishu/meeting-scope.mjs';
+import { createMeetingScopeChecker, unresolvedMeetingScope } from '../connectors/feishu/meeting-scope.mjs';
 import { writeDurableJson } from '../lib/durable-records.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'meeting-calendar-scope-'));
@@ -132,5 +132,101 @@ try {
   reset(); meeting.owner = { id: 'ou_a' };
   await checkReason('authorized_organizer');
   assert.equal(requests.length, 1);
-  console.log('meeting calendar scope: native card, organizer, exact instance, pagination, real attendance, ACL fallback, source membership, cutoff and legacy scope passed');
+
+  const botPolicy = structuredClone(policy);
+  delete botPolicy.scope.calendarSource;
+  botPolicy.scope.botCalendarSource = { notBefore: '2026-11-16T00:00:00Z' };
+  const primary = '/open-apis/calendar/v4/calendars/primary';
+  const base = '/open-apis/calendar/v4/calendars/bot%40calendar/events';
+  const botGroup = { ...group, chat_id: 'oc_invited' };
+  const attendeePath = `${base}/${instance}/attendees`;
+  let failAt, failureCode;
+  const botApi = async ({ method, url, params }) => {
+    requests.push(url);
+    assert.equal(method, url === primary ? 'POST' : 'GET');
+    if (url === failAt) throw Object.assign(Error('provider rejection'), { code: failureCode });
+    if (url.includes('/vc/')) return { meeting };
+    if (url === primary) return { calendars: [{ calendar: { calendar_id: 'bot@calendar' } }] };
+    if (url === `${base}/${master}`) return { event: { event_id: master, recurrence: 'FREQ=WEEKLY' } };
+    if (url === `${base}/${instance}`) return { event: { event_id: instance, status: eventStatus } };
+    if (url === `${base}/instance_view`) {
+      assert.deepEqual(params, { start_time: start, end_time: end });
+      const row = { event_id: instance, status: 'confirmed', start_time: { timestamp: start }, end_time: { timestamp: end } };
+      return { items: duplicates ? [row, { ...row, event_id: `${uid}_1` }] : [row] };
+    }
+    if (url === attendeePath) return pages[params.page_token ? 1 : 0];
+    if (url.endsWith('/is_in_chat')) return { is_in_chat: inGroup };
+    assert.fail(`Unexpected request: ${url}`);
+  };
+  const checkBot = createMeetingScopeChecker(runtime, botApi, { cli: async () => assert.fail('Never use personal OAuth for calendar') });
+  function resetBot() {
+    reset();
+    failAt = null;
+    failureCode = null;
+    pages[1].items = [botGroup];
+  }
+  const botDecision = () => checkBot(botPolicy, discovery);
+  resetBot();
+  const botAllowed = await botDecision();
+  assert.equal(botAllowed.allowed, true);
+  assert.equal(botAllowed.reason, 'bot_calendar_invited_group');
+  assert.equal(botAllowed.chatId, 'oc_invited');
+  assert.equal(botAllowed.calendarInstanceId, instance);
+  assert.equal(botAllowed.meetingEndedAt, new Date(Number(end) * 1000).toISOString());
+  assert.equal(requests.filter(url => url === attendeePath).length, 2);
+  assert.equal(requests.at(-1), '/open-apis/im/v1/chats/oc_invited/members/is_in_chat');
+  resetBot(); meeting.calendar_event_id = master;
+  assert.equal((await botDecision()).calendarInstanceId, instance);
+  assert.equal(requests.filter(url => url.endsWith('/instance_view')).length, 1);
+  resetBot(); meeting.calendar_event_id = master; duplicates = true;
+  assert.equal((await botDecision()).reason, 'bot_calendar_instance_unverified');
+  resetBot(); eventStatus = 'cancelled';
+  assert.equal((await botDecision()).reason, 'bot_calendar_instance_unverified');
+  resetBot(); inGroup = false;
+  assert.equal((await botDecision()).reason, 'bot_calendar_bot_not_in_invited_group');
+  resetBot();
+  pages = [{ has_more: false, items: [{ type: 'user', user_id: 'ou_bot' }, { ...botGroup, is_removed: true },
+    { ...botGroup, rsvp_status: 'removed' }] }];
+  assert.equal((await botDecision()).reason, 'bot_calendar_no_invited_group');
+  assert(!requests.some(url => url.endsWith('/is_in_chat')));
+  resetBot(); failAt = `${base}/${instance}`; failureCode = 193001;
+  const invisible = await botDecision();
+  assert.equal(invisible.reason, 'bot_calendar_event_not_visible');
+  assert.equal(unresolvedMeetingScope(invisible), false);
+  resetBot(); pages[0].items = [botGroup]; pages[1] = pages[0];
+  const incomplete = await botDecision();
+  assert.equal(incomplete.reason, 'bot_calendar_lookup_failed');
+  assert.equal(incomplete.stage, 'calendar_attendee_list');
+  assert.equal(unresolvedMeetingScope(incomplete), true);
+  assert(!requests.some(url => url.endsWith('/is_in_chat')));
+  resetBot(); failAt = attendeePath; failureCode = 194001;
+  const failedRead = await botDecision();
+  assert.equal(failedRead.reason, 'bot_calendar_lookup_failed');
+  assert.equal(failedRead.error.code, 194001);
+  assert.equal(unresolvedMeetingScope(failedRead), true);
+  resetBot(); failAt = '/open-apis/im/v1/chats/oc_invited/members/is_in_chat'; failureCode = 503;
+  const failedMembership = await botDecision();
+  assert.equal(failedMembership.reason, 'bot_calendar_lookup_failed');
+  assert.equal(failedMembership.stage, 'bot_source_group_membership');
+  pages[1].items.push({ ...botGroup, chat_id: 'oc_other' });
+  assert.equal((await botDecision()).chatId, 'oc_other');
+  resetBot(); meeting.chat_id = 'oc_native'; inGroup = false;
+  assert.equal((await botDecision()).reason, 'outside_source_group_and_organizers');
+  assert(!requests.includes(primary));
+  resetBot(); meeting.owner = { id: 'ou_a' };
+  assert.equal((await botDecision()).reason, 'authorized_organizer');
+  assert(!requests.includes(primary));
+  resetBot(); delete meeting.owner;
+  const unknownOrganizer = structuredClone(botPolicy);
+  unknownOrganizer.scope.userOrganizerLookup = true;
+  const checkWithoutOrganizer = createMeetingScopeChecker(runtime, botApi, {
+    cli: async () => { throw Error('Temporary organizer lookup failure'); },
+  });
+  assert.equal((await checkWithoutOrganizer(unknownOrganizer, discovery)).reason, 'bot_calendar_invited_group');
+  failAt = `${base}/${instance}`; failureCode = 193001;
+  assert.equal((await checkWithoutOrganizer(unknownOrganizer, discovery)).reason, 'organizer_lookup_unavailable');
+  resetBot();
+  assert.equal((await checkBot(botPolicy, { ...discovery, endedAt: '1794100000' })).allowed, false);
+  assert(!requests.includes(primary));
+  console.log('meeting calendar scope: registered and Bot calendar paths, exact instances, pagination, membership, cutoff and classified failures passed');
 } finally { await rm(root, { recursive: true, force: true }); }

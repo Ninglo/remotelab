@@ -128,7 +128,7 @@ Source eligibility is required even for samples and recovery commands. In
 
 Bot attendance alone, membership of a named human in the group, the host,
 participants, title, destination group and existing artifact access do not
-qualify under this mode. A separate, opt-in calendar source is described below.
+qualify under this mode. Calendar sources can also be enabled explicitly.
 If owner metadata is absent, explicit
 `userOrganizerLookup: true` permits the existing profile's authorized user to
 search by organizer and exact meeting time; all pages are checked for the exact
@@ -190,13 +190,36 @@ binding may locate the calendar without a card and substitutes only for a
 `194001` list denial in the `any`/`all` attendance modes, not in `invitation`
 mode and not for a proven missing or removed group invitation. Keep a denial
 without eligible evidence in the scope record and do not read materials.
-A calendar item visible to the Bot is not on its own an invitation; this path
-does not admit standalone Bot invitations outside the registered group sources.
 No new user OAuth or permission write is part of this path. To roll back, remove
 `scope.calendarSource`; the same gate is reapplied before pending job side effects.
 Validate with read-only source decisions (including a negative control), then
 read back the next real eligible delivery. A historical source probe must not
 submit an intake job.
+
+### Groups invited on the Bot's primary calendar
+
+Operator prompt: “For meetings without an originating group or a matching
+authorized organizer, collect meetings from the Bot's own calendar when an
+invited group still includes the Bot. Use the current delivery group and start
+at rollout.”
+
+Set `scope.botCalendarSource.notBefore` to the desired activation time in
+`source_group_or_organizer` mode. Keep the delivery chat, organizer list and
+registered targets in the existing private policy. The Bot uses
+`calendars/primary` to resolve its calendar ID, reads the meeting's exact
+`calendar_event_id`, and uses the same occurrence check as registered targets
+for recurring masters. It checks every attendee page for active chat invitations,
+then verifies current Bot membership in an invited group. A personal invitation
+alone produces `bot_calendar_no_invited_group`. The passing decision
+`bot_calendar_invited_group` records the source group, exact occurrence ID and
+meeting end time. Delivery still uses the policy's `chatId`.
+
+An event read returning `193001` is recorded as `bot_calendar_event_not_visible`
+and excluded from automatic recovery. Incomplete or failed reads are recorded
+as `bot_calendar_lookup_failed` and can use the existing scope recovery path.
+To start all intake at rollout, also move the top-level `notBefore` to the
+activation time and keep the historical sample list empty. Read-only checks of
+historical source decisions bypass the time gate in memory and submit no jobs.
 
 ### Meeting digest delivery
 

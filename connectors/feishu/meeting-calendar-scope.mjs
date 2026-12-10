@@ -8,6 +8,92 @@ const joinIds = participants => new Set((Array.isArray(participants) ? participa
   .filter(p => Number(p?.first_join_time) > 0 || Number(p?.in_meeting_duration) > 0)
   .map(p => typeof p.id === 'string' ? p.id : p.id?.open_id));
 
+async function readConfirmedOccurrence(get, base, eventId, startedAt, endedAt) {
+  let { event } = await get(`${base}/${eventId}`);
+  if (event?.event_id !== eventId) return null;
+  if (eventId.endsWith('_0') && event.recurrence) {
+    const start = Number(startedAt);
+    const end = Math.floor(endedAt / 1000);
+    if (!(start > 0 && end > start && end - start < 86400)) return null;
+    const { items } = await get(`${base}/instance_view`, { start_time: String(start), end_time: String(end) });
+    if (!Array.isArray(items)) throw Error('Incomplete calendar instance view');
+    const uid = eventPattern.exec(eventId)?.[1];
+    const matches = items.filter(item => eventPattern.exec(item.event_id || '')?.[1] === uid
+      && !item.event_id.endsWith('_0') && item.status === 'confirmed'
+      && Number(item.start_time?.timestamp) < end && Number(item.end_time?.timestamp) > start);
+    if (matches.length !== 1) return null;
+    const exactId = matches[0].event_id;
+    ({ event } = await get(`${base}/${exactId}`));
+    if (event?.event_id !== exactId) return null;
+  }
+  return event.status === 'confirmed' ? event : null;
+}
+
+const isGroupInvitation = row => row?.type === 'chat' && chatPattern.test(row.chat_id || '')
+  && !row.is_removed && row.rsvp_status !== 'removed';
+
+async function readInvitedGroups(get, base, eventId) {
+  const groups = new Set();
+  const seen = new Set();
+  let pageToken;
+  do {
+    const page = await get(`${base}/${eventId}/attendees`, { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) });
+    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw Error('Incomplete calendar attendee list');
+    for (const row of page.items) {
+      if (isGroupInvitation(row)) groups.add(row.chat_id);
+    }
+    if (!page.has_more) return groups;
+    pageToken = page.page_token;
+    if (typeof pageToken !== 'string' || !pageToken || seen.has(pageToken)) throw Error('Incomplete calendar attendee pagination');
+    seen.add(pageToken);
+  } while (true);
+}
+
+export async function checkBotCalendarMeetingSource(policy, meeting, endedAt, api) {
+  const cutoff = Date.parse(policy.scope.botCalendarSource?.notBefore);
+  if (!Number.isFinite(cutoff) || !Number.isFinite(endedAt) || endedAt < cutoff) return null;
+  const eventId = meeting.calendar_event_id;
+  if (!eventPattern.test(eventId || '')) return null;
+
+  const evidence = { calendarEventId: eventId, meetingEndedAt: new Date(endedAt).toISOString() };
+  const reject = (reason, extra = {}) => ({ allowed: false, reason, ...evidence, ...extra });
+  const get = (url, params) => api({ method: 'GET', url, params });
+  let stage = 'bot_primary_calendar';
+  try {
+    const { calendars } = await api({ method: 'POST', url: '/open-apis/calendar/v4/calendars/primary' });
+    const calendarId = calendars?.length === 1 && calendars[0]?.calendar?.calendar_id;
+    if (!calendarPattern.test(calendarId || '')) throw Error('Bot primary calendar ID unavailable');
+    const base = calendarPath(calendarId);
+    stage = 'calendar_occurrence';
+    const event = await readConfirmedOccurrence(get, base, eventId, meeting.start_time, endedAt);
+    if (!event) return reject('bot_calendar_instance_unverified');
+    evidence.calendarInstanceId = event.event_id;
+
+    stage = 'calendar_attendee_list';
+    const groups = await readInvitedGroups(get, base, event.event_id);
+    if (!groups.size) return reject('bot_calendar_no_invited_group');
+
+    stage = 'bot_source_group_membership';
+    let membershipError;
+    for (const chatId of groups) {
+      try {
+        const member = await get(`/open-apis/im/v1/chats/${chatId}/members/is_in_chat`);
+        if (member.is_in_chat === true) return {
+          allowed: true, reason: 'bot_calendar_invited_group', ...evidence, chatId,
+          evidence: 'bot_primary_calendar_exact_occurrence_group_invitation_and_bot_membership',
+        };
+        if (member.is_in_chat !== false) throw Error('Bot group membership unavailable');
+      } catch (error) { membershipError ||= error; }
+    }
+    if (membershipError) throw membershipError;
+    return reject('bot_calendar_bot_not_in_invited_group');
+  } catch (error) {
+    const failure = materialError(error);
+    const invisible = ['calendar_occurrence', 'calendar_attendee_list'].includes(stage) && Number(failure.code) === 193001;
+    return reject(invisible ? 'bot_calendar_event_not_visible' : 'bot_calendar_lookup_failed', { stage, error: failure });
+  }
+}
+
 // This adds only designated calendar sources. A card is a locator, not proof
 // that this occurrence invited the chat. No personal identity or calendar scan.
 export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt, api) {
@@ -71,24 +157,8 @@ export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt
 
     stage = 'calendar_occurrence';
     const base = calendarPath(calendarId);
-    let { event } = await get(`${base}/${eventId}`);
-    if (event?.event_id !== eventId) return reject('calendar_instance_unverified');
-    if (eventId.endsWith('_0') && event.recurrence) {
-      // A recurring master is not the occurrence. Restrict the view to this
-      // meeting's time and reject ambiguity rather than guessing by title/time.
-      const start = Number(meeting.start_time);
-      const end = Math.floor(endedAt / 1000);
-      if (!(start > 0 && end > start && end - start < 86400)) return reject('calendar_instance_unverified');
-      const { items } = await get(`${base}/instance_view`, { start_time: String(start), end_time: String(end) });
-      const matches = (items || []).filter(item => eventPattern.exec(item.event_id || '')?.[1] === uid
-        && !item.event_id.endsWith('_0') && item.status === 'confirmed'
-        && Number(item.start_time?.timestamp) < end && Number(item.end_time?.timestamp) > start);
-      if (matches.length !== 1) return reject('calendar_instance_unverified');
-      const exactId = matches[0].event_id;
-      ({ event } = await get(`${base}/${exactId}`));
-      if (event?.event_id !== exactId) return reject('calendar_instance_unverified');
-    }
-    if (event.status !== 'confirmed') return reject('calendar_instance_unverified');
+    const event = await readConfirmedOccurrence(get, base, eventId, meeting.start_time, endedAt);
+    if (!event) return reject('calendar_instance_unverified');
     evidence.calendarInstanceId = event.event_id;
 
     stage = 'calendar_attendee_list';
@@ -100,8 +170,7 @@ export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt
       do {
         const page = await get(`${base}/${event.event_id}/attendees`, { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) });
         if (!Array.isArray(page.items)) return reject('calendar_invite_list_incomplete');
-        groupFound = page.items.some(row => row.type === 'chat' && row.chat_id === target.chatId
-          && !row.is_removed && row.rsvp_status !== 'removed');
+        groupFound = page.items.some(row => isGroupInvitation(row) && row.chat_id === target.chatId);
         if (groupFound || page.has_more === false) break;
         pageToken = page.page_token;
         if (!pageToken || seen.has(pageToken)) return reject('calendar_invite_list_incomplete');

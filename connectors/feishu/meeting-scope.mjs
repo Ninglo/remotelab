@@ -1,18 +1,17 @@
 import { join } from 'node:path';
 import { readRecord } from '../../lib/durable-records.mjs';
 import { createMeetingCli, materialError } from './meeting-materials.mjs';
-import { checkCalendarMeetingSource } from './meeting-calendar-scope.mjs';
+import { checkBotCalendarMeetingSource, checkCalendarMeetingSource } from './meeting-calendar-scope.mjs';
 
 // Unknown provenance can be checked again without admitting artifact access.
 // A verified exclusion or identity mismatch must never enter this recovery path.
 export const unresolvedMeetingScope = decision => decision?.allowed === false && [
   'scope_lookup_failed', 'source_group_membership_unavailable', 'organizer_lookup_unavailable', 'organizer_unverified',
-  'calendar_source_lookup_failed',
+  'calendar_source_lookup_failed', 'bot_calendar_lookup_failed',
 ].includes(decision.reason);
 
 // Enterprise discovery and artifact ACLs are capabilities, not participation.
-// Use the provider's exact source chat or explicitly authorized organizer, never a title, forwarded
-// link, caller-provided chat or ingestion destination.
+// Require an exact provider source, calendar occurrence or explicitly authorized organizer.
 export function createMeetingScopeChecker(runtime, api, options = {}) {
   const cli = options.cli || createMeetingCli(runtime);
   return async function checkScope(policy, discovery) {
@@ -86,6 +85,7 @@ export function createMeetingScopeChecker(runtime, api, options = {}) {
         }
       }
     }
+    let organizerError;
     if (organizerEligible && !ownerOpenId && policy.scope.userOrganizerLookup === true) {
       // Provider-filtered organizer search can resolve missing owner fields.
       // Match the exact meeting ID, paginate, and never infer from a host/name.
@@ -105,13 +105,20 @@ export function createMeetingScopeChecker(runtime, api, options = {}) {
             if (!pageToken || seen.has(pageToken)) throw Error('Incomplete organizer pagination');
             seen.add(pageToken);
           } while (true);
-        } catch (error) { return result(false, 'organizer_lookup_unavailable', { chatId, error: materialError(error) }); }
+        } catch (error) { organizerError = materialError(error); }
       }
     }
-    if (organizerMode && !chatId && policy.scope.calendarSource) {
-      const calendar = await checkCalendarMeetingSource(policy, data.meeting, savedMatches ? saved : null, endedAt, api);
-      if (calendar) return calendar;
+    if (organizerMode && !chatId) {
+      const registered = !organizerError && policy.scope.calendarSource
+        ? await checkCalendarMeetingSource(policy, data.meeting, savedMatches ? saved : null, endedAt, api) : null;
+      if (registered?.allowed) return registered;
+      const botCalendar = await checkBotCalendarMeetingSource(policy, data.meeting, endedAt, api);
+      if (botCalendar?.allowed || unresolvedMeetingScope(botCalendar)) return botCalendar;
+      // A verified Bot-calendar exclusion cannot resolve another source's failed lookup.
+      if (unresolvedMeetingScope(registered)) return registered;
+      if (!organizerError && (botCalendar || registered)) return botCalendar || registered;
     }
+    if (organizerError) return result(false, 'organizer_lookup_unavailable', { chatId, error: organizerError });
     if (membershipError) return result(false, 'source_group_membership_unavailable', { chatId, error: membershipError });
     if (organizerMode) return result(false, ownerOpenId || !organizerEligible
       ? 'outside_source_group_and_organizers' : 'organizer_unverified', { chatId });
