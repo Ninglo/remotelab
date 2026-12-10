@@ -43,6 +43,10 @@ With **Antigravity · 个人 Google** selected, type your question and send it n
 
 This feature covers sources that Index can read. Provider conversations that exist outside Index and the company directory are outside this search.
 
+## Troubleshoot Google sign-in on the server
+
+For the server browser binding, Index runs `agy usage` before replacing the saved binding. If the check fails, share the diagnostic reference shown in Settings with the operator. The operator can match it to `[antigravity-usage]` in the chat service log, which records the failure category and recognized HTTP, provider, network, or process codes. The log does not include raw CLI output, email addresses, OAuth codes, or tokens. A generic eligibility-check error or an HTTP 403 alone does not show that the account is ineligible.
+
 ## Instance enablement
 
 > Enable personal Antigravity on the requested instance. Set `REMOTELAB_PERSONAL_ANTIGRAVITY=1` on its chat service. Verify the real browser/API flow with two test People and two devices, then have real account owners sign in on their own computers and verify which Google accounts the runs used. Do not share or copy credentials between devices or into Index.

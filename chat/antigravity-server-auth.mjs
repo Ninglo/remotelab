@@ -18,6 +18,25 @@ const worker = fileURLToPath(new URL('../scripts/antigravity-ssh-login.py', impo
 const runFile = promisify(execFile);
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
+function usageFailure(error) {
+  const stderr = typeof error.stderr === 'string' ? error.stderr.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') : '';
+  // Extract only known diagnostics. Never log CLI output, exception messages or OAuth data.
+  const http = stderr.match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+(?:status|error))?(?:\s+code)?|status\s+code|response\s+status)\s*[:=]?\s*([45]\d{2})\b/i)?.[1];
+  const provider = stderr.match(/\b(ACCESS_TOKEN_SCOPE_INSUFFICIENT|SERVICE_DISABLED|ORG_RESTRICTION_VIOLATION|LOCATION_POLICY_VIOLATED|RATE_LIMIT_EXCEEDED|RESOURCE_EXHAUSTED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|DEADLINE_EXCEEDED|UNAVAILABLE|PermissionDenied|ResourceExhausted|FailedPrecondition|DeadlineExceeded|invalid_grant)\b/i)?.[1];
+  const network = stderr.match(/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|no such host|i\/o timeout|connection refused|connection reset|context deadline exceeded|TLS handshake timeout|x509)\b/i)?.[1];
+  const accountDenied = /\baccount (?:is )?not eligible for (?:Google )?Antigravity\b/i.test(stderr);
+  const eligibility = /eligibility|not eligible/i.test(stderr);
+  const reason = accountDenied ? 'account-not-eligible' : network ? 'network-failure'
+    : error.killed ? 'process-killed' : (provider || http) ? 'upstream-error'
+      : eligibility ? 'eligibility-check-error' : 'usage-error';
+  return {
+    eligibility, reason, httpStatus: http ? Number(http) : null,
+    providerCode: provider || null, networkError: network?.toLowerCase() || null,
+    exitCode: Number.isInteger(error.code) ? error.code : null,
+    signal: ['SIGTERM', 'SIGKILL', 'SIGINT'].includes(error.signal) ? error.signal : null,
+  };
+}
+
 export function serverAntigravityEnabled(personId) {
   return process.platform === 'linux' && validSourcePerson(personId);
 }
@@ -89,8 +108,12 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       await chmod(token(job.home), 0o600);
       try { await checkUsage(job.command, job.home, job.env); }
       catch (error) {
-        if (/eligibility|not eligible/i.test(error.stderr || '')) throw fail('Google 账号未通过 Antigravity 资格校验。');
-        throw fail('Google 已返回授权，但 SG 未能通过 agy usage 验证。请检查账号和服务器连接。');
+        const reference = job.revision.slice(-12);
+        const { eligibility, ...diagnostic } = usageFailure(error);
+        console.warn('[antigravity-usage] %s', JSON.stringify({ reference, ...diagnostic }));
+        const message = eligibility ? 'Google 账号未通过 Antigravity 资格校验。'
+          : 'Google 已返回授权，但 SG 未能通过 agy usage 验证。请检查账号和服务器连接。';
+        throw fail(`${message}（诊断编号：${reference}）`);
       }
       const old = await readBinding(id);
       await writeDurableJson(pointer(id), { revision: job.revision });

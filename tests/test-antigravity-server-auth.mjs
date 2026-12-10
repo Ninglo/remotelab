@@ -15,6 +15,10 @@ from pathlib import Path
 from urllib.parse import urlencode
 file = Path.home()/'.gemini/antigravity-cli/antigravity-oauth-token'
 if sys.argv[1:] == ['usage']:
+    error_file = Path(__file__).with_name('usage-stderr')
+    if error_file.is_file():
+        print(error_file.read_text(), file=sys.stderr)
+        sys.exit(1)
     sys.exit(0 if file.read_text().startswith('fixture-token') else 1)
 print('Select login method:\\n> 1. Google OAuth', flush=True)
 input()
@@ -99,7 +103,32 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   await wait(a, d => d.login?.url);
   assert.equal((await call(a, 'submit', { code: 'unusable-code' })).code, 200);
   await wait(a, d => !d.login && d.error);
-  assert.equal(await manager.getRevision(a), revA, 'failed rebind leaves the previous binding intact');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const privateOutput = 'account@example.test Bearer secret-fixture https://example.test/?code=secret-auth-code';
+  for (const [stderr, expected] of [
+    ['This account is not eligible for Antigravity.', { reason: 'account-not-eligible' }],
+    ['Eligibility check failed: HTTP status 403; rpc error: code = PermissionDenied',
+      { reason: 'upstream-error', httpStatus: 403, providerCode: 'PermissionDenied' }],
+    ['Eligibility check failed: dial tcp: lookup example.test: no such host',
+      { reason: 'network-failure', networkError: 'no such host' }],
+    ['Eligibility check failed: unrecognized upstream response', { reason: 'eligibility-check-error' }],
+  ]) {
+    await writeFile(join(home, 'usage-stderr'), `${stderr}\n${privateOutput}`);
+    await call(a, 'start', {});
+    await wait(a, d => d.login?.url);
+    assert.equal((await call(a, 'submit', { code: 'fixture-code-a' })).code, 200);
+    const failure = await wait(a, d => !d.login && d.error);
+    const [marker, json] = warn.mock.calls.at(-1).arguments;
+    assert.equal(marker, '[antigravity-usage] %s');
+    const details = JSON.parse(json);
+    assert.match(details.reference, /^[a-f0-9]{12}$/);
+    assert.deepEqual(details, { reference: details.reference, reason: 'usage-error', httpStatus: null,
+      providerCode: null, networkError: null, exitCode: 1, signal: null, ...expected });
+    assert.equal(failure.error, `Google 账号未通过 Antigravity 资格校验。（诊断编号：${details.reference}）`);
+    assert.equal(await manager.getRevision(a), revA, 'failed usage check leaves the previous binding intact');
+  }
+  assert.equal(warn.mock.callCount(), 4);
+  warn.mock.restore();
   assert.equal((await call(a, 'disconnect', {})).data.bound, false);
   await assert.rejects(reloaded.requireHome(a, revA), /已变化/);
   assert.equal(await reloaded.getRevision(b), revB);
