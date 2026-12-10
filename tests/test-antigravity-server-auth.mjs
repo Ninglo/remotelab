@@ -33,9 +33,9 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const home = await mkdtemp(join(tmpdir(), 'agy-server-test-'));
   setIsolatedTestHome(home);
   t.after(() => rm(home, { recursive: true, force: true }));
-  process.env.REMOTELAB_SERVER_ANTIGRAVITY_PERSON_ID = a;
   const { createServerAntigravityAuth, antigravityProfileEnv, serverAntigravityEnabled } = await import('../chat/antigravity-server-auth.mjs');
-  assert.equal(serverAntigravityEnabled(a), false, 'owner instance cannot enable private OAuth via the opt-in flag');
+  assert.equal(serverAntigravityEnabled(a), true, 'standard browser login needs no instance flag');
+  assert.equal(serverAntigravityEnabled('person_system'), false);
   const { handleAntigravityServerAuth } = await import('../chat/router-antigravity-server-auth.mjs');
   const { canForwardNativeRequest } = await import('../chat/native-request-dispatch.mjs');
   const command = join(home, 'fake-agy');

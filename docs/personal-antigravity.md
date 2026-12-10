@@ -2,11 +2,11 @@
 
 ## Standard Antigravity: sign in on the server
 
-> Enable browser-based Antigravity sign-in for the owner of a dedicated Linux RemoteLab guest on the target server. Verify that it runs as its own Unix user, has the local access boundary enabled, and has `agy` and Python 3 installed. Set `REMOTELAB_SERVER_ANTIGRAVITY_PERSON_ID` to its verified owner and restart only that guest. Have the owner authorize Google in Settings → Accounts → Google / Antigravity → Antigravity · 服务器登录. Verify a standard Antigravity request from their web account and their linked Feishu identity on that guest.
+On Linux RemoteLab servers with the standard Antigravity CLI installed, open **Settings → Accounts → Google / Antigravity → Antigravity · 服务器登录** (direct link: `/?tab=settings#settings-server-antigravity`). No instance flag, separate guest, or extra user configuration is needed.
 
 Click **绑定 Google 账号**, open the Google link, and paste the Google authorization code back into the private settings form. The link expires after five minutes if unused. This is the CLI's [official SSH authorization flow](https://antigravity.google/docs/install?tab=cli#remote-ssh-oauth-flow), not a Google device-code grant. No local CLI, Node.js, SSH access, or open terminal is required. Never send the authorization code in chat. Before marking the profile bound, the server verifies it using `agy usage`.
 
-Choose the existing **Antigravity** harness. In a Feishu topic connected to the same guest, send `/harness antigravity`, then send the task normally. The verified sender's binding is used only for interactive requests; failures do not silently switch that request to the shared login. Rebinding and disconnecting prevent new turns from reusing the old authorization. Runs that have already started may finish. The service does not enable this setting on the shared owner instance: browser identity alone cannot isolate Unix files from tools running under the same system account. Disable the flag to stop selecting these bindings; use **解除绑定** to remove the stored login for the active profile first.
+Choose the existing **Antigravity** harness. In Feishu, send `/harness antigravity` in the existing topic, then send the task normally. The verified sender's binding is used only for interactive requests; failures do not silently switch that request to the shared login. As with Codex, browser binding selects an account profile, not a new execution environment: the existing server runner, workspace and tools remain in use. Rebinding and disconnecting prevent new turns from reusing the old authorization. Runs that have already started may finish.
 
 ## Legacy local-device pairing
 

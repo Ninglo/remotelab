@@ -46,7 +46,10 @@
   window.remotelabAntigravityServer = {
     init(auth) {
       panel.hidden = auth?.features?.serverAntigravityBinding !== true;
-      if (!panel.hidden && location.hash === '#' + panel.id) window.remotelabOpenSettingsTarget?.(panel.id);
+      if (!panel.hidden && location.hash === '#' + panel.id) {
+        window.remotelabOpenSettingsTarget?.(panel.id);
+        void update('status');
+      }
     },
     shown() { void update('status'); },
   };

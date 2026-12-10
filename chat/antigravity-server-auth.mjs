@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { CONFIG_DIR, INSTANCE_LOCAL_ACCESS_BOUNDARY_ENFORCED, IS_GUEST_INSTANCE } from '../lib/config.mjs';
+import { CONFIG_DIR } from '../lib/config.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
 import { validSourcePerson } from '../lib/model-source-scope.mjs';
 import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
@@ -18,11 +18,8 @@ const worker = fileURLToPath(new URL('../scripts/antigravity-ssh-login.py', impo
 const runFile = promisify(execFile);
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
-// The application never enables personal credentials on the shared owner instance.
-// Its operator must run the opted-in guest under a dedicated Unix account.
 export function serverAntigravityEnabled(personId) {
-  return process.platform === 'linux' && IS_GUEST_INSTANCE && INSTANCE_LOCAL_ACCESS_BOUNDARY_ENFORCED
-    && validSourcePerson(personId) && process.env.REMOTELAB_SERVER_ANTIGRAVITY_PERSON_ID?.trim() === personId;
+  return process.platform === 'linux' && validSourcePerson(personId);
 }
 
 function officialLink(value) {

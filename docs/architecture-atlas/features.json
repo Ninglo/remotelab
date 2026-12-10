@@ -359,7 +359,7 @@
           "name": "标准 Antigravity 服务器登录",
           "purpose": "在浏览器授权后使用服务器上的 Antigravity CLI，不需要电脑配对，也不新增 Harness 选项。",
           "entry": "设置 → 账号 → Google / Antigravity → Antigravity · 服务器登录。按 Google 页面提示取得授权码，返回设置页输入。",
-          "condition": "仅对有独立 Unix 用户及本地访问边界的 Linux 实例开放，默认关闭。飞书使用同一实例的已绑定本人身份；不替共用实例写入个人授权。",
+          "condition": "使用已安装标准 Antigravity CLI 的现有 Linux 实例，无需另建执行环境或开启实例开关。飞书按已核验的发言人使用本人绑定。",
           "example": "在网页绑定后，在同一实例的飞书话题发送 /harness antigravity，再发送任务。",
           "sources": [
             "docs/personal-antigravity.md",

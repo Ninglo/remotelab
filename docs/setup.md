@@ -265,4 +265,4 @@ If validation fails, the AI should stay in the conversation, inspect logs, retry
 
 ### Personal Google login for Antigravity
 
-[Use browser-based server sign-in](personal-antigravity.md#standard-antigravity-sign-in-on-the-server) for standard Antigravity on a dedicated Linux guest. The [legacy local-device option](personal-antigravity.md#legacy-local-device-pairing) still supports files and sessions on the user's own computer.
+[Use browser-based server sign-in](personal-antigravity.md#standard-antigravity-sign-in-on-the-server) for standard Antigravity on the existing Linux server. The [legacy local-device option](personal-antigravity.md#legacy-local-device-pairing) still supports files and sessions on the user's own computer.
