@@ -106,6 +106,9 @@ async function dispatchAction(msg) {
           sourceContext: msg.sourceContext,
           ...(msg.executionProfile ? { executionProfile: msg.executionProfile } : {}),
         };
+        if (typeof msg.useSessionRuntimeDefault === "boolean") {
+          createPayload.useSessionRuntimeDefault = msg.useSessionRuntimeDefault;
+        }
         if (Object.prototype.hasOwnProperty.call(msg, "model")) {
           createPayload.model = msg.model || "";
         }

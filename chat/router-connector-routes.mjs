@@ -35,6 +35,7 @@ import {
   stripHiddenBlocks,
 } from '../lib/reply-selection.mjs';
 import { getAutoRuntimeSelection } from '../lib/runtime-selection.mjs';
+import { readSessionRuntimeDefault } from './session-runtime-defaults.mjs';
 import { createSerialTaskQueue, pathExists, readJson, writeJsonAtomic } from './fs-utils.mjs';
 import { readBody } from '../lib/utils.mjs';
 import {
@@ -1846,7 +1847,6 @@ export async function handleConnectorApiRoutes({
     const providedSessionId = trimString(payload.sessionId);
     const requestId = trimString(payload.requestId) || buildShortcutRequestId();
     const externalTriggerId = trimString(payload.externalTriggerId);
-    const runtime = await resolveShortcutRuntime(payload);
     const sourceContext = buildShortcutSourceContext(payload);
 
     try {
@@ -1860,6 +1860,11 @@ export async function handleConnectorApiRoutes({
         return true;
       }
 
+      const configured = !providedSessionId && authSession?.authKind !== 'service'
+        && ![payload.tool, payload.model, payload.effort].some(trimString) && payload.thinking !== true
+        ? await readSessionRuntimeDefault(authSession.personId)
+        : null;
+      const runtime = configured || await resolveShortcutRuntime(payload);
       let session = null;
       if (providedSessionId) {
         session = await getSession(providedSessionId);

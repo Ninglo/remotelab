@@ -46,6 +46,7 @@ const snippet = [
   'const DETACHED_COMPOSER_SESSION_ID = "__new_session_draft__";',
   'let pendingNewSessionCreateOptions = null;',
   extractFunction('getActiveComposerSessionId'),
+  extractFunction('getDraftRuntimeMode'),
   extractFunction('buildNewSessionCreateAction'),
   extractFunction('materializeNewSessionShortcut'),
   extractFunction('createNewSessionShortcut'),
@@ -71,6 +72,10 @@ const context = {
   selectedModel: 'gpt-5.6-sol',
   selectedEffort: 'xhigh',
   toolsList: [{ id: 'codex' }],
+  async fetchJsonOrRedirect(path) {
+    assert.equal(path, '/api/session-runtime-default');
+    return { profile: null };
+  },
   inlineToolSelect: { value: 'codex' },
   async loadModelsForCurrentTool() {
     context.selectedModel = 'auto';
@@ -143,7 +148,7 @@ const opened = await context.createNewSessionShortcut({
   sourceContext: { channel: 'pwa_shortcut' },
 });
 assert.equal(opened, true);
-assert.equal(calls.dispatch.length, 0, 'opening the new-session surface must not call the backend');
+assert.equal(calls.dispatch.length, 0, 'opening the new-session surface must not create a Session');
 assert.equal(context.currentSessionId, null, 'opening the surface should detach the persisted session');
 assert.equal(calls.empty, 1, 'opening the surface should render the local empty state');
 assert.deepEqual(calls.titles, ['New session']);
@@ -158,10 +163,20 @@ assert.equal(calls.dispatch.length, 1, 'the first send path should materialize e
 assert.equal(calls.dispatch[0]?.action, 'create');
 assert.equal(calls.dispatch[0]?.tool, 'codex');
 assert.equal(calls.dispatch[0]?.model, 'auto');
+assert.equal(calls.dispatch[0]?.useSessionRuntimeDefault, true);
 assert.equal(calls.dispatch[0]?.effort, undefined);
 assert.equal(calls.dispatch[0]?.sourceContext?.channel, 'pwa_shortcut');
 assert.equal(context.currentSessionId, 'created-session');
 assert.equal(context.readPendingCreateOptions(), null, 'creation metadata should clear after materialization');
+
+const defaultRuntime = { tool: 'codex', model: 'gpt-6-astra', effort: 'xhigh' };
+const inherited = context.buildNewSessionCreateAction({ defaultRuntime });
+assert.equal(inherited.model, 'gpt-6-astra');
+assert.equal(inherited.effort, 'xhigh');
+assert.equal(inherited.useSessionRuntimeDefault, true);
+const explicitAuto = context.buildNewSessionCreateAction({ defaultRuntime, runtimeMode: 'auto' });
+assert.equal(explicitAuto.model, 'auto');
+assert.equal(explicitAuto.useSessionRuntimeDefault, false);
 
 const restoreCalls = [];
 const restoreContext = {

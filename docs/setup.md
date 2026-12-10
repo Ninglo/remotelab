@@ -61,21 +61,20 @@ If multiple tools are installed and the user has no strong preference, prefer `C
 RemoteLab setup is the primary configuration UX.
 
 - the AI should ask which installed tool(s) the user wants enabled
-- new Web Sessions start in Auto; Custom exposes explicit Harness, model, and effort choices
+- new Web Sessions use a configured Session default or start in Auto. Custom exposes Harness, model, and effort choices
 - model and reasoning choices apply only to the Session being created or edited
 - the current chat turn's tool/model choice remains the runtime source of truth
 - background helpers such as auto-naming or summarization should inherit the current turn selection rather than silently switching providers
 
 ### Jev auto model routing
 
-Before the first message, the composer has an Auto / Custom switch. New Web
-Sessions start in Auto, which is a one-time routing strategy rather than a
-model. Jev chooses one of five tiers from the first user message. Custom
+Before the first message, the composer has an Auto / Custom switch. Auto is the
+built-in new Web Session default and uses a one-time routing decision. Jev chooses one of five tiers from the first user message. Custom
 exposes the Harness, model, and effort controls immediately. After the first
 message, the switch disappears and both paths use the ordinary runtime
 dropdowns showing the concrete model and effort. Later messages keep that
-selection unless the user changes it; they do not run Jev again. The next new
-Session starts in Auto again. The default tier mappings are:
+selection unless the user changes it. Each new Session uses the default again.
+The built-in tier mappings are as follows.
 
 - `quick`: GPT-6.2 Sol with `low` reasoning and a short-answer developer prompt
   for focused, low-risk requests that clearly prioritize fast turnaround.
@@ -151,6 +150,32 @@ mappings do not require a service restart. Missing or invalid fields keep
 their tier defaults. The persisted routing receipt contains the chosen tier,
 concrete route, confidence summary, latency, and fallback reason; it never
 contains the API key or user prompt.
+
+### Instance and personal defaults for new Sessions
+
+Set `session-runtime-defaults.json` in the instance configuration directory.
+The `default` profile applies when a Person has no entry in `people`. Use
+verified Person IDs for exceptions. To retain Auto for a Person, set `model`
+to `auto` and leave `effort` empty.
+
+```json
+{
+  "version": 1,
+  "default": { "tool": "codex", "model": "gpt-6.1-sol", "effort": "xhigh" },
+  "people": {
+    "person_example": { "tool": "codex", "model": "auto" }
+  }
+}
+```
+
+The authenticated `GET /api/session-runtime-default` returns the caller's
+profile or `null`. RemoteLab reads the file when opening a Web draft and at
+new Session creation. Web, signed-in Shortcuts, and implicit Feishu and WeChat
+connector selections use the default. Explicit Auto or Custom selections,
+Quick Sessions, shared Feishu mainline pins, and established Sessions keep
+their respective runtime settings. Automation tasks have a separate default.
+Create or replace this file atomically. The service reads changes without a
+restart. Removing it restores each entry point's built-in default.
 
 ### Runtime experiments after Auto routing
 

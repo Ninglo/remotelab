@@ -793,7 +793,7 @@ function createSessionAndSendDetachedComposer(text, existingRequestId) {
     if (typeof renderImagePreviews === "function") {
       renderImagePreviews();
     }
-    sendMessage(requestId);
+    sendMessage(requestId, { useSavedRuntime: true });
     return true;
   })()
     .catch((error) => {
@@ -821,7 +821,7 @@ function createSessionAndSendDetachedComposer(text, existingRequestId) {
   return request;
 }
 
-function sendMessage(existingRequestId) {
+function sendMessage(existingRequestId, { useSavedRuntime = false } = {}) {
   if (typeof shareSnapshotMode !== "undefined" && shareSnapshotMode) return;
   window.remotelabCancelVoiceReview?.();
   const text = msgInput.value.trim();
@@ -904,7 +904,7 @@ function sendMessage(existingRequestId) {
         text: outboundText || "(attachment)",
       };
       msg.requestId = requestId;
-      if (!quickSession && !autoRuntime) {
+      if (!useSavedRuntime && !quickSession && !autoRuntime) {
         if (sendTool) msg.tool = sendTool;
         if (sendModel) msg.model = sendModel;
         if (sendReasoningKind === "enum" && sendEffort) {

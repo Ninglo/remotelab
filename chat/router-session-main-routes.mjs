@@ -44,6 +44,7 @@ import { createSessionListCache } from './session-list-cache.mjs';
 import { onSessionInvalidation } from './ws-clients.mjs';
 import { loadSessionMetaVersionIndex } from './session-meta-store.mjs';
 import { normalizeSessionSourceId } from './session-source-resolution.mjs';
+import { readSessionRuntimeDefault } from './session-runtime-defaults.mjs';
 
 export const SESSION_CREATION_MAX_BYTES = 64 * 1024;
 
@@ -625,6 +626,16 @@ export async function handleSessionMainRoutes({
     }
   }
 
+  if (pathname === '/api/session-runtime-default' && req.method === 'GET') {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      writeJson(res, 200, { profile: await readSessionRuntimeDefault(authSession.personId) });
+    } catch {
+      writeJson(res, 503, { error: 'Session runtime defaults are unavailable' });
+    }
+    return true;
+  }
+
   if (pathname === '/api/sessions' && req.method === 'POST') {
     let body;
     try {
@@ -684,7 +695,6 @@ export async function handleSessionMainRoutes({
         isGuestInstance: IS_GUEST_INSTANCE,
         managedWorkRoot: MANAGED_WORK_ROOT_DIR,
       }).folder;
-      const effectiveTool = tool;
       const requestedStarterPreset = normalizeSessionStarterPreset(starterPreset);
       const starterDefinition = requestedStarterPreset
         ? resolveStarterPresetDefinition(requestedStarterPreset)
@@ -695,11 +705,6 @@ export async function handleSessionMainRoutes({
       if (executionProfile !== undefined && !requestedExecutionProfile) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'executionProfile must be quick when provided' }));
-        return true;
-      }
-      if (!effectiveTool) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'tool is required' }));
         return true;
       }
       if (model !== undefined && typeof model !== 'string') {
@@ -772,6 +777,26 @@ export async function handleSessionMainRoutes({
       if (typeof model === 'string' && model.trim()) createOptions.model = model.trim();
       if (typeof effort === 'string' && effort.trim()) createOptions.effort = effort.trim();
       if (thinking === true) createOptions.thinking = true;
+      let effectiveTool = tool;
+      const implicitBrowserRuntime = authSession?.authKind !== 'service' && payload.useSessionRuntimeDefault !== false
+        && (!tool || tool === 'codex') && !createOptions.model && !createOptions.effort && !createOptions.thinking;
+      if (!requestedExecutionProfile && (payload.useSessionRuntimeDefault === true || implicitBrowserRuntime)) {
+        try {
+          const profile = await readSessionRuntimeDefault(initiator.personId);
+          if (profile) {
+            effectiveTool = profile.tool;
+            createOptions.model = profile.model;
+            createOptions.effort = profile.effort;
+          }
+        } catch {
+          writeJson(res, 503, { error: 'Session runtime defaults are unavailable' });
+          return true;
+        }
+      }
+      if (!effectiveTool) {
+        writeJson(res, 400, { error: 'tool is required' });
+        return true;
+      }
       const initialWelcomeMessage = requestedExecutionProfile
         ? ''
         : (Object.prototype.hasOwnProperty.call(payload, 'welcomeMessage')

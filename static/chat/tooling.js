@@ -207,7 +207,13 @@ function getAttachedSessionToolPreferences(toolId = selectedTool) {
 }
 
 function persistCurrentSessionToolPreferences() {
-  if (!canChangeRuntimeSelectionFromUi() || !currentSessionId || !selectedTool) return;
+  if (!canChangeRuntimeSelectionFromUi() || !selectedTool) return;
+  if (!currentSessionId) {
+    if (typeof isNewSessionDraftActive === "function" && isNewSessionDraftActive()) {
+      pendingNewSessionCreateOptions.runtimeMode = "custom";
+    }
+    return;
+  }
   const payload = {
     action: "session_preferences",
     sessionId: currentSessionId,
@@ -973,7 +979,9 @@ async function loadModelsForCurrentTool({ refresh = false } = {}) {
       && typeof getActiveRuntimeModeUi === "function"
       && getActiveRuntimeModeUi() !== "auto";
     const visibleModels = concreteCodex ? currentToolModels.filter((model) => model.id !== "auto") : currentToolModels;
-    const defaultModel = concreteCodex ? PRODUCT_DEFAULT_CODEX_MODEL : data.defaultModel || "";
+    const draftDefault = typeof getDraftRuntimeDefault === "function" ? getDraftRuntimeDefault() : null;
+    const draftChoice = draftDefault?.tool === toolId && draftDefault.model !== "auto" ? draftDefault : null;
+    const defaultModel = draftChoice?.model || (concreteCodex ? PRODUCT_DEFAULT_CODEX_MODEL : data.defaultModel || "");
     const attachedModel = sessionPreferences?.hasModel ? sessionPreferences.model : "";
     const requestedModel = concreteCodex && attachedModel === "auto"
       ? defaultModel
@@ -1028,10 +1036,9 @@ async function loadModelsForCurrentTool({ refresh = false } = {}) {
     }
 
     inlineModelSelect.style.display = (currentToolModels.length > 0 || ["codex", "antigravity-personal"].includes(toolId)) ? "" : "none";
-    applyCurrentModelReasoningUi({ sessionPreferences: antigravityVariant || sessionPreferences });
+    const draftEffort = draftChoice?.model === selectedModel ? { hasEffort: true, effort: draftChoice.effort } : null;
+    applyCurrentModelReasoningUi({ sessionPreferences: antigravityVariant || sessionPreferences || draftEffort });
     syncRuntimePresetUi();
-    // Runtime controls belong to the attached Session or pending draft. The
-    // next draft always starts again from the immutable Auto default.
   } catch (error) {
     if (selectedTool !== toolId) return;
     console.warn("[models] Failed to load model picker:", error?.message || error);

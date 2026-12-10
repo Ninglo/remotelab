@@ -70,7 +70,7 @@ export function memberRouteAllowed(method, path, personId) {
   if (/^\/api\/people\/[^/]+(?:\/credentials(?:\/[^/]+)?)?$/.test(path)) return path.split('/')[3] === personId;
   if (['/api/monitoring/organization-work', '/monitoring/recent-error-source'].includes(path)) return method === 'GET';
   if (path === '/api/people') return method === 'GET';
-  if (['/api/settings', '/api/auto-routing', '/api/tools'].includes(path)) return method === 'GET';
+  if (['/api/settings', '/api/auto-routing', '/api/tools', '/api/session-runtime-default'].includes(path)) return method === 'GET';
   if (['/api/auth/me', '/api/models', '/api/runtime-presets', '/api/push/vapid-public-key', '/api/push/subscribe',
     '/api/message-reply-settings', '/api/personal-memory-settings', '/api/voice-review/settings', '/api/voice-review',
     '/api/voice-shortcut/recording-diagnostic', '/api/feishu-web-topics/grant', '/api/feishu-web-workspace/grant',

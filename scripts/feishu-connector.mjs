@@ -1160,6 +1160,7 @@ async function submitRemoteLabRequest(runtime, summary, {
     ...(groupFeed ? { groupFeed: true } : {}),
     sourceContext: buildSessionSourceContext(effectiveSummary),
     ...(isQuickCommand ? { executionProfile: 'quick' } : {}),
+    ...(runtimeSelection.mode === 'ui' && !effectiveSummary.runtimeSelectionOverride ? { useSessionRuntimeDefault: true } : {}),
     ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
     ...(runtimeSelection.effort ? { effort: runtimeSelection.effort } : {}),
     ...(runtimeSelection.thinking ? { thinking: true } : {}),
@@ -2083,6 +2084,7 @@ async function onboardFeishuGroup(runtime, summary, helpers = {}) {
   const session = await createConnectorSession(requester, {
     folder, tool: selection.tool, model: selection.model || '', effort: selection.effort || '',
     thinking: selection.thinking === true, name: buildSessionName(summary), sourceId: FEISHU_CONNECTOR_ID,
+    ...(selection.mode === 'ui' ? { useSessionRuntimeDefault: true } : {}),
     sourceName: FEISHU_CONNECTOR_NAME, group: FEISHU_CONNECTOR_NAME,
     systemPrompt: groupSettings.systemPrompt,
     conversation: { connector: 'feishu', sourceRouteId: runtime.config.sourceRouteId || 'default',

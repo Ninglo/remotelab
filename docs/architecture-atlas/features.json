@@ -337,15 +337,16 @@
         },
         {
           "id": "auto",
-          "name": "Auto 路由与 Quick 会话",
-          "purpose": "由已配置的路由为新会话选择执行档位，或用固定的 Quick 模式回答简短问题。",
-          "entry": "新会话选择 Auto 或 Quick；设置 → 会话 → Auto 路由；飞书 /quick。",
-          "condition": "Quick 在创建时固定运行方式。Auto 可在分档后按实例配置，仅对指定创建人进行 Session 级运行实验。",
+          "name": "新会话模型默认值、Auto 与 Quick",
+          "purpose": "为新会话使用实例或个人的默认模型。Auto 按首条消息选档，Quick 使用固定配置。",
+          "entry": "网页新会话可选 Auto 或 Custom。Auto 路由在设置 → 会话。飞书用 /quick 进入 Quick。",
+          "condition": "实例可为指定人员设置新会话默认模型。用户在会话中的显式选择优先。Auto 分档后可应用实例配置的运行实验。",
           "example": "新建一个 Quick 会话，解释这段报错。",
           "sources": [
             "lib/jev-auto-router.mjs",
             "chat/runtime-experiments.mjs",
             "chat/session-runtime-selection.mjs",
+            "chat/session-runtime-defaults.mjs",
             "docs/setup.md",
             "docs/quick-sessions.md",
             "static/chat/auto-routing-settings.js"

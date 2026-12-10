@@ -2084,6 +2084,7 @@ async function submitWeChatMessageAsync(runtime, summary, {
       systemPrompt: runtime.config.systemPrompt,
       externalTriggerId: buildExternalTriggerId(summary),
       sourceContext: buildSessionSourceContext({ ...summary, sourceRouteId: runtime.config.sourceRouteId }),
+      ...(runtimeSelection.mode === 'ui' ? { useSessionRuntimeDefault: true } : {}),
       ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
       ...(runtimeSelection.effort ? { effort: runtimeSelection.effort } : {}),
       ...(runtimeSelection.thinking ? { thinking: true } : {}),

@@ -26,8 +26,12 @@ function openSessionsSidebar() {
 const DETACHED_COMPOSER_SESSION_ID = "__new_session_draft__";
 let pendingNewSessionCreateOptions = null;
 
-function getDraftRuntimeMode() {
-  return pendingNewSessionCreateOptions?.runtimeMode === "custom" ? "custom" : "auto";
+function getDraftRuntimeMode(options = pendingNewSessionCreateOptions) {
+  return options?.runtimeMode || (options?.defaultRuntime?.model && options.defaultRuntime.model !== "auto" ? "custom" : "auto");
+}
+
+function getDraftRuntimeDefault() {
+  return currentSessionId ? null : pendingNewSessionCreateOptions?.defaultRuntime;
 }
 
 function isQuickSessionUi(session = typeof getCurrentSession === "function" ? getCurrentSession() : null) {
@@ -63,9 +67,8 @@ function setDraftRuntimeMode(mode) {
   if (currentSessionId) return false;
   pendingNewSessionCreateOptions = {
     ...(pendingNewSessionCreateOptions || {}),
-    ...(mode === "custom" ? { runtimeMode: "custom" } : {}),
+    runtimeMode: mode,
   };
-  if (mode !== "custom") delete pendingNewSessionCreateOptions.runtimeMode;
   if (typeof syncQuickSessionUi === "function") syncQuickSessionUi(null);
   if (mode === "custom" && typeof loadModelsForCurrentTool === "function") void loadModelsForCurrentTool();
   return true;
@@ -101,10 +104,11 @@ function isNewSessionDraftActive() {
 
 function buildNewSessionCreateAction(options = pendingNewSessionCreateOptions || {}) {
   const quick = options?.executionProfile === "quick";
-  const auto = !quick && options?.runtimeMode !== "custom";
-  const tool = selectedTool || preferredTool || toolsList[0]?.id;
-  const model = auto ? "auto" : selectedModel === "auto" ? PRODUCT_DEFAULT_CODEX_MODEL : typeof selectedModel === "string" ? selectedModel : "";
-  const effort = auto ? "" : selectedModel === "auto" ? "low" : typeof selectedEffort === "string" ? selectedEffort : "";
+  const auto = !quick && getDraftRuntimeMode(options) === "auto";
+  const inherited = options.runtimeMode ? null : options.defaultRuntime;
+  const tool = inherited?.tool || selectedTool || preferredTool || toolsList[0]?.id;
+  const model = auto ? "auto" : inherited?.model || (selectedModel === "auto" ? PRODUCT_DEFAULT_CODEX_MODEL : selectedModel);
+  const effort = auto ? "" : inherited?.effort ?? (selectedModel === "auto" ? "low" : selectedEffort);
   if (!quick && !auto && !tool) return null;
   return {
     action: "create",
@@ -115,7 +119,7 @@ function buildNewSessionCreateAction(options = pendingNewSessionCreateOptions ||
     sourceId: DEFAULT_APP_ID,
     sourceName: DEFAULT_WEB_SOURCE_NAME,
     forceComposerFocus: true,
-    ...(quick ? { executionProfile: "quick" } : {}),
+    ...(quick ? { executionProfile: "quick" } : { useSessionRuntimeDefault: !options.runtimeMode }),
     ...(!quick && model ? { model } : {}),
     ...(!quick && effort ? { effort } : {}),
     ...(options?.sourceContext && typeof options.sourceContext === "object"
@@ -141,6 +145,8 @@ async function createNewSessionShortcut({
 } = {}) {
   if (closeSidebar && !isDesktop) closeSidebarFn();
   if (!buildNewSessionCreateAction({ sourceContext })) return false;
+  const defaultRuntime = await fetchJsonOrRedirect("/api/session-runtime-default", { cache: "no-store", revalidate: false })
+    .then(data => data?.profile || null).catch(() => null);
   if (typeof switchTab === "function") {
     switchTab("sessions");
   }
@@ -164,13 +170,15 @@ async function createNewSessionShortcut({
     hasAttachedSession = false;
   }
   pendingNewSessionCreateOptions = {
+    defaultRuntime,
     ...(sourceContext && typeof sourceContext === "object" ? { sourceContext } : {}),
   };
   if (typeof syncQuickSessionUi === "function") syncQuickSessionUi(null);
-  if (Array.isArray(toolsList) && toolsList.some((tool) => tool.id === "codex")) {
-    selectedTool = "codex";
-    preferredTool = "codex";
-    inlineToolSelect.value = "codex";
+  const defaultTool = defaultRuntime?.tool || "codex";
+  if (Array.isArray(toolsList) && toolsList.some((tool) => tool.id === defaultTool)) {
+    selectedTool = defaultTool;
+    preferredTool = defaultTool;
+    inlineToolSelect.value = defaultTool;
     await loadModelsForCurrentTool();
   }
 
