@@ -1707,6 +1707,9 @@ function normalizeRunEvents(run, events) {
 async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
   let record = await requests.byRunId(run.id);
   if (!record || record.result) return;
+  if (record.options?.sourceContext?.feishuProactivity && run.startedAt && !record.feishuRunnerStartedAt) {
+    record = await requests.mutate(record.key, current => ({ ...current, feishuRunnerStartedAt: run.startedAt }));
+  }
   if (manifest.tool === 'agy-us') {
     // This remote text client has no local artifacts or connector controls.
     // Its final response belongs only to the immutable origin of this request.
@@ -1742,7 +1745,8 @@ async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
     }
   }
   const feishuOutcomeRequired = record.options.sourceContext?.feishuOutcomeRequired === true;
-  const deliveryPlan = record.options?.suppressSourceDelivery || record.routingHandoff
+  const pilotPassive = record.options?.sourceContext?.feishuProactivity?.direct === false;
+  const deliveryPlan = pilotPassive || record.options?.suppressSourceDelivery || record.routingHandoff
     ? null : resolveAmbientFeishuReplyPlan(record, plan, runHistory)
       || (run.state !== 'completed' || (!payload.text && !payload.attachments?.length) ? plan : null);
   const ambientUnaddressed = record.options.sourceContext?.feishuParticipation === 'ambient'
@@ -1758,14 +1762,15 @@ async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
     ? '答复已生成，但回复决定中的消息对应关系或字段无效。正文已保留，尚未完成投递。' : '';
   const uncoveredRoot = record.responseDecisionMessageIds?.length && !record.mainlineReply && !record.routingHandoff
     && !record.deliveries.some(isFinalAnswerDelivery);
-  const decisionFailure = responseError || (uncoveredRoot ? pilotInputResult(record, run).error : '');
+  const decisionFailure = responseError || ((uncoveredRoot || (pilotPassive && run.state === 'completed' && !record.mainlineReply))
+    ? pilotInputResult(record, run).error : '');
   const deliveryPayload = decisionFailure ? { text: responseError, attachments: [] }
     : run.state === 'completed' ? pendingPayload : {
     text: run.state === 'cancelled' ? '任务已取消。'
       : `${record.options.triggerId ? '定时任务' : '任务'}执行失败：${run.failureReason || run.state}`,
     attachments: [],
   };
-  const missingPlacement = !deliveryPlan && plan && !record.options?.suppressSourceDelivery && !record.routingHandoff
+  const missingPlacement = !pilotPassive && !deliveryPlan && plan && !record.options?.suppressSourceDelivery && !record.routingHandoff
     && run.state === 'completed' && Boolean(payload.text || payload.attachments?.length);
   const placementError = '回复已生成，但未明确选择发送位置。正文已保留在会话中，未发送到群主线。';
   const ownResult = decisionFailure ? { state: 'failed', payload, error: decisionFailure }
@@ -3535,7 +3540,7 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
     const plan = normalizeSourceDeliveryPlan(record.deliveryPlan || record.options.sourceDelivery);
     const run = await getRun(record.nativeDispatchRunId);
     await requests.settle(record.key, { state: 'failed', payload: null, error },
-      buildReplyDeliveries(plan, { text: `消息未能交给当前 Harness：${error}`, attachments: [] }, {
+      buildReplyDeliveries(record.options?.sourceContext?.feishuProactivity?.direct === false ? null : plan, { text: `消息未能交给当前 Harness：${error}`, attachments: [] }, {
         running: !isTerminalRunState(run?.state), automationTitle: record.options.automationTitle,
       }));
     await requests.mutate(record.key, current => ({ ...current, releasedAt: current.releasedAt || nowIso(), postCompletionPending: false }));
@@ -4167,6 +4172,9 @@ async function prepareRequestRunOnce(record) {
     ruleProjection.slots,
   );
   markPreparedStage('promptAssembly');
+  if (options.sourceContext?.feishuProactivity) await requests.mutate(record.key, current => ({
+    ...current, feishuCoreContextReadyAt: nowIso(),
+  }));
 
   const run = await createRun({
     status: {

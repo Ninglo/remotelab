@@ -209,7 +209,7 @@ async function mutateDelivery(id, update, { priorReceipt, deferPublication = fal
     const entry = deliveries[index];
     if (entry.connector === 'feishu' && entry.kind !== 'delivery_notice' && !entry.responseId?.startsWith('plan-topic:')
       && ['unknown', 'delivery_failed'].includes(entry.state)
-      && !entry.target?.privateOpenId && !deliveries.some(part => part.kind === 'delivery_notice')) {
+      && !entry.target?.privateOpenId && !entry.target?.proactivityEpoch && !deliveries.some(part => part.kind === 'delivery_notice')) {
       next = { ...next, deliveries: appendDeliveries(next, [buildDeliveryNotice(entry)]) };
     }
     if (next.deliveries.filter(part => part.kind !== 'delivery_notice')

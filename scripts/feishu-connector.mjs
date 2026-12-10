@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createGroupProactivity, isProactiveInput, refreshGroupProactivity } from '../connectors/feishu/group-proactivity.mjs';
 import { acceptInterviewScorecard, processInterviewScorecard } from '../connectors/feishu/interview-scorecard.mjs';
 import { refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
 import { normalizeRoleAccess, feishuAccessRole, requireFullFeishuAccess, queryRestrictedInterview, queryHrRecruiting,
@@ -1077,7 +1078,7 @@ async function submitRemoteLabRequest(runtime, summary, {
   const requester = (path, options = {}) => requestRemoteLab(runtime, path, options);
   if (prepared?.mode) observeOnly = prepared.mode === 'observe';
   if (observeOnly) return { ignored: true, reason: 'listening_retired' };
-  if (participationEnabled(runtime, summary)) {
+  if (!summary.proactivityEpoch && !prepared?.summary?.proactivityEpoch && participationEnabled(runtime, summary)) {
     const state = await participationController(runtime).state(summary);
     const epoch = prepared?.payload?.sourceDelivery?.target?.participationEpoch ?? summary.participationEpoch;
     if ((epoch !== undefined && Number(epoch) !== state.epoch)
@@ -1119,14 +1120,20 @@ async function submitRemoteLabRequest(runtime, summary, {
   const ambient = groupSettings.participationMode === 'ambient'
     && effectiveSummary.conversationKind === 'main'
     && !effectiveSummary.replyModeOverride;
-  const soleMention = ambient && mentionsFeishuBot(runtime, effectiveSummary)
+  const pilot = effectiveSummary.proactivityEpoch;
+  const proactive = isProactiveInput(effectiveSummary);
+  const directPilotInput = pilot && !proactive;
+  const mainline = pilot ? { ...effectiveSummary, conversationKind: 'main', chatMode: 'group',
+    groupMessageType: 'group', threadId: '', rootId: '', topicId: '', parentId: '',
+    startThread: false, replyInThread: false } : effectiveSummary;
+  const soleMention = !pilot && ambient && mentionsFeishuBot(runtime, effectiveSummary)
     && !stripLeadingMentionTokens(effectiveSummary.messageText || effectiveSummary.textPreview || '').trim();
   const isQuickCommand = effectiveSummary.quickMode === true;
   const baseExternalTriggerId = buildFeishuSessionExternalTriggerId(
-    effectiveSummary,
+    mainline,
     runtime.config.sourceRouteId || 'default',
   );
-  const groupFeed = groupSettings.groupFeed === true && ambient;
+  const groupFeed = Boolean(pilot) || groupSettings.groupFeed === true && ambient;
   const groupFeedRollback = groupSettings.groupFeed === false && ambient;
   const externalTriggerId = groupFeed
     ? baseExternalTriggerId.replace('feishu:main:', 'feishu:group-feed:')
@@ -1137,10 +1144,10 @@ async function submitRemoteLabRequest(runtime, summary, {
     runtime.config.sourceRouteId || 'default', effectiveSummary.chatId);
   if (groupFeed) await mkdir(groupFeedFolder, { recursive: true, mode: 0o700 });
   const [runtimeSelection, threadBinding] = await Promise.all([
-    effectiveSummary.runtimeSelectionOverride || resolveFeishuRuntimeSelection(runtime, effectiveSummary),
+    effectiveSummary.runtimeSelectionOverride || resolveFeishuRuntimeSelection(runtime, mainline),
     effectiveSummary.logContinuation?.sessionId
       ? { sessionId: effectiveSummary.logContinuation.sessionId }
-      : findFeishuSessionBinding(runtime, effectiveSummary, { includeAdmission: true }),
+      : pilot ? null : findFeishuSessionBinding(runtime, effectiveSummary, { includeAdmission: true }),
   ]);
   const sessionPayload = {
     folder: groupFeed ? groupFeedFolder : runtime.config.sessionFolder,
@@ -1150,15 +1157,15 @@ async function submitRemoteLabRequest(runtime, summary, {
     sourceName: runtime.config.region === 'lark-global' ? LARK_CONNECTOR_NAME : FEISHU_CONNECTOR_NAME,
     group: FEISHU_CONNECTOR_NAME,
     description: buildSessionDescription(effectiveSummary),
-    systemPrompt: groupSettings.systemPrompt,
+    systemPrompt: pilot ? resolveFeishuGroupSettings(runtime.config, mainline).systemPrompt : groupSettings.systemPrompt,
     conversation: {
       connector: 'feishu',
       sourceRouteId: runtime.config.sourceRouteId || 'default',
-      target: buildFeishuSessionConversationTarget(effectiveSummary),
+      target: buildFeishuSessionConversationTarget(mainline),
     },
     externalTriggerId,
     ...(groupFeed ? { groupFeed: true } : {}),
-    sourceContext: buildSessionSourceContext(effectiveSummary),
+    sourceContext: buildSessionSourceContext(mainline),
     ...(isQuickCommand ? { executionProfile: 'quick' } : {}),
     ...(runtimeSelection.mode === 'ui' && !effectiveSummary.runtimeSelectionOverride ? { useSessionRuntimeDefault: true } : {}),
     ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
@@ -1217,6 +1224,7 @@ async function submitRemoteLabRequest(runtime, summary, {
     // Select the recent activity/topic window. Preparation bounds group text
     // before delivery dedup; raw selected bodies remain in the source snapshot.
     loadFeishuConversationContext(runtime, effectiveSummary, {
+      ...(pilot ? { maxMessages: 80, timeoutMs: 2000 } : {}),
       includeMetadata: true, deferBudget: true,
       complete: ['p2p', 'private'].includes(effectiveSummary.chatType),
       ...(session.privateConversationStart ? { sinceTimeMs: session.privateConversationStart.at,
@@ -1230,7 +1238,7 @@ async function submitRemoteLabRequest(runtime, summary, {
       console.warn(`[feishu-connector] failed to load linked project context for ${effectiveSummary.messageId}: ${error?.message || error}`);
       return null;
     }),
-    topicAnnouncementContext(runtime, effectiveSummary, session.id),
+    pilot ? null : topicAnnouncementContext(runtime, effectiveSummary, session.id),
   ]);
   const messageSummary = {
     ...effectiveSummary,
@@ -1246,7 +1254,10 @@ async function submitRemoteLabRequest(runtime, summary, {
   // selected for that inbound message.
   const deliverySummary = { ...messageSummary, ...(participationStatus
     ? { participationEpoch: String(effectiveSummary.participationEpoch ?? participationStatus.epoch) } : {}) };
-  const requestDeliveryTarget = buildFeishuRequestDeliveryTarget(deliverySummary);
+  const requestDeliveryTarget = buildFeishuRequestDeliveryTarget({ ...deliverySummary,
+    ...(directPilotInput ? { proactivityEpoch: '', proactivityTime: '', proactivityThreadId: '',
+      proactivityMessageId: '', proactivityDirectEpoch: pilot } : {}),
+  });
   const payload = {
     requestId: buildRequestId(effectiveSummary),
     text: messageSummary.logContinuation
@@ -1262,18 +1273,22 @@ async function submitRemoteLabRequest(runtime, summary, {
       ...(groupSettings.selfReview ? { groupSelfReview: { enabled: true,
         revision: groupSettings.selfReviewRevision } } : {}),
       ...(!['p2p', 'private'].includes(messageSummary.chatType) && !isFeishuBotSender(messageSummary)
-        ? { feishuResponseProtocolVersion: 1, feishuProcessingReaction: groupSettings.processingReactions } : {}),
+        ? { feishuResponseProtocolVersion: 1, feishuProcessingReaction: pilot
+          ? Boolean(directPilotInput) : groupSettings.processingReactions } : {}),
+      ...(pilot ? { feishuProactivity: { epoch: pilot, direct: Boolean(directPilotInput),
+        receivedAt: effectiveSummary.ingressReceivedAt, intakeStartedAt: effectiveSummary.intakeStartedAt,
+        connectorContextReadyAt: nowIso() } } : {}),
       ...(threadBinding?.threadOriginRunId ? { feishuThreadOriginRunId: threadBinding.threadOriginRunId } : {}),
       ...(threadBinding?.continuationRunId ? { feishuContinuationRunId: threadBinding.continuationRunId } : {}),
       ...(messageSummary.logContinuation ? { feishuLog: {
         sessionId: messageSummary.logContinuation.sessionId,
         runId: messageSummary.logContinuation.runId,
       } } : {}),
-      ...(ambient ? {
+      ...(ambient || pilot ? {
         feishuParticipation: 'ambient',
-        feishuReplyPlacementVersion: 1,
+        feishuReplyPlacementVersion: pilot ? undefined : 1,
         feishuThreadSessionVersion: 1,
-        feishuExplicitMention: mentionsFeishuBot(runtime, effectiveSummary),
+        feishuExplicitMention: Boolean(directPilotInput) || mentionsFeishuBot(runtime, effectiveSummary),
         ...(soleMention ? { feishuFeedback: 'reconsider_unanswered' } : {}),
       } : {}),
     },
@@ -1322,6 +1337,7 @@ async function submitRemoteLabRequest(runtime, summary, {
     delete payload.sourceContext.feishuReplyPlacementVersion;
   }
   payload.sourceContext = await freezeLargeSourceContext(session.id, payload.sourceContext);
+  if (pilot) payload.sourceContext.feishuProactivity.connectorContextReadyAt = nowIso();
   const handoff = { mode: 'execute', sessionId: session.id, summary: effectiveSummary, payload, receipt: {
     externalTriggerId, attachmentCount: attachmentResolution.attachments.length,
     attachmentDownloadFailureCount: attachmentResolution.failures.length,
@@ -1614,7 +1630,7 @@ function createSourceDeliveryWorker(runtime, helpers = {}) {
         ? { ...receipt.target, threadId: receipt.threadId }
         : receipt.target;
       await recordFeishuOutboundMessageSession(runtime, outboundTarget, receipt.sessionId, receipt.messageId);
-      if (receipt.target?.conversationKind !== 'main' && receipt.target?.sourceKind !== 'ambient_thread_open') {
+      if (!receipt.target?.proactivityEpoch && !receipt.target?.proactivityDirectEpoch && receipt.target?.conversationKind !== 'main' && receipt.target?.sourceKind !== 'ambient_thread_open') {
         await recordFeishuThreadSessionBinding(runtime, receipt.target, receipt.sessionId, { threadId: receipt.threadId });
       }
     }
@@ -1623,6 +1639,7 @@ function createSourceDeliveryWorker(runtime, helpers = {}) {
   const acknowledge = async receipt => {
     const completed = await request(`/api/source-deliveries/${receipt.deliveryId}/complete`, { method: 'POST', body: {
       leaseId: receipt.leaseId, externalId: receipt.externalId, messageId: receipt.messageId, threadId: receipt.threadId,
+      ...(receipt.confirmedAt ? { now: receipt.confirmedAt } : {}),
     } });
     if (!completed.response.ok) throw new Error(completed.json?.error || 'Failed to record delivery receipt');
     return completed.json.delivery;
@@ -1724,6 +1741,26 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
     ...(delivery.foldedDetails ? { foldedDetails: delivery.foldedDetails } : {}) });
   let publishedReceipt;
   const publicationResult = await withPublicationFence(delivery.kind, summary, async () => {
+    const pilot = runtime.groupProactivity;
+    if (summary.proactivityEpoch) {
+      let blocked;
+      if (!pilot) blocked = 'pilot_state_unavailable';
+      else if (delivery.proactivityFeedback) {
+        if (await refreshGroupProactivity(runtime, summary.chatId) !== summary.proactivityEpoch) blocked = 'pilot_epoch_changed';
+        else await pilot.feedback(summary.chatId, summary.proactivityMessageId || summary.messageId,
+          delivery.proactivityFeedback);
+      } else if (!delivery.proactivityAction || delivery.kind !== 'content' || delivery.surfaceKind !== 'final') {
+        blocked = 'pilot_requires_final_decision';
+      } else {
+        blocked = await pilot.check(summary) || await pilot.claim(summary, delivery.id);
+      }
+      if (blocked || delivery.proactivityFeedback) {
+        const resolved = await request(`/api/source-deliveries/${delivery.id}/resolve`, { method: 'POST',
+          body: { state: 'cancelled', leaseId: claim.leaseId, reason: blocked || 'pilot_feedback_recorded' } });
+        if (!resolved.response.ok) throw new Error(resolved.json?.error || 'Unable to resolve pilot delivery');
+        return resolved.json?.delivery;
+      }
+    }
     if (delivery.processingState !== 'finished' && participationEnabled(runtime, summary)) {
       const controller = participationController(runtime, helpers);
       const status = await controller.state(summary);
@@ -1755,7 +1792,8 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
     try {
       // Recheck current policy so an old queued start cannot recreate the
       // indicator after the group has disabled it. Finished cleanup still runs.
-      if (delivery.processingState === 'active' && !resolveFeishuGroupSettings(runtime.config, summary).processingReactions) {
+      if (delivery.processingState === 'active' && !runtime.config.groups?.[summary.chatId]?.proactivity
+          && !resolveFeishuGroupSettings(runtime.config, summary).processingReactions) {
         await readReactionStore.remove(summary.messageId,
           (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(runtime, messageId, reactionId));
         const resolved = await request(`/api/source-deliveries/${delivery.id}/resolve`, { method: 'POST',
@@ -1820,6 +1858,8 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
     const receipt = { deliveryId: delivery.id, leaseId: claim.leaseId,
       externalId: sent.message_id || sent.reply_id || sent.reactionId || '', messageId: sent.message_id || '',
       threadId: sent.thread_id || '', sessionId: delivery.sessionId,
+      ...(delivery.proactivityAction || delivery.kind === 'content' && delivery.target?.proactivityDirectEpoch
+        ? { confirmedAt: nowIso() } : {}),
       target: privateAutomationControl ? { ...summary, chatId: sent.chatId } : summary,
       kind: delivery.kind, ...(delivery.processingState ? { processingState: delivery.processingState } : {}),
       ...(delivery.kind === 'content' ? { text: delivery.text } : {}) };
@@ -2113,6 +2153,11 @@ async function handleFeishuReactionMute(runtime, summary, helpers = {}) {
 }
 
 async function handleFeishuReactionFeedback(runtime, summary, helpers = {}) {
+  if (await refreshGroupProactivity(runtime, summary.chatId)) {
+    if (['THUMBSDOWN', 'SHHH'].includes(summary.reactionType)) await runtime.groupProactivity?.feedback(
+      summary.chatId, summary.eventId || summary.messageId, 'negative');
+    return { recorded: true, chatId: summary.chatId, reactionType: summary.reactionType };
+  }
   if (summary.sourceKind === 'reaction_mute') return handleFeishuReactionMute(runtime, summary, helpers);
   if (summary.sourceKind !== 'reaction_feedback') return { ignored: true };
   if (summary.sender?.openId === runtime.botIdentity?.openId) return { ignored: true, reason: 'self_reaction' };
@@ -2146,6 +2191,7 @@ async function handleMessage(runtime, summary, sourceLabel, helpers = {}) {
   // Publication can create thread aliases before its HTTP acknowledgement.
   // Fence only routing and bot admission against that publication; reaction,
   // attachment and RemoteLab transport work must not lock every chat topic.
+  await refreshGroupProactivity(runtime, summary.chatId);
   const admission = await withFeishuHandoffLock(runtime, summary, async () => {
     // A reply that only carries a parent ID may need aliases from an in-flight
     // publication. A normal message on an established topic already has its route.
@@ -2176,6 +2222,21 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
   if (!isProcessableMessage(summary)) return { receipt: { ignored: true } };
   summary = await (helpers.enrichSummaryWithChatMetadata || enrichSummaryWithChatMetadata)(runtime, summary);
   summary = await resolveFeishuReferencedTopic(runtime, summary);
+  const pilot = runtime.config.groups?.[summary.chatId]?.proactivity;
+  const pilotUser = pilot && summary.sender?.senderType === 'user'
+    && !isFeishuDocumentCommentSummary(summary) && !['p2p', 'private'].includes(summary.chatType);
+  if (pilotUser) {
+    summary = { ...summary, proactivityEpoch: pilot, proactivityTime: String(summary.createTime || ''),
+      proactivityMessageId: summary.messageId, proactivityThreadId: buildFeishuTopicId(summary),
+      proactivityDirect: mentionsFeishuBot(runtime, summary),
+      ...(helpers.ingressReceivedAt ? { ingressReceivedAt: new Date(helpers.ingressReceivedAt).toISOString() } : {}),
+      intakeStartedAt: helpers.intakeStartedAt || nowIso() };
+    const controlText = stripLeadingMentionTokens(summary.messageText || summary.textPreview).trim();
+    if (/^(?:(?:Index|茵蒂克丝)[，,：:\s]*)?今天别说了[。！!]?$/i.test(controlText)) {
+      await runtime.groupProactivity?.feedback(summary.chatId, summary.messageId, 'mute_today',
+        helpers.ingressReceivedAt || Date.now());
+    }
+  }
   if (participationEnabled(runtime, summary)) {
     const controller = participationController(runtime, helpers);
     const intakeState = await controller.state(summary);
@@ -2195,7 +2256,7 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
     && !mentionsFeishuBot(runtime, summary)) {
     return { receipt: { ignored: true, reason: 'command_for_other_recipient' } };
   }
-  if (!isFeishuDocumentCommentSummary(summary) && !await shouldRouteFeishuMessageToRemoteLab(runtime, summary, { explicitCommand: !!command })) {
+  if (!pilotUser && !isFeishuDocumentCommentSummary(summary) && !await shouldRouteFeishuMessageToRemoteLab(runtime, summary, { explicitCommand: !!command })) {
     console.log(`[feishu-connector] skipped ${summary.messageId} (response policy or conversation mute)`);
     return { receipt: { ignored: true, reason: 'group_reply_policy' } };
   }
@@ -2225,7 +2286,8 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
     ...summary, ...(commandNames.includes('quick') ? { quickMode: true } : {}),
     messageText: command.body, textPreview: command.body,
   };
-  summary = applyFeishuReplyRouting(runtime.config, { ...summary, commandBlock: command });
+  summary = applyFeishuReplyRouting(runtime.config, { ...summary, commandBlock: command,
+    ...(pilotUser && hasTaskCommand ? { proactivityDirect: true } : {}) });
   if (isFeishuBotSender(summary) && runtime.config.botHandoffPolicy !== 'unlimited') {
     const binding = await findFeishuThreadSessionBinding(runtime, summary);
     if (!await claimFeishuBotHandoff(runtime, summary, binding?.sessionId)) {
@@ -2449,7 +2511,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   }
   if (runtime.storagePaths?.messageIndexPath) {
     await recordFeishuMessageSession(runtime, summary, receipt.sessionId, { externalTriggerId: receipt.externalTriggerId });
-    await recordFeishuThreadSessionBinding(runtime, summary, receipt.sessionId, { externalTriggerId: receipt.externalTriggerId });
+    if (!summary.proactivityEpoch) await recordFeishuThreadSessionBinding(runtime, summary, receipt.sessionId, { externalTriggerId: receipt.externalTriggerId });
   }
   return receipt;
 }
@@ -2462,6 +2524,9 @@ function buildFeishuInboxKey(summary) {
 }
 
 async function notifyFeishuAdmissionFailure(runtime, entry) {
+  if (runtime.config.groups?.[entry.summary.chatId]?.proactivity && !mentionsFeishuBot(runtime, entry.summary)) {
+    return { ignored: true, reason: 'pilot_admission_failed', error: entry.admissionFailure };
+  }
   const summary = applyFeishuReplyRouting(runtime.config, entry.summary);
   const bindingFailure = ['FEISHU_OBSERVATION_BINDING_REQUIRED', 'FEISHU_OBSERVATION_SOURCE_MISMATCH']
     .includes(entry.admissionFailureCode);
@@ -2505,6 +2570,9 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
         return { choiceBusinessAccepted: accepted, notificationDeliveryId: notice.deliveryId };
       }
       if (typeof entry.guestQaAnswer === 'string' || isFeishuSharedQaGroup(runtime, entry.summary)) return { guestQa: true };
+      if (runtime.config.groups?.[entry.summary.chatId]?.proactivity && !mentionsFeishuBot(runtime, entry.summary)) {
+        return { ignored: true, reason: 'pilot_retries_exhausted' };
+      }
       const summary = applyFeishuReplyRouting(runtime.config, entry.summary);
       const notice = await queueFeishuReply(runtime, summary,
         '这条输入处理失败，已停止自动重试。原始输入已保留，修复后可人工恢复。',
@@ -2521,6 +2589,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
       return { notificationDeliveryId: notice.deliveryId, alert };
     },
     process: async (entry, update) => {
+      const intakeStartedAt = nowIso();
       if (entry.summary.sourceKind === 'choice_card') return processFeishuChoiceAction(runtime, entry, update, choiceDeps);
       if (isFeishuSharedQaGroup(runtime, entry.summary)) {
         const eligible = isFeishuGuestQaMessage(runtime, entry);
@@ -2553,6 +2622,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
       try {
         if (await captureAutomationReviewTextReply(runtime, entry.summary, choiceDeps.request)) return { automationReviewReply: true };
         return await handleMessage(runtime, entry.summary, entry.sourceLabel, {
+          ingressReceivedAt: entry.ingressReceivedAt, intakeStartedAt,
           preparedSubmission: entry.submission,
           participationSnapshot: entry.participationSnapshot,
           preparedRuntimeCommand: entry.runtimeCommand,
@@ -2666,6 +2736,8 @@ async function main() {
   };
   await initializeConnectorMessageIndex(storagePaths.messageIndexPath);
   const runtime = createRuntimeContext(config, storagePaths);
+  runtime.proactivityConfigPath = options.configPath;
+  runtime.groupProactivity = createGroupProactivity(runtime);
   if (options.migrateState) {
     const ingest = createFeishuMeetingIngest(runtime);
     const observer = createFeishuMeetingObserver(runtime, { onEnded: ingest.accept });
@@ -2818,6 +2890,11 @@ async function main() {
     const receivedAt = performance.now();
     const ingressReceivedAt = Date.now();
     const summary = summarize(raw);
+    if (sourceLabel === 'im.message.receive_v1') {
+      await refreshGroupProactivity(runtime, summary.chatId).catch(error =>
+        console.warn(`[feishu-proactivity] config read failed: ${error.message}`));
+      runtime.groupProactivity.observe(summary);
+    }
     if (isFeishuSharedQaGroup(runtime, summary)) {
       await inbox.accept(summary.messageId || summary.eventId, { summary, raw, sourceLabel, ingressReceivedAt });
       return {};
@@ -2829,6 +2906,7 @@ async function main() {
     });
     if (!accepted.complete && await isAllowedByPolicy(config.accessPolicy, summary)) {
       if (sourceLabel === 'im.message.receive_v1') await displayChanged(sourceLabel, raw);
+      if (runtime.config.groups?.[summary.chatId]?.proactivity) return {};
       if (participationEnabled(runtime, summary) && (
         (await participationController(runtime).state(summary)).receptionMode !== 'active'
         || parseParticipationText(summary.messageText || summary.textPreview))) return {};
@@ -2858,7 +2936,7 @@ async function main() {
       messageId,
     });
     const feedbackChats = new Set(Object.entries(config.groups || {})
-      .filter(([, settings]) => settings.reactionFeedback === true).map(([chatId]) => chatId));
+      .filter(([, settings]) => settings.reactionFeedback === true || settings.proactivity).map(([chatId]) => chatId));
     const summary = summarizeFeishuReactionFeedback(raw, outbound, { feedbackChats });
     if (!summary) return {};
     await inbox.accept(`reaction:${summary.eventId}`, {
@@ -2894,7 +2972,11 @@ async function main() {
       await displayChanged('im.message.message_read_v1', raw);
       return handleFeishuCardReadEvent(runtime, raw);
     },
-    'im.message.recalled_v1': displayHint('im.message.recalled_v1'),
+    'im.message.recalled_v1': async raw => {
+      const event = raw?.event || raw;
+      if (config.groups?.[event.chat_id]?.proactivity) runtime.groupProactivity.recall(event.message_id);
+      return displayHint('im.message.recalled_v1')(raw);
+    },
     'calendar.calendar.changed_v4': displayHint('calendar.calendar.changed_v4'),
     'calendar.calendar.event.changed_v4': displayHint('calendar.calendar.event.changed_v4'),
     'card.action.trigger': async raw => {

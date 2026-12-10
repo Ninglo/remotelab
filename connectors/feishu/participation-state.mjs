@@ -29,7 +29,7 @@ export const participationAllowsDelivery = (state, summary) => state.mode === 'a
 export function participationEnabled(runtime, summary) {
   if (!summary?.chatId || isFeishuTopicGroup(summary) || ['p2p', 'private'].includes(summary.chatType)) return false;
   const group = effectiveFeishuGroup(runtime.config, summary.chatId);
-  return group?.participationMode === 'ambient' && group.participationControls === true;
+  return !group.proactivity && group?.participationMode === 'ambient' && group.participationControls === true;
 }
 
 // Explicit controls also work while reception is paused. No small model
@@ -134,6 +134,7 @@ export function createParticipationController(runtime, { resolveSession, cancelS
     return publishQueues.get(record.key)(() => publishCurrent(record, options));
   }
   async function publishCurrent(record, { existingOnly = false, background = false } = {}) {
+    if (effectiveFeishuGroup(runtime.config, record.source.chatId).proactivity) return record;
     const source = await resolveSource({ ...record.source, threadId: record.source.topicId });
     // Keep an already managed group card accurate after a group becomes a
     // native topic group, without creating new cards or reviving topic controls.

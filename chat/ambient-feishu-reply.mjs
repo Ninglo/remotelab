@@ -16,7 +16,8 @@ export function readFeishuReplyPlacement(history = []) {
 }
 
 export function resolveAmbientFeishuReplyPlan(record, plan, history = []) {
-  if (record?.options?.sourceContext?.feishuParticipation !== 'ambient') return plan;
+  if (record?.options?.sourceContext?.feishuProactivity
+      || record?.options?.sourceContext?.feishuParticipation !== 'ambient') return plan;
   const conversation = normalizeConversation(plan);
   const target = conversation?.target;
   if (conversation?.connector !== 'feishu' || target?.conversationKind !== 'main'

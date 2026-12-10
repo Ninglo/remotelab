@@ -129,6 +129,7 @@ export function createNativeRequestDispatcher({ store, getRun, getManifest, runD
         const text = typeof prepared === 'string' ? prepared : prepared.text;
         const context = typeof prepared === 'string' ? '' : prepared.context || '';
         record = await store.mutate(record.key, current => current.releasedAt || current.executionClaimedAt ? current : ({ ...current,
+          ...(current.options.sourceContext?.feishuProactivity ? { feishuCoreContextReadyAt: now() } : {}),
           nativeDispatchRunId: head.runId, liveReplyPublicationVersion: 1, nativeInput: { id: record.requestId, text,
             ...((record.options?.sourceContext?.feishuContinuationRunId || record.options?.sourceContext?.feishuThreadOriginRunId) ? { continuationOnly: true } : {}),
             ...(record.options?.workReference ? { referenceOnly: true } : {}),

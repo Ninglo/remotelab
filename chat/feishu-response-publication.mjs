@@ -25,7 +25,8 @@ export async function publishNativeFeishuResponses(record, history, run, {
       // A completed answer already has an accepted source address. New bound-
       // topic inputs default to that conversation; omitting display metadata
       // must not discard the answer or require another model round trip.
-      if (record.options?.sourceContext?.feishuThreadSessionVersion !== 1
+      if (record.options?.sourceContext?.feishuProactivity?.direct === false
+          || record.options?.sourceContext?.feishuThreadSessionVersion !== 1
           || !isFinalAssistantMessage(event) || (!decision.text && !event.attachments?.length)) continue;
       decision.replyMode ||= 'inline';
     }
@@ -117,7 +118,9 @@ export async function publishNativeFeishuResponses(record, history, run, {
         ...(decision.reaction !== undefined ? { reaction: decision.reaction } : {}),
         ...(decision.participationReason ? { participationReason: decision.participationReason } : {}),
         ...(decision.noTextReason ? { noTextReason: decision.noTextReason } : {}),
-      }, { store, preparedPayload: payload, providerMessageId: messageId });
+        ...(decision.proactivityAction ? { proactivityAction: decision.proactivityAction } : {}),
+        ...(decision.proactivityFeedback ? { proactivityFeedback: decision.proactivityFeedback } : {}),
+      }, { store, preparedPayload: payload, providerMessageId: messageId, textReadyAt: event.timestamp });
       await store.mutate(record.key, current => {
         const errors = { ...current.responseDecisionErrors };
         delete errors[messageId];

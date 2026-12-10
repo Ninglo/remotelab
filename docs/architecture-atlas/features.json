@@ -40,6 +40,8 @@
             "connectors/feishu/conversation-context.mjs",
             "connectors/feishu/index.mjs",
             "scripts/feishu-connector.mjs",
+            "connectors/feishu/group-proactivity.mjs",
+            "chat/feishu-context-dedup.mjs",
             "chat/native/codex.mjs",
             "docs/harness-capability-contract.md",
             "chat/adapters/claude.mjs",

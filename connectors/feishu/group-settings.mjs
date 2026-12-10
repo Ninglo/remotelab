@@ -1,3 +1,4 @@
+import { normalizeProactivity } from './group-proactivity.mjs';
 import { buildFeishuResponseDecisionPrompt } from '../../lib/feishu-response-decision.mjs';
 import { buildFeishuTopicId, isFeishuTopicGroup } from './index.mjs';
 import { normalizeDailyReportMemory } from './daily-report-memory.mjs';
@@ -41,8 +42,9 @@ export function normalizeFeishuGroups(value = {}) {
   return Object.fromEntries(Object.entries(value).map(([chatId, raw]) => {
     if (!chatId.trim() || !raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid Feishu group settings');
     for (const key of Object.keys(raw)) {
-      if (!['reactionCandidates', 'responseMode', 'replyMode', 'systemPrompt', 'selfReview', 'participationMode', 'quickReactions', 'jevReactions', 'processingReactions', 'contextReactions', 'reactionFeedback', 'groupFeed', 'dailyReportMemory', 'participationControls', 'participationStatusMessageId', 'participationStatusCard'].includes(key)) throw new Error(`Unsupported group setting: ${key}`);
+      if (!['reactionCandidates', 'responseMode', 'replyMode', 'systemPrompt', 'selfReview', 'participationMode', 'quickReactions', 'jevReactions', 'processingReactions', 'contextReactions', 'reactionFeedback', 'groupFeed', 'dailyReportMemory', 'participationControls', 'participationStatusMessageId', 'participationStatusCard', 'proactivity'].includes(key)) throw new Error(`Unsupported group setting: ${key}`);
     }
+    normalizeProactivity(raw.proactivity);
     if (raw.selfReview !== undefined && typeof raw.selfReview !== 'boolean') throw new Error('Invalid selfReview');
     if (raw.participationControls !== undefined && typeof raw.participationControls !== 'boolean') throw new Error('Invalid participationControls');
     if (raw.participationControls && !['ambient', 'active', 'listening', 'paused'].includes(raw.participationMode)) throw new Error('participationControls requires ambient mode');
@@ -81,8 +83,8 @@ export function resolveFeishuGroupSettings(config = {}, summary = {}) {
     && [summary.chatType, summary.chatMode].some(value => String(value || '').toLowerCase() === 'group');
   const ambient = groupMainline && group.participationMode === 'ambient';
   const unified = !topicGroup && (groupMainline || topic) && Boolean(group.initialParticipationMode) && group.participationControls !== false;
-  const quickReactions = !topicGroup && (groupMainline || topic) && group.quickReactions === true && !privateChat && (!topic || unified);
-  const jevReactions = config.jevReactions !== false
+  const quickReactions = !group.proactivity && !topicGroup && (groupMainline || topic) && group.quickReactions === true && !privateChat && (!topic || unified);
+  const jevReactions = !group.proactivity && config.jevReactions !== false
     && group.jevReactions === true && !privateChat && (ambient || unified);
   const candidates = normalizeFeishuReactionCandidates(group.reactionCandidates ?? (privateChat ? undefined : config.groupReactionCandidates));
   return {

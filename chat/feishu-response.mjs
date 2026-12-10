@@ -1,4 +1,5 @@
 import { requests, appendDeliveries } from './requests.mjs';
+import { sameConversation } from '../lib/conversation-target.mjs';
 import { appendEvent } from './history.mjs';
 import { buildReplyDeliveries, isFinalAnswerDelivery } from '../lib/reply-deliveries.mjs';
 import { readFeishuResponseDecision, normalizeFeishuResponsePayload, validateFeishuResponseFields, hasFeishuInputReplyContract } from '../lib/feishu-response-decision.mjs';
@@ -33,9 +34,16 @@ async function commitInputReply(input, reply, store = requests) {
       ? buildReplyDeliveries(reply.deliveryPlan || input.deliveryPlan || input.options.sourceDelivery,
         normalizeFeishuResponsePayload(reply.payload), { running: false,
           reactionPlan: input.deliveryPlan || input.options.sourceDelivery }).map(part => ({ ...part,
-          ...(reply.providerMessageId ? { providerMessageId: reply.providerMessageId, surfaceKind: 'final' } : {}) })) : [];
+          ...(reply.providerMessageId ? { providerMessageId: reply.providerMessageId, surfaceKind: 'final' } : {}),
+          ...(reply.proactivityAction ? { proactivityAction: reply.proactivityAction } : {}) })) : [];
+    if (reply.proactivityFeedback && input.requestId === reply.ownerRequestId) {
+      const plan = input.deliveryPlan || input.options.sourceDelivery;
+      plans.push({ ...plan, target: { ...plan.target, proactivityEpoch: input.options.sourceContext.feishuProactivity.epoch },
+        kind: 'reaction', emojiType: null, text: '', proactivityFeedback: reply.proactivityFeedback });
+    }
     return { ...current, options: { ...current.options, suppressSourceDelivery: true },
       mainlineReply: { contract: reply, queuedAt: new Date().toISOString() },
+      ...(reply.textReadyAt ? { feishuFinalTextReadyAt: reply.textReadyAt } : {}),
       deliveries: appendDeliveries(current, plans) };
   });
 }
@@ -56,7 +64,7 @@ export async function recoverPilotReplies(root, store = requests) {
 
 // A local answer is owned by the selected accepted inputs, not the root Run.
 // Persist the packet before its per-input outbox parts; replay cannot send twice.
-export async function publishFeishuResponse(record, body, { store = requests, validateInput, preparedPayload, providerMessageId } = {}) {
+export async function publishFeishuResponse(record, body, { store = requests, validateInput, preparedPayload, providerMessageId, textReadyAt } = {}) {
   return withFeishuResponseLock(record.sessionId, async () => {
     record = await store.get(record.key) || record;
     const session = { id: record.sessionId };
@@ -68,11 +76,21 @@ export async function publishFeishuResponse(record, body, { store = requests, va
     const decision = readFeishuResponseDecision(body.text);
     if (decision.error) fail(decision.error);
     body = { ...decision, ...body };
-    const fields = Object.fromEntries(['replyMode', 'requestIds', 'reaction', 'noTextReason', 'participationReason']
+    const fields = Object.fromEntries(['replyMode', 'requestIds', 'reaction', 'noTextReason', 'participationReason', 'proactivityAction', 'proactivityFeedback']
       .filter(key => body[key] !== undefined).map(key => [key, body[key]]));
     validateFeishuResponseFields(fields);
     const text = decision.text;
     const noTextReason = body.noTextReason?.trim() || '';
+    const pilot = record.options?.sourceContext?.feishuProactivity;
+    if (pilot?.direct === false) {
+      if (!providerMessageId || !body.proactivityAction || body.reaction !== undefined
+          || preparedPayload?.attachments?.length || text.length > 1200) fail('Pilot candidacy must be one native final decision with optional short text');
+      if (body.proactivityAction === 'silent' ? !noTextReason || text : !text || body.proactivityFeedback) {
+        fail('Silent decisions need a reason. Proactive replies need text and cannot include a feedback control');
+      }
+    }
+    if (!pilot && (body.proactivityAction || body.proactivityFeedback)) fail('Proactivity decision outside pilot');
+    if (pilot?.direct && noTextReason && !text) fail('An explicit request in the pilot requires an answer');
     const reaction = body.reaction;
     if ((!preparedPayload && text.length > 12000) || (!text && !noTextReason && reaction === undefined && !preparedPayload?.attachments?.length)) fail('Provide reply text (tool replies allow up to 12000 characters) or a reason no text is needed');
     if ((text || preparedPayload?.attachments?.length) && noTextReason) fail('Select a text reply or a no-text decision');
@@ -98,6 +116,10 @@ export async function publishFeishuResponse(record, body, { store = requests, va
     const legacyReservation = reserved && !Object.hasOwn(reserved, 'deliveryPlan') && body.replyMode === undefined;
     const reply = { requestIds: ids, ownerRequestId: ids[0], payload,
       ...(providerMessageId ? { providerMessageId } : {}),
+      ...(pilot && text && Number.isFinite(textReadyAt) && textReadyAt > 0
+        ? { textReadyAt: new Date(textReadyAt).toISOString() } : {}),
+      ...(body.proactivityAction ? { proactivityAction: body.proactivityAction } : {}),
+      ...(body.proactivityFeedback ? { proactivityFeedback: body.proactivityFeedback } : {}),
       ...((deliveryPlan || ownerPlan) && !legacyReservation ? { deliveryPlan: deliveryPlan || ownerPlan } : {}), ...(noTextReason ? { noTextReason } : {}),
       ...(body.participationReason ? { participationReason: body.participationReason } : {}) };
     for (const input of inputs) {
@@ -111,6 +133,9 @@ export async function publishFeishuResponse(record, body, { store = requests, va
           || (input.nativeDispatchRunId && input.nativeReceipt?.accepted !== true)
           || input.result || input.releasedAt || input.options?.sourceContext?.connector !== 'feishu'
           || ['app', 'bot'].includes(input.options?.sourceContext?.sender?.senderType)) fail('Only accepted human inputs can own a response');
+      const inputPilot = input.options.sourceContext.feishuProactivity;
+      if ((pilot || inputPilot) && (pilot?.epoch !== inputPilot?.epoch || pilot?.direct !== inputPilot?.direct
+          || !sameConversation(origin, source.origin))) fail('Pilot replies must share the original discussion and intake policy');
       if (!sameGroup(origin, source.origin) || input.routingHandoff
           || (input.mainlineReply && JSON.stringify(input.mainlineReply.contract) !== JSON.stringify(reply))
           || (!input.mainlineReply && (hasUnassignedFinal(input)

@@ -1,3 +1,4 @@
+import { feishuProactivityPrompt } from '../lib/feishu-response-decision.mjs';
 const shellQuote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
 import { feishuParticipantLabel } from '../connectors/feishu/participant-attribution.mjs';
 import { resolveSourcePerson } from './related-person-context.mjs';
@@ -80,6 +81,7 @@ function buildFeishuSourceContextPrompt(sourceContext) {
   if (createTime) lines.push(`发送时间：${createTime}`);
   if (sourceContext.feishuContinuationRunId) lines.push(
     '当前话题是本次执行已发回复所在的位置；这条消息已接回同一个执行。结合前文理解补充、纠正和停止，不因换到话题就重新开工。停止后的讨论不等于恢复执行；是否恢复按人的明确意思判断。');
+  if (sourceContext.feishuProactivity) lines.push(feishuProactivityPrompt(sourceContext.feishuProactivity));
   if (sourceContext.feishuParticipation === 'ambient' && Array.isArray(sourceContext.mentions)
       && sourceContext.mentions.length > 0 && sourceContext.feishuExplicitMention !== true) {
     const mentionedNames = sourceContext.mentions.slice(0, 5)

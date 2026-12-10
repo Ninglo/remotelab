@@ -603,6 +603,39 @@ Only `/inline` and `/thread` accept `--harness <id>`, `--model <id>`, and
 that itself starts with `--`.
 The removed `/fork`, `/continue`, `/f`, and `/c` forms are ordinary text, not aliases.
 
+### Group proactivity pilot
+
+For approved pilot groups, set `groups.<chatId>.proactivity` to a fresh epoch
+string. Bot-2 reads this field at intake and before sending. Set it to
+`false` to return to the group's previous intake and reply policy. Use a new
+epoch on every re-enable so a queued reply from an earlier window expires
+even if the connector did not observe the intervening disable.
+
+Each ordinary human message is admitted to the continuing group-feed Session.
+Its reply address still follows the original chat or thread. Direct Bot
+mentions receive a reply and retain their processing indicator. An ordinary
+message gets one Harness decision, with optional read-only verification in
+that same turn. The connector sends only a committed final candidate. It
+checks that the source still exists, drops candidates when a newer human
+message appears in the same discussion, and expires candidates after 10
+minutes. A durable reservation limits proactive messages to five per group
+per Shanghai calendar day, including writes with an uncertain outcome. Bot
+mentions do not consume this quota.
+
+Pilot mode retires participation status cards while enabled. Move the group
+introduction and project links to the existing announcement. Preserve all
+existing blocks. Verify the managed card before clearing its top notice and
+keep the original message and announcement backup. A clear request to stop
+proactive replies for the day leaves intake and direct mentions available.
+Negative feedback can be recorded without changing the quota.
+
+Inspect the Request's ingress, intake, context readiness, final text timestamp
+and delivery receipt to measure the 10 s, 30 s and 5 s stage budgets. Provider
+start and delivery latency also depend on execution capacity and Feishu
+availability. Receipt deduplication revisits at most the latest 80 history
+events and incrementally reads new events in that window. Older evidence
+missing from this window can cause context to be shown again.
+
 ### Start a new private conversation
 
 New private conversations and on-demand history retrieval are standard product

@@ -1,3 +1,4 @@
+import { refreshGroupProactivity } from './group-proactivity.mjs';
 import { personalRoutingCardAction } from './personal-routing-card.mjs';
 import { knowledgeConfig, knowledgeGroupScope } from '../../chat/knowledge-pilot.mjs';
 import { isFeishuTopicGroup } from './index.mjs';
@@ -100,6 +101,9 @@ export function createGroupConfigurationController(runtime, { request, resolveDe
     const actor = event.operator?.operator_id?.open_id || event.operator?.open_id;
     const summary = { ...record?.source, chatId, messageId, chatType: 'group', chatMode: 'group', conversationKind: 'main',
       sender: { senderType: 'user', openId: actor }, eventId: raw.header?.event_id || event.event_id };
+    if (await refreshGroupProactivity(runtime, chatId)) {
+      return { toast: { type: 'info', content: '主动模式试点已停用这张卡片，说明见群公告。' } };
+    }
     if (!record || record.source.topicId || !actor || actor === runtime.botIdentity?.openId
         || record.source.chatId !== chatId || record.cardMessageId !== messageId || !await authorize(summary, raw)) {
       return { toast: { type: 'error', content: '配置卡片已失效或无权操作。' } };

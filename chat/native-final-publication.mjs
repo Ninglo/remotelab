@@ -121,6 +121,7 @@ export async function publishLiveAssistantReplies(record, events, { store, plan,
           || final && record.options?.sourceContext?.feishuThreadSessionVersion === 1)) continue;
     const owner = final || surface.surfaceKind === 'question' ? record : scopes.get(event) || record;
     if (owner !== record && !owner.nativeReceipt?.accepted) continue;
+    if (owner.options?.sourceContext?.feishuProactivity?.direct === false) continue;
     if ((owner.options?.suppressSourceDelivery && !owner.mainlineReply) || owner.routingHandoff) continue;
     const messageReplyPolicy = owner.options?.messageReplyPolicy;
     const ownerPlan = owner === record ? plan : normalizeConversation(owner.deliveryPlan || owner.options?.sourceDelivery);
