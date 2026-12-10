@@ -1422,6 +1422,8 @@
             "lib/memory-learning-command.mjs",
             "docs/connector-turn-context.md",
             "chat/prompt-review.mjs",
+            "chat/prompt-review-sources.mjs",
+            "lib/prompt-review-store.mjs",
             "chat/prompt-review-policy.mjs",
             "chat/prompt-review-model.mjs",
             "scripts/prompt-review.mjs",

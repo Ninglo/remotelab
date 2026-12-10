@@ -196,11 +196,11 @@ v2 保留旧严重／高风险标记直到复核成功。失败或中断使用�
 }
 ```
 
-并发限制 1–4，每批最多 300,000 字符/100 段，每次工作进程最多 1,000 批。`scripts/prompt-review.mjs` 执行一轮；`--launch` 脱离 HTTP 请求启动有限工作进程，原生 Schedule 的脚本条件可调用它后返回 false；`--status` 读状态。Schedule 需要显式携带本实例配置目录与 provider home，不能继承其他实例的存储。不要另建调度器、公开页面或消息推送。工作锁阻止同实例并发批审，进程退出后的下轮从持久结果恢复。
+并发限制 1–4，每批最多 300,000 字符/100 段，每次工作进程最多 1,000 批。`scripts/prompt-review.mjs` 执行一轮；`--launch` 脱离 HTTP 请求启动有限工作进程，原生 Schedule 的脚本条件可调用它后返回 false；`--status` 读状态。Schedule 需要显式携带本实例配置目录与 provider home，不能继承其他实例的存储。不要另建调度器、公开页面或消息推送。同实例只允许一个批审进程。每轮检查文件是否新增、变化或删除，按文件更新来源和片段指纹索引。审阅时只读取排入当前批次的正文，重新核对来源指纹。每批先持久化调用登记，再在同一事务中保存结果和用量。中断重启后只补审未完成的片段，仍沿用最多三次尝试及退避规则。
 
-结果、调用回执、进度在私有 `CONFIG_DIR/prompt-review/<规则指纹>/`；旧版本保留。每次调用记录实际模型、规则版本/哈希、provider response ID、实测输入/缓存/输出 token 与耗时，失败回执亦保留。既有 usage ledger 使用 `prompt_security_review` 操作归因。页面只展示实际 token、调用数与回执覆盖，不展示换算金额；缺回执不能算作零消耗。后端旧估算字段仅为既有接口兼容保留。
+来源指纹索引、结果、调用回执和进度存于私有 `CONFIG_DIR/prompt-review/<规则指纹>/index.sqlite`，正文按需从原来源读取。首次运行逐条导入原结果与调用回执，保留原 JSON 和旧快照；完成来源索引后才开始补审。索引更新中会显示相应状态，页面直接从索引查询汇总与分页。状态迁移或批审中断后由原日程重试，已审指纹复用历史结果。每次调用记录实际模型、规则版本/哈希、provider response ID、实测输入/缓存/输出 token 与耗时，失败回执亦保留。既有 usage ledger 使用 `prompt_security_review` 操作归因。页面只展示实际 token、调用数与回执覆盖，不展示换算金额；缺回执不能算作零消耗。后端旧估算字段仅为既有接口兼容保留。
 
-接口沿用实例认证和全员共享权限：`GET /api/monitoring/prompt-review`（`severity` 支持逗号分隔多级，`sort=severity|time`，状态筛选与分页）、`GET /api/monitoring/prompt-review/source?id=...`（指纹校验的脱敏原文）、`POST /api/monitoring/prompt-review/run`（同站启动已启用审阅）。验收用 `npm run test:prompt-review`；部署后仍需读真实首轮与增量任务回执。关闭配置可阻止下一次启动；已有进程会完成本轮有限批次。
+接口沿用实例认证和全员共享权限：`GET /api/monitoring/prompt-review`（`severity` 支持逗号分隔多级，`sort=severity|time`，状态筛选与分页）、`GET /api/monitoring/prompt-review/source?id=...`（指纹校验的脱敏原文）、`POST /api/monitoring/prompt-review/run`（同站启动已启用审阅）。验收用 `npm run test:prompt-review`，覆盖旧结果导入、失败续跑、分页和低堆上限下的大体量合成历史。部署后核对原日程绑定当前源码，再查看首次迁移与后续增量的真实批次回执及监控页。关闭配置可阻止下一次启动；已有进程会完成本轮有限批次。
 
 ## Account balances and Token total
 

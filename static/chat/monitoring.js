@@ -288,7 +288,7 @@
   let reviewOffset = 0, reviewSeverity = '', reviewState = '', reviewLoading = false, reviewReload = false;
   const reviewFolds = new Map();
   const reviewLabels = { none: '未发现具体风险', low: '低', medium: '中', high: '高', critical: '严重',
-    reviewed: '已审', pending: '待审', failed: '失败', running: '批审中', incomplete: '尚未审完',
+    reviewed: '已审', pending: '待审', failed: '失败', indexing: '正在更新索引', running: '批审中', incomplete: '尚未审完',
     completed: '当前快照已审完', not_started: '尚未开始', interrupted: '批审中断', disabled: '未启用' };
   async function loadSecurity() {
     const content = document.getElementById('promptReviewContent');
