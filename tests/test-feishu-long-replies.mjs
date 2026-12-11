@@ -69,7 +69,8 @@ try {
   assert.equal(f.sends.at(-1).data.reply_in_thread, false);
 
   const digest = fixture('meeting-digest');
-  digest.runtime.updateMeetingDigestRoot = async () => ({ status: 'verified' });
+  const digestTargets = [];
+  digest.runtime.queueMeetingDigestTodos = async summary => digestTargets.push(summary);
   digest.runtime.appClient.im.v1.image = {
     create: async payload => { digest.uploads.push(payload); return { image_key: 'img_native_view' }; },
   };
@@ -96,6 +97,8 @@ try {
   await processSourceDeliveryOnce(digest.runtime, { requestRemoteLab });
   assert.equal(digest.uploads.length, 1);
   assert.equal(digest.sends.length, 1);
+  assert.equal(digestTargets.length, 1);
+  assert.equal(digestTargets[0].meetingId, '123456789025');
   const [reply] = digest.sends;
   assert.equal(reply.path.message_id, target.messageId);
   assert.equal(reply.data.reply_in_thread, true);

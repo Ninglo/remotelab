@@ -11,8 +11,8 @@ import { unresolvedMeetingScope } from '../connectors/feishu/meeting-scope.mjs';
 const args = process.argv.slice(2);
 const [action] = args;
 const value = flag => { const i = args.indexOf(flag); return i < 0 ? '' : args[i + 1] || ''; };
-if (!['status', 'retry', 'retry-pending'].includes(action) || !value('--storage-dir')) {
-  console.log('Usage: node scripts/feishu-meeting-ingest.mjs status|retry|retry-pending --storage-dir <connector-state> [--dry-run] [--meeting-id <id>] [--minute-url <url>] [--note-url <url>] [--source-ref <ref>]');
+if (!['status', 'retry', 'retry-pending', 'repair-digest'].includes(action) || !value('--storage-dir')) {
+  console.log('Usage: node scripts/feishu-meeting-ingest.mjs status|retry|retry-pending|repair-digest --storage-dir <connector-state> [--dry-run] [--meeting-id <id>] [--minute-url <url>] [--note-url <url>] [--source-ref <ref>]');
   process.exitCode = action === '--help' ? 0 : 1;
 } else {
   try {
@@ -21,12 +21,15 @@ if (!['status', 'retry', 'retry-pending'].includes(action) || !value('--storage-
     const meetingId = value('--meeting-id');
     if (meetingId && !/^\d{10,30}$/.test(meetingId)) throw new Error('Invalid meeting ID');
     if (action === 'status' || action === 'retry-pending') {
-      const records = new Map();
+      const records = new Map(), digestJobs = new Map();
       for (const area of ['archive', 'active']) {
         let files = []; try { files = await readdir(join(root, 'jobs', area)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
         for (const file of files.filter(f => /^[a-f0-9]{24}\.json$/.test(f))) {
           const r = await readRecord(join(root, 'jobs', area, file));
-          if (!meetingId || r.meetingId === meetingId) records.set(r.meetingId, r);
+          if (!meetingId || r.meetingId === meetingId) {
+            if (r.digestWork) { if (action === 'status') digestJobs.set(r.key, r); }
+            else records.set(r.meetingId, r);
+          }
         }
       }
       const policy = await readRecord(join(value('--storage-dir'), 'meeting-ingest-policy.json'));
@@ -82,7 +85,10 @@ if (!['status', 'retry', 'retry-pending'].includes(action) || !value('--storage-
         scopeMode: policy?.scope?.mode || 'unconfigured', processingMode: policy?.processingMode || 'analyze',
         jobs: [...records.values()].map(r => ({ meetingId: r.meetingId, status: r.status, complete: r.complete,
           attempts: r.attempts, nextAttemptAt: r.nextAttemptAt, messageId: r.messageId, threadId: r.threadId,
-          analysis: r.analysis, archive: r.archive, intake: r.intake, failure: r.failure, sourcePath: r.material?.sourcePath, receipt: r.receipt })) }, null, 2));
+          analysis: r.analysis, archive: r.archive, intake: r.intake, failure: r.failure, sourcePath: r.material?.sourcePath, receipt: r.receipt })),
+        digestJobs: [...digestJobs.values()].map(r => ({ meetingId: r.meetingId, messageId: r.messageId, kind: r.digestWork,
+          status: r.status, complete: r.complete, attempts: r.attempts, nextAttemptAt: r.nextAttemptAt,
+          result: r.digestResult, failure: r.failure, receipt: r.receipt })) }, null, 2));
       }
     } else {
       if (!meetingId) throw new Error('--meeting-id is required');
@@ -94,6 +100,7 @@ if (!['status', 'retry', 'retry-pending'].includes(action) || !value('--storage-
       }
       if (Object.keys(hints).length && !value('--source-ref')) throw new Error('--source-ref is required for supplied material links');
       if (value('--source-ref')) hints.sourceRefs = [value('--source-ref')];
+      if (action === 'repair-digest' && Object.keys(hints).length) throw Error('repair-digest does not accept material hints');
       const key = createHash('sha256').update(randomUUID()).digest('hex').slice(0, 24);
       await mkdir(join(root, 'commands'), { recursive: true, mode: 0o700 });
       await writeDurableJson(join(root, 'commands', key + '.json'), { action, meetingId, hints, requestedAt: new Date().toISOString() });

@@ -1,9 +1,14 @@
 import { join } from 'node:path';
-import { readRecord, writeDurableJson } from '../../lib/durable-records.mjs';
-import { artifactToken, materialError, meetingApi, refreshMeetingDigestDocuments } from './meeting-materials.mjs';
+import { readRecord } from '../../lib/durable-records.mjs';
+import { artifactToken, denied } from './meeting-materials.mjs';
 
 const time = value => /^\d+$/.test(String(value || '')) ? Number(value) * 1000 : Date.parse(value);
 const line = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+const documentSlots = [['会议纪要：', 'summaryDocUrl', 'summaryDocReason', 'summary'],
+  ['会议原文：', 'verbatimDocUrl', 'verbatimDocReason', 'verbatim']];
+const todoLabel = '会后todo：';
+const todoLine = todos => todos === undefined ? '暂无（待基础分析）' : todos.length
+  ? todos.map((title, index) => `${index + 1}. ${title}`).join('；') : '暂无';
 const beijingTime = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -47,8 +52,7 @@ export function renderMeetingDigest(digest, todos) {
   const names = digest.attendance?.names || [];
   const attendees = names.length ? names.join('，') + (digest.attendance.incomplete ? '（部分姓名待核实）' : '')
     : '暂无（参会姓名未核实）';
-  const todo = todos === undefined ? '暂无（待基础分析）' : todos.length
-    ? todos.map((title, index) => `${index + 1}. ${title}`).join('；') : '暂无';
+  const todo = todoLine(todos);
   return [
     `【${Number.isFinite(start) ? beijingTime.format(start) : '开始时间未知'}】【${line(digest.topic) || '会议'}】`,
     `会议纪要：${documentLine(digest.summaryDocUrl, digest.summaryDocReason)}`,
@@ -61,7 +65,7 @@ export function renderMeetingDigest(digest, todos) {
 
 export function meetingDigestFiles(storageDir, meetingId) {
   const dir = join(storageDir, 'meeting-ingest', 'materials', meetingId);
-  return { todos: join(dir, 'group-todos.json'), receipt: join(dir, 'group-digest-receipt.json') };
+  return { todos: join(dir, 'group-todos.json') };
 }
 
 export async function readMeetingDigestTodos(storageDir, meetingId) {
@@ -76,62 +80,55 @@ export function readDigestMessageText(item, { chatId, appId }) {
   try { return JSON.parse(item.body?.content).text || ''; } catch { return ''; }
 }
 
-// Only the final delivery of the original synthetic request can update its
-// root. Analysis supplies structured actions; the Connector resolves any late
-// document links from the same scoped meeting, never from the reply text.
-export async function updateMeetingDigestRoot(runtime, target, {
-  api = args => meetingApi(runtime, args), getJob, authorize,
-  refreshDocuments = (id, policy, known) => refreshMeetingDigestDocuments(runtime, id, policy, known, { api }),
-} = {}) {
-  if (!/^\d{10,30}$/.test(target.meetingId || '') || !/^om_[A-Za-z0-9]+$/.test(target.messageId || ''))
-    throw Error('Invalid meeting digest target');
-  const storage = runtime.config.storageDir;
-  const job = await getJob(target.meetingId);
-  const policy = await readRecord(join(storage, 'meeting-ingest-policy.json'));
-  if (!job?.meetingDigest || job.messageId !== target.messageId || job.chatId !== target.chatId
-      || policy?.enabled !== true || policy.appId !== runtime.config.appId || policy.chatId !== job.chatId
-      || policy.tenantKey !== job.discovery.tenantKey || !usesMeetingDigest(policy, job.discovery))
-    throw Error('Meeting digest target is outside current policy');
-  const files = meetingDigestFiles(storage, target.meetingId);
-  const receipt = { meetingId: target.meetingId, messageId: target.messageId, checkedAt: new Date().toISOString() };
-  const prior = await readRecord(files.receipt);
-  let plan = prior?.messageId === target.messageId ? prior.plan : undefined;
-  let status;
-  try {
-    const todos = job.processingMode === 'transcribe_archive' ? [] : await readMeetingDigestTodos(storage, target.meetingId);
-    if (!todos) throw Error('Missing or invalid meeting action summary');
-    const currentPolicy = await authorize(job);
-    if (!usesMeetingDigest(currentPolicy, job.discovery)) throw Error('Meeting digest policy changed');
-    const digest = { ...job.meetingDigest, ...plan?.documents };
-    const documents = {};
-    const fields = [['summaryDocUrl', 'summaryDocReason'], ['verbatimDocUrl', 'verbatimDocReason']];
-    const missing = fields.filter(([key]) => !artifactToken(digest[key], 'docx'));
-    const refreshed = missing.length ? await refreshDocuments(target.meetingId, currentPolicy, digest) : {};
-    for (const [key, reason] of fields) {
-      documents[key] = artifactToken(digest[key], 'docx') ? digest[key] : refreshed[key] || '';
-      documents[reason] = documents[key] ? '' : refreshed[reason] || digest[reason] || '';
+// Match the immutable parts against the proven original. Only the three
+// machine-owned slots may differ across updates, restarts or older versions.
+export function meetingDigestLines(text, original) {
+  const lines = text.split('\n'), base = (original || '').split('\n');
+  if (lines.length !== 6 || base.length !== 6 || [0, 3, 4].some(i => lines[i] !== base[i])
+      || !lines[5].startsWith(todoLabel)
+      || documentSlots.some(([label], i) => !lines[i + 1].startsWith(label))) return null;
+  return lines;
+}
+
+export function missingDigestDocuments(digest) {
+  return documentSlots.some(([, key]) => !artifactToken(digest[key], 'docx'));
+}
+
+// Called only by the same durable inbox, which serializes all patches of a
+// meeting. Each attempt starts with the live root; a lost PUT never resends it.
+export async function patchMeetingDigest(job, { api, appId, todos, refreshDocuments, terminal }) {
+  const url = `/open-apis/im/v1/messages/${job.messageId}`;
+  const read = async () => readDigestMessageText(
+    (await api({ method: 'GET', url })).items?.find(item => item.message_id === job.messageId),
+    { chatId: job.chatId, appId });
+  const current = await read();
+  const lines = meetingDigestLines(current, job.outboundText);
+  if (!lines) throw Object.assign(Error('Original meeting digest identity or format no longer matches'), { retryable: false });
+  const fields = {};
+  let errors = [];
+  if (refreshDocuments) {
+    const known = Object.fromEntries(documentSlots.map(([label, key], i) => {
+      const url = lines[i + 1].slice(label.length);
+      return [key, artifactToken(url, 'docx') ? url : ''];
+    }));
+    const refreshed = missingDigestDocuments(known) ? await refreshDocuments(known) : {};
+    errors = refreshed.errors || [];
+    for (const [i, [label, key, reason, field]] of documentSlots.entries()) {
+      const found = known[key] || refreshed[key];
+      const unified = field === 'verbatim' && refreshed.unified === true;
+      const blocked = errors.some(error => denied(error));
+      const state = artifactToken(found, 'docx') ? 'verified' : unified ? 'not_standalone'
+        : !terminal ? 'pending' : blocked ? 'no_access' : errors.length ? 'lookup_failed' : 'not_found';
+      fields[field] = { status: state, ...(state === 'verified' ? { url: found } : {}) };
+      if (state !== 'pending') lines[i + 1] = label + documentLine(found,
+        unified ? refreshed[reason] : blocked ? '当前权限无法核实链接' : errors.length ? '飞书查询失败，未核实链接' : '限时内未查到独立文档');
     }
-    const text = renderMeetingDigest({ ...digest, ...documents }, todos);
-    const url = `/open-apis/im/v1/messages/${target.messageId}`;
-    const read = async () => readDigestMessageText(
-      (await api({ method: 'GET', url })).items?.find(item => item.message_id === target.messageId),
-      { chatId: job.chatId, appId: currentPolicy.appId });
-    const current = await read();
-    if (current !== text) {
-      const accepted = [job.outboundText, renderMeetingDigest(job.meetingDigest, todos),
-        renderMeetingDigest({ ...digest, ...documents }), plan?.text, plan?.previousText];
-      if (!current || !accepted.includes(current)) throw Error('Meeting digest root changed or could not be verified');
-      // Keep both sides of the edit durable before calling Feishu. A lost PUT
-      // response or process restart can then read and reuse the same root.
-      plan = { text, previousText: current, documents };
-      await writeDurableJson(files.receipt, { ...receipt, status: 'updating', plan });
-      await api({ method: 'PUT', url, data: { msg_type: 'text', content: JSON.stringify({ text }) } });
-      if (await read() !== text) throw Error('Meeting digest root update could not be verified');
-    }
-    status = { ...receipt, status: 'verified', plan: { text, documents }, documentErrors: refreshed.errors || [] };
-  } catch (error) {
-    status = { ...receipt, status: 'failed', plan, error: materialError(error) };
   }
-  await writeDurableJson(files.receipt, status);
-  return status;
+  if (todos !== undefined) lines[5] = todoLabel + todoLine(todos);
+  const text = lines.join('\n');
+  if (text !== current) {
+    await api({ method: 'PUT', url, data: { msg_type: 'text', content: JSON.stringify({ text }) } });
+    if (await read() !== text) throw Error('Meeting digest root update could not be verified');
+  }
+  return { fields, errors, changed: text !== current };
 }

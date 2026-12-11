@@ -243,15 +243,25 @@ answer and intake record.
 The initial root reserves the last line while analysis runs. The Harness
 writes `group-todos.json` with `{"todos":["short action"]}`, in review order,
 in the existing material bundle. A completed review with no proposed actions
-writes an empty array. At final publication the Connector rechecks meeting
-scope and resolves any missing standalone Docx links from the same meeting
-using the existing metadata routes. It updates those links together with the
-actions on the original Bot-owned root and reads the edited message back.
-Already resolved links are retained; slots still unavailable show the current
-reason. This step does not re-export Minutes, change sharing or start another
-retry worker. `group-digest-receipt.json` records the outcome and the planned
-edit so an uncertain Feishu response can be checked without resending the
-root. A failed edit is called out in the topic answer. The output contains one final topic post with the
+writes an empty array. Final publication queues the action-line update; it
+never gates document recovery. Once the original root is verified, missing
+Docx links enter the same durable meeting inbox as an independent job, before
+analysis submission. Retries use the original two-hour material window and
+at most twelve attempts. The existing connection can accelerate an active job
+once if it receives a matched `vc.note.generated_v1`; this does not subscribe a
+new user, start a consumer or trust link tokens from the event. The due-time
+retry works without events and resumes after restart.
+
+Each update rechecks meeting scope, reads only that Bot-owned original, and
+changes only the recovered fields, preserving published links and actions. A
+readback is required to mark each link or action update verified. Timeout,
+permission denial, unified Note without a standalone transcript, and write
+failure remain distinguishable. The supplement does not resend the root,
+re-export Minutes, change sharing, scan historical meetings or create tasks.
+`status --meeting-id <id>` displays its separate `digestJobs` results. Use
+`repair-digest --meeting-id <id>` for a specifically authorized existing root;
+this only fixes missing links and reuses saved actions, without replaying
+transcription or analysis. The output contains one final topic post with the
 existing analysis and inline native images. Other attachments link to the
 original RemoteLab assets through the configured public address. Publication errors, including a
 Feishu size limit, remain visible in delivery state. An uncertain root create

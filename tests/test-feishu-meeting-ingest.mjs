@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFeishuMeetingIngest, meetingIngestKey } from '../connectors/feishu/meeting-ingest.mjs';
-import { meetingDigestFiles, renderMeetingDigest, updateMeetingDigestRoot } from '../connectors/feishu/meeting-digest.mjs';
+import { meetingDigestFiles, patchMeetingDigest, renderMeetingDigest } from '../connectors/feishu/meeting-digest.mjs';
 import { createFeishuMeetingObserver } from '../connectors/feishu/meeting-observer.mjs';
 import { createMeetingMaterialReader, refreshMeetingDigestDocuments, transcriptLink, artifactToken } from '../connectors/feishu/meeting-materials.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
@@ -294,12 +294,12 @@ try {
     }
     return api(args);
   };
-  const digestWorker = make({ api: digestApi, resolveParticipantName: id => ({ ou_a: '陈晨', ou_b: '李安' })[id],
+  const digestOptions = { api: digestApi, refreshDocuments: lookupLateDocuments, resolveParticipantName: id => ({ ou_a: '陈晨', ou_b: '李安' })[id],
     readMaterials: async (d, hints, policy, options) => {
       assert.equal(options.includeDigestDocuments, true);
       return { ...material(d.meetingId), summaryDocUrl: '', verbatimDocUrl: '' };
-    } });
-  workers.push(digestWorker);
+    } };
+  const digestWorker = make(digestOptions); workers.push(digestWorker);
   failAdmission = true;
   const priorMessageCount = messages.length;
   await digestWorker.accept(discovery(meetingId));
@@ -309,8 +309,8 @@ try {
   const headline = JSON.parse(messages.at(-1).body.content).text;
   assert.equal(headline, [
     '【2026-12-07 14:07】【数据对齐（演示）】',
-    '会议纪要：暂无（飞书未返回独立文档链接）',
-    '会议原文：暂无（飞书未返回独立文档链接）',
+    '会议纪要：暂无（待补收，核实后回填）',
+    '会议原文：暂无（待补收，核实后回填）',
     '参会人员：陈晨，李安（部分姓名待核实）',
     '会议时长：29分钟',
     '会后todo：暂无（待基础分析）',
@@ -319,32 +319,64 @@ try {
   assert.equal(digestTarget.meetingId, meetingId);
   assert.equal(digestTarget.sourceKind, 'feishu_meeting_digest');
   const digestFiles = meetingDigestFiles(root, meetingId);
-  const finalize = () => updateMeetingDigestRoot(runtime, digestTarget, {
-    api: digestApi, getJob: id => state(digestWorker, id), authorize: digestWorker.authorizeDigestUpdate,
-    refreshDocuments: lookupLateDocuments,
-  });
-  assert.equal((await finalize()).status, 'failed', 'missing analysis never becomes an empty list');
-  await writeDurableJson(digestFiles.todos, { todos: ['核对数据清单', '补齐统计口径'] });
-  await writeDurableJson(policyPath, { ...digestPolicy, notBefore: '2099-01-01T00:00:00Z' });
-  assert.equal((await finalize()).status, 'failed', 'recheck admission before late reads or edits');
-  assert.equal(documentReads, 0);
-  await writeDurableJson(policyPath, digestPolicy);
-  assert.equal((await finalize()).status, 'verified');
-  assert.match(JSON.parse(messages.at(-1).body.content).text, /会议纪要：暂无.*\n会议原文：暂无/);
+  await run(digestWorker);
+  assert.equal(documentReads, 2, 'initial attempt occurs without final analysis');
+  const linksKey = (await digestWorker.store.active()).find(work => work.digestWork === 'links').key;
+  assert.equal((await digestWorker.store.get(linksKey)).status, 'digest_pending');
+  digestWorker.stop();
+  const restarted = make(digestOptions); workers.push(restarted);
   documentsReady = true;
   loseEditResponse = true;
-  assert.equal((await finalize()).status, 'failed', 'an uncertain edit is not yet a verified result');
+  await restarted.noteReady({ event: { note_source: { source_type: 'meeting', source_entity_id: meetingId } } });
+  await restarted.idle();
+  assert.equal((await restarted.store.get(linksKey)).status, 'digest_writeback_failed');
   assert.match(JSON.parse(messages.at(-1).body.content).text,
     /会议纪要：https:\/\/tenant\.feishu\.cn\/docx\/note\n会议原文：https:\/\/tenant\.feishu\.cn\/docx\/transcript/);
-  assert.match(JSON.parse(messages.at(-1).body.content).text, /会后todo：1\. 核对数据清单；2\. 补齐统计口径$/);
-  assert.equal((await finalize()).status, 'verified');
-  assert.equal((await readRecord(digestFiles.receipt)).status, 'verified');
-  assert.equal(documentReads, 4, 'an already planned pair of links is not fetched again');
-  assert.equal(calls.filter(call => call.method === 'PUT').length, 2, 'retry observes the existing update');
+  assert.match(JSON.parse(messages.at(-1).body.content).text, /会后todo：暂无（待基础分析）$/);
+  const puts = () => calls.filter(call => call.method === 'PUT').length;
+  assert.equal(puts(), 1);
   clock += 5001;
-  await run(digestWorker);
-  assert.equal((await state(digestWorker, meetingId)).status, 'analysis_accepted');
-  assert.equal(messages.length, priorMessageCount + 1, 'updated root is reused after a lost admission receipt');
+  await run(restarted); // first recover the earlier analysis admission
+  await run(restarted); // then verify the original edit, without issuing another PUT
+  assert.equal((await restarted.store.get(linksKey)).digestResult.fields.summary.status, 'verified');
+  assert.equal((await state(restarted, meetingId)).status, 'analysis_accepted');
+  assert.equal(puts(), 1, 'readback after an uncertain edit does not write it again');
+  assert.equal(documentReads, 4, 'already-visible links are never fetched again');
+  assert.equal(messages.length, priorMessageCount + 1, 'analysis recovery does not duplicate the root');
+  await writeDurableJson(digestFiles.todos, { todos: ['核对数据清单', '补齐统计口径'] });
+  const queued = await restarted.queueDigestTodos(digestTarget);
+  await run(restarted);
+  assert.equal((await restarted.store.get(queued.key)).receipt.todos, 'verified');
+  assert.match(JSON.parse(messages.at(-1).body.content).text, /会议原文：https:\/\/tenant\.feishu\.cn\/docx\/transcript[\s\S]+会后todo：1\. 核对数据清单；2\. 补齐统计口径$/);
+  await restarted.queueDigestTodos(digestTarget);
+  await run(restarted);
+  assert.equal(puts(), 2, 'duplicate final delivery does not repeat writeback');
+  const repairCommand = 'b'.repeat(24) + '.json';
+  await writeDurableJson(join(root, 'meeting-ingest', 'commands', repairCommand), { action: 'repair-digest', meetingId });
+  await restarted.commands(); await restarted.idle();
+  const repair = await readRecord(join(root, 'meeting-ingest', 'command-receipts', repairCommand));
+  assert.equal((await restarted.store.get(repair.digestKey)).receipt.fields.verbatim.status, 'verified');
+  assert.equal(puts(), 2, 'repair on already complete content is read-only');
+  const rootMessage = messages.at(-1);
+  const finishedText = JSON.parse(rootMessage.body.content).text;
+  const replaceVerbatim = value => rootMessage.body.content = JSON.stringify({ text: finishedText.replace(
+    '会议原文：https://tenant.feishu.cn/docx/transcript', `会议原文：${value}`) });
+  replaceVerbatim('暂无（待补收，核实后回填）');
+  const terminal = await patchMeetingDigest(digestJob, { api: digestApi, appId: p.appId, terminal: true,
+    refreshDocuments: async known => {
+      assert.equal(known.summaryDocUrl, 'https://tenant.feishu.cn/docx/note');
+      return { errors: [{ httpStatus: 403 }] };
+    } });
+  assert.equal(terminal.fields.verbatim.status, 'no_access');
+  assert.match(JSON.parse(rootMessage.body.content).text, /会议原文：暂无（当前权限无法核实链接）[\s\S]+补齐统计口径$/);
+  const unifiedOnly = await patchMeetingDigest(digestJob, { api: digestApi, appId: p.appId, terminal: false,
+    refreshDocuments: async () => ({ unified: true, verbatimDocReason: '飞书提供一体式纪要，未返回独立逐字稿文档' }) });
+  assert.equal(unifiedOnly.fields.verbatim.status, 'not_standalone');
+  await writeDurableJson(policyPath, { ...digestPolicy, notBefore: '2099-01-01T00:00:00Z' });
+  const deniedRepair = 'c'.repeat(24) + '.json';
+  await writeDurableJson(join(root, 'meeting-ingest', 'commands', deniedRepair), { action: 'repair-digest', meetingId });
+  await restarted.commands(); await restarted.idle();
+  assert.match((await readRecord(join(root, 'meeting-ingest', 'command-receipts', deniedRepair))).error, /scope changed/);
   assert.match(renderMeetingDigest({ ...digestJob.meetingDigest, endedAt: '1796628085', verbatimDocUrl: '',
     verbatimDocReason: '飞书接口返回 99991672' }, []), /会议原文：暂无（飞书接口返回 99991672）[\s\S]+会议时长：1小时14分\n会后todo：暂无$/);
   console.log('meeting digest: verified display fields, native documents despite Minutes export, late document and draft-action updates with idempotent readback passed');

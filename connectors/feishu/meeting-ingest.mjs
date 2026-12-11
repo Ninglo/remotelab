@@ -4,15 +4,16 @@ import { mkdir, readdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createConnectorInbox } from '../../lib/connector-inbox.mjs';
 import { readRecord, writeDurableJson, serialQueue } from '../../lib/durable-records.mjs';
-import { createMeetingMaterialReader, artifactToken, meetingApi, materialError } from './meeting-materials.mjs';
+import { createMeetingMaterialReader, artifactToken, meetingApi, materialError, refreshMeetingDigestDocuments } from './meeting-materials.mjs';
 import { classifyFeishuDeliveryError } from './delivery-errors.mjs';
 import { createMeetingScopeChecker } from './meeting-scope.mjs';
 import { archiveRecordingInstructions } from '../../lib/recording/intake-policy.mjs';
 import { createMeetingIntakeWriter } from './meeting-intake.mjs';
-import { meetingDigestFiles, readDigestMessageText, readMeetingDigestTodos, renderMeetingDigest,
-  resolveMeetingAttendance, usesMeetingDigest } from './meeting-digest.mjs';
+import { meetingDigestFiles, readDigestMessageText, meetingDigestLines, missingDigestDocuments,
+  patchMeetingDigest, readMeetingDigestTodos, renderMeetingDigest, resolveMeetingAttendance, usesMeetingDigest } from './meeting-digest.mjs';
 
-export const meetingIngestKey = id => createHash('sha256').update(`meeting:${id}`).digest('hex').slice(0, 24);
+const inboxKey = id => createHash('sha256').update(id).digest('hex').slice(0, 24);
+export const meetingIngestKey = id => inboxKey(`meeting:${id}`);
 const meetingTime = value => /^\d+$/.test(String(value || '')) ? Number(value) * 1000 : Date.parse(value);
 const idPattern = /^\d{10,30}$/;
 const recoveryEnabled = p => p.permissionRecovery?.enabled === true
@@ -110,26 +111,58 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
   async function matchesRootMessage(message, record, currentPolicy) {
     if (!record.meetingDigest) return message?.chat_id === record.chatId && message.body?.content?.includes(record.marker);
     const text = readDigestMessageText(message, { chatId: record.chatId, appId: currentPolicy.appId });
-    if (!text) return false;
-    if (text === record.outboundText) return true;
-    // A final can update the same root before the submission receipt reaches
-    // this worker. Reuse the proven root when recovering that admission.
-    const receipt = await readRecord(meetingDigestFiles(runtime.config.storageDir, record.meetingId).receipt);
-    if (receipt?.messageId === record.messageId && text === receipt.plan?.text) return true;
-    const todos = await readMeetingDigestTodos(runtime.config.storageDir, record.meetingId).catch(() => null);
-    return todos !== null && text === renderMeetingDigest(record.meetingDigest, todos);
+    return !!meetingDigestLines(text, record.outboundText);
+  }
+  async function enqueueDigest(job, kind, deadline = job.materialDeadline) {
+    return inbox.accept(`meeting-digest:${kind}:${job.meetingId}`, {
+      summary: { kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId },
+      digestWork: kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId, materialDeadline: deadline,
+    });
+  }
+  async function runDigest(work, persist) {
+    const job = await inbox.store.get(meetingIngestKey(work.meetingId));
+    if (!job?.meetingDigest || job.messageId !== work.messageId || job.chatId !== work.chatId || !job.messageReceipt)
+      throw stoppedError('Meeting digest does not have a verified original message');
+    const p = await enabledFor(job);
+    if (!usesMeetingDigest(p, job.discovery)) throw stoppedError('Meeting digest policy changed');
+    const links = work.digestWork !== 'todos';
+    const todos = work.digestWork !== 'links'
+      ? job.processingMode === 'transcribe_archive' ? [] : await readMeetingDigestTodos(runtime.config.storageDir, work.meetingId)
+      : null;
+    const terminal = now() >= work.materialDeadline || work.attempts >= 12;
+    try {
+      const result = await patchMeetingDigest(job, { api, appId: p.appId, todos: todos ?? undefined, terminal,
+        ...(links ? { refreshDocuments: known => options.refreshDocuments
+          ? options.refreshDocuments(job.meetingId, p, known)
+          : refreshMeetingDigestDocuments(runtime, job.meetingId, p, known, { api }) } : {}) });
+      const pending = Object.values(result.fields).some(field => field.status === 'pending');
+      const evidence = { ...result, messageId: work.messageId, checkedAt: now(),
+        todos: work.digestWork === 'links' ? undefined : todos === null ? 'analysis_missing' : 'verified' };
+      await persist({ status: pending ? 'digest_pending' : 'digest_checked', digestResult: evidence, failure: null });
+      if (pending) throw Object.assign(Error('Meeting digest documents still pending'), { generationPending: true });
+      return evidence;
+    } catch (error) {
+      if (!error.generationPending) await persist({ status: 'digest_writeback_failed', failure: materialError(error) });
+      throw error;
+    }
   }
   const inbox = createConnectorInbox(join(root, 'jobs'), {
+    // One worker serializes root edits, but a deferred analysis job must not
+    // block its independently due link recovery.
     now, maxConcurrency: 1, conversationKey: record => record.id,
-    retryPolicy: (error, record) => ({ maxAttempts: 12,
+    retryPolicy: (error, record) => ({ maxAttempts: record.digestWork === 'links' ? 12 : record.digestWork ? 5 : 12,
+      ...(record.digestWork ? { maxCrashAttempts: 2 } : {}),
       // A real 16-minute meeting took 43 minutes to publish its recording.
       // Generation retries span two hours; network retries begin promptly.
       delayMs: error?.generationPending
-        ? Math.min(15 * 60000, 60000 * 2 ** Math.min(4, Math.max(0, (record.attempts || 1) - 1)))
+        ? Math.min(15 * 60000, 60000 * 2 ** Math.min(4, Math.max(0, (record.attempts || 1) - 1)),
+          record.digestWork ? Math.max(0, record.materialDeadline - now()) : Infinity)
         : Math.min(5000, 250 * 2 ** Math.min(5, Math.max(0, (record.attempts || 1) - 1))),
       retryable: error?.retryable !== false }),
-    onError: error => console.warn(`[feishu-meeting-ingest] ${error.message}`),
+    onError: error => { if (!error.generationPending || error.message !== 'Meeting digest documents still pending')
+      console.warn(`[feishu-meeting-ingest] ${error.message}`); },
     process: async (record, persist) => {
+      if (record.digestWork) return runDigest(record, persist);
       let currentPolicy;
       const update = async patch => {
         await persist(patch);
@@ -185,7 +218,9 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
           const archiveOnly = currentPolicy.processingMode === 'transcribe_archive';
           const meetingDigest = usesMeetingDigest(currentPolicy, record.discovery) ? await readDigest(record) : null;
           if (meetingDigest) await enabledFor(record);
-          const text = meetingDigest ? renderMeetingDigest(meetingDigest, archiveOnly ? [] : undefined) : [`${record.permissionRecovery ? '录音处理中' : '会后材料'}｜${record.discovery.topic || '会议'}`,
+          const text = meetingDigest ? renderMeetingDigest({ ...meetingDigest,
+            summaryDocReason: '待补收，核实后回填', verbatimDocReason: '待补收，核实后回填',
+          }, archiveOnly ? [] : undefined) : [`${record.permissionRecovery ? '录音处理中' : '会后材料'}｜${record.discovery.topic || '会议'}`,
             record.material.minuteUrl && `妙记：${record.material.minuteUrl}`,
             record.material.noteUrl && `原纪要：${record.material.noteUrl}`,
             record.material.transcriptUrl && `原始文字记录：${record.material.transcriptUrl}`,
@@ -224,6 +259,7 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
         await update({ messageId: record.messageId, threadId: record.threadId, status: 'delivered', deliveredAt: now(),
           messageReceipt: { messageId: message.message_id, chatId: message.chat_id, threadId: record.threadId } });
         await enabledFor(record);
+        if (record.meetingDigest && missingDigestDocuments(record.meetingDigest)) await enqueueDigest(record, 'links');
         if (!options.submit) throw stoppedError('Meeting analysis submission is not configured');
         // The sender is the application, not the meeting owner or approver.
         // Use explicit internal admission because ordinary Bot echo is ignored.
@@ -298,6 +334,18 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
       const command = await readRecord(path);
       try {
         if (!idPattern.test(command.meetingId || '')) throw new Error('Invalid meeting ID');
+        if (command.action === 'repair-digest') {
+          const job = await inbox.store.get(meetingIngestKey(command.meetingId));
+          if (!job?.meetingDigest || !job.messageReceipt || !/^om_[A-Za-z0-9]+$/.test(job.messageId || ''))
+            throw new Error('No verified meeting digest to repair');
+          const currentPolicy = await enabledFor(job);
+          if (!usesMeetingDigest(currentPolicy, job.discovery)) throw Error('Meeting digest policy changed');
+          const repair = await enqueueDigest(job, 'repair', now());
+          await writeDurableJson(join(root, 'command-receipts', file), { ...command, acceptedAt: now(), digestKey: repair.key });
+          await rename(path, join(root, 'processed-commands', file));
+          continue;
+        }
+        if (command.action !== 'retry') throw Error('Unsupported command');
         const discovery = await readRecord(join(runtime.config.storageDir, 'meeting-observer', command.meetingId + '.json'));
         const p = await policy();
         if (!p || !discovery || !inScope(p, discovery)) throw new Error('Meeting outside enabled policy');
@@ -312,7 +360,6 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
         const record = await inbox.store.get(key);
         if (!record) throw new Error('Meeting admission missing');
         if (!['analysis_accepted', 'permission_recovery_accepted', 'archive_accepted', 'duplicate_material'].includes(record.status)) {
-          if (command.action !== 'retry') throw new Error('Unsupported command');
           await inbox.store.mutate(key, current => ({ ...current, complete: false, attempts: 0, nextAttemptAt: 0,
             receipt: null, materialDeadline: now() + 2 * 60 * 60000,
             hints: { ...current.hints, ...command.hints }, retryCommand: file, retryRequestedAt: now() }));
@@ -333,7 +380,27 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
     inbox.start();
     await commands();
   }
+  async function queueDigestTodos(target) {
+    if (!idPattern.test(target.meetingId || '')) throw Error('Invalid meeting digest target');
+    const job = await inbox.store.get(meetingIngestKey(target.meetingId));
+    if (!job?.meetingDigest || !job.messageReceipt || job.messageId !== target.messageId || job.chatId !== target.chatId)
+      throw Error('Meeting digest target does not match the original delivery');
+    return enqueueDigest(job, 'todos');
+  }
+  async function noteReady(raw) {
+    const source = raw?.event?.note_source ?? raw?.note_source;
+    const id = source?.source_entity_id;
+    if (source?.source_type !== 'meeting' || !idPattern.test(id || '')) return;
+    const key = inboxKey(`meeting-digest:links:${id}`);
+    const work = await inbox.store.getActive(key);
+    if (!work || work.complete || work.noteEventSeen || work.materialDeadline <= now()) return;
+    // The event is just a wake-up. Never trust its document tokens or use it
+    // to admit a new meeting. At most one acceleration per existing job.
+    await inbox.store.mutate(key, current => current && !current.complete && !current.noteEventSeen
+      ? { ...current, noteEventSeen: true, nextAttemptAt: 0 } : current);
+    await inbox.tick();
+  }
   function stop() { closed = true; watcher?.close(); inbox.stop(); }
   return { accept, start, stop, idle: inbox.idle, tick: inbox.tick, store: inbox.store, commands, root,
-    authorizeDigestUpdate: enabledFor };
+    queueDigestTodos, noteReady };
 }

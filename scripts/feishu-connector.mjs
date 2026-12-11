@@ -155,8 +155,7 @@ import {
 } from '../connectors/feishu/reply-routing.mjs';
 import { createFeishuHttpInstance } from '../lib/feishu-http-client.mjs';
 import { createFeishuMeetingObserver } from '../connectors/feishu/meeting-observer.mjs';
-import { createFeishuMeetingIngest, meetingIngestKey } from '../connectors/feishu/meeting-ingest.mjs';
-import { updateMeetingDigestRoot } from '../connectors/feishu/meeting-digest.mjs';
+import { createFeishuMeetingIngest } from '../connectors/feishu/meeting-ingest.mjs';
 import { loadReplayableSummariesByMessageIds } from '../lib/feishu-replay.mjs';
 import {
   normalizeFeishuResponsePolicy,
@@ -1576,11 +1575,10 @@ async function sendFeishuMeetingReply(runtime, summary, delivery, sendText) {
     throw Object.assign(error, { deliveryPhase: 'prepare' });
   }
   try {
-    const receipt = await runtime.updateMeetingDigestRoot(summary);
-    if (receipt.status !== 'verified') throw Error(receipt.error?.message || '主线回读未通过');
+    await runtime.queueMeetingDigestTodos(summary);
   } catch (error) {
     console.warn(`[feishu-meeting-ingest] digest root update: ${error.message}`);
-    text += '\n\n主线会议链接或待办回填未完成，本条保留当前分析与拟行动。';
+    text += '\n\n主线待办未能进入补收队列，本条保留当前分析与拟行动。';
   }
   return sendText(runtime, summary, text, delivery.id);
 }
@@ -2830,10 +2828,7 @@ async function main() {
       return receipt;
     },
   });
-  runtime.updateMeetingDigestRoot = target => updateMeetingDigestRoot(runtime, target, {
-    getJob: id => meetingIngest.store.get(meetingIngestKey(id)),
-    authorize: meetingIngest.authorizeDigestUpdate,
-  });
+  runtime.queueMeetingDigestTodos = meetingIngest.queueDigestTodos;
   const meetingObserver = createFeishuMeetingObserver(runtime, { onEnded: meetingIngest.accept });
   const wsClient = new Lark.WSClient({
     appId: config.appId,
@@ -2948,6 +2943,7 @@ async function main() {
   const eventDispatcher = new Lark.EventDispatcher({}).register({
     ...projectMemberSync.handlers,
     ...meetingObserver.handlers,
+    'vc.note.generated_v1': meetingIngest.noteReady,
     'im.chat.access_event.bot_p2p_chat_entered_v1': async raw => {
       const summary = summarizePersonalChatEntered(raw);
       if (summary && runtime.personalSettings.enabled(summary)) {

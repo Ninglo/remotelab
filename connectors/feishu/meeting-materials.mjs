@@ -130,7 +130,7 @@ export async function refreshMeetingDigestDocuments(runtime, meetingId, policy, 
       if (hasStandaloneTranscript(data?.document?.content)) links.verbatimDocUrl = url;
     }
   }
-  return { ...documentStatus(links, errors), errors };
+  return { ...documentStatus(links, errors), unified: links.noteArtifacts?.note_display_type === 'unified', errors };
 }
 
 const hasStandaloneTranscript = content => content && !content.includes('<vc-transcribe-tab') && /\d{2}:\d{2}:\d{2}/.test(content);
