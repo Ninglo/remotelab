@@ -92,7 +92,7 @@ models and efforts come from the server settings described in
 
 These should stay in render/UI code and should not leak into the shared shell state model:
 
-- Topics sidebar layout and folder disclosure are restored from browser-local preferences. `sidebar-ui.js` keeps personal folders and Session assignments under the signed-in Person ID. `session-list-ui.js` applies the assignment before automatic grouping; this projection never writes Session metadata, changes access, or moves files.
+- Topics sidebar layout and folder disclosure are restored from browser-local preferences. `sidebar-ui.js` keeps personal folders and Session assignments under the signed-in Person ID. `session-list-ui.js` applies the assignment before automatic grouping in Folders, or presents a collapsible Feishu section in List. The section and source badges use the same origin classification. This projection never writes Session metadata, changes access, or moves files.
 - code-copy button state
 - lazy body hydration flags
 - local textarea sizing

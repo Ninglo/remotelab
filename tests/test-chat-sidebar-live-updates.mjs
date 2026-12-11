@@ -82,6 +82,7 @@ const context = vm.createContext({
     .sort((a, b) => Date.parse(b.lastEventAt) - Date.parse(a.lastEventAt)),
   getVisiblePinnedSessions: () => records.filter((entry) => !entry.hidden && entry.pinned && !entry.archived),
   getSessionGroupInfo: (session) => ({ key: session.group, label: session.group }),
+  getSidebarSessionSourceKind: (session) => session.sourceId || 'web',
   getComparableSessionStateSignature: JSON.stringify,
   createActiveSessionItem: (session) => { createdRows += 1; return makeRow(session); },
   renderSessionSpaceSwitcher() {}, refocusActiveSessionRenameInput() {},
@@ -158,6 +159,9 @@ frames.shift()();
 assert.equal(fullRenders, rendersBeforeFlatUpdate, 'a reclassification need not rebuild the flat list');
 assert.deepEqual(flat.children.map(node => node.dataset.sessionId), ['a', 'c'], 'flat order follows activity across projects');
 assert.equal(row('a'), flatA, 'unaffected flat row is retained');
+update('c', { sourceId: 'feishu' });
+frames.shift()();
+assert.equal(fullRenders, rendersBeforeFlatUpdate + 1, 'a source change moves the row into the Feishu disclosure');
 
 // Identity lookup must avoid copying the directory once per session, and a
 // refreshed directory must invalidate the index rather than retain old owners.

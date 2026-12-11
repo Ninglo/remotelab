@@ -492,21 +492,20 @@ function renderDeliveryIssues(session) {
   }
 }
 
-function renderSessionSourceBadge(session) {
+function getSidebarSessionSourceKind(session) {
   const id = String(session?.sourceId || "chat").trim().toLowerCase();
   const connector = session?.conversation?.connector;
-  let source;
-  if (connector === "email" || id === "email" || id === "feishu-mail" || id === "gmail") {
-    source = t("sidebar.filter.source.email");
-  } else if (connector === "feishu" || session?.groupFeed || /^(?:feishu|lark)(?:$|[-_:])/.test(id)) {
-    source = t("sidebar.filter.source.feishu");
-  } else if (session?.sessionCollection === "automations" || id === "automation") {
-    source = t("sidebar.filter.source.automation");
-  } else if (!id || id === "chat") {
-    source = t("sidebar.source.web");
-  } else {
-    source = getEffectiveSessionSourceName(session);
-  }
+  if (connector === "email" || id === "email" || id === "feishu-mail" || id === "gmail") return "email";
+  if (connector === "feishu" || session?.groupFeed || /^(?:feishu|lark)(?:$|[-_:])/.test(id)) return "feishu";
+  if (session?.sessionCollection === "automations" || id === "automation") return "automation";
+  if (!id || id === "chat") return "web";
+  return "";
+}
+
+function renderSessionSourceBadge(session) {
+  const kind = getSidebarSessionSourceKind(session);
+  const source = !kind ? getEffectiveSessionSourceName(session)
+    : kind === "web" ? t("sidebar.source.web") : t(`sidebar.filter.source.${kind}`);
   return `<span class="session-source-badge" title="${esc(t("session.scope.source"))}">${esc(source)}</span>`;
 }
 

@@ -136,7 +136,7 @@ vm.runInNewContext(
     getProjectGroupLatestActivityTimeSource,
     compareProjectGroupsByLatestActivitySource,
     sortProjectGroupsByLatestActivitySource,
-    ...['customTopicFolderInfo', 'getSidebarFolderInfo', 'getSidebarProjectGroups']
+    ...['customTopicFolderInfo', 'getSidebarFolderInfo', 'getSidebarProjectGroups', 'renderSidebarTopicFolder']
       .map(name => extractFunctionSource(sessionListUiSource, name)),
     renderProjectsViewSource,
   ].join('\n'),

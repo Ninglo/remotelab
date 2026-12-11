@@ -45,9 +45,10 @@ try {
   const create = async (name, group, sourceId = 'chat') => (await request('/api/sessions', 'POST', { name, group, sourceId, tool: 'codex', folder: home })).session.id;
   const old = await create('Older frontend work', 'Product', 'feishu');
   const current = await create('Other work', 'Operations');
+  const newFeishu = await create('Recent Feishu work', 'Research', 'feishu');
   const latest = await create('Latest frontend work', 'Product');
-  const pin = await create('Pinned work', 'Operations');
-  const archive = await create('Archived work', 'Product');
+  const pin = await create('Pinned work', 'Operations', 'feishu');
+  const archive = await create('Archived work', 'Product', 'feishu');
   await request(`/api/sessions/${pin}`, 'PATCH', { pinned: true });
   await request(`/api/sessions/${archive}`, 'PATCH', { archived: true });
 
@@ -69,6 +70,8 @@ try {
     const folders = toolbar.getByRole('button', { name: mobile ? '文件夹' : 'Folders', exact: true });
     const list = toolbar.getByRole('button', { name: mobile ? '列表' : 'List', exact: true });
     const flatRows = page.locator('.topic-list-items [data-session-id]');
+    const feishuHeader = page.locator('button[aria-controls="sidebarFeishuTopics"]');
+    const feishuRows = page.locator('#sidebarFeishuTopics [data-session-id]');
     const project = page.getByRole('button', { name: /^Product\s+2$/ });
     const productRows = page.locator('[data-group-key="group:Product"] .folder-group-items [data-session-id]');
     const ids = rows => rows.evaluateAll(elements => elements.map(row => row.dataset.sessionId));
@@ -77,7 +80,22 @@ try {
     await flatRows.first().waitFor();
     assert.equal(await list.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#createTopicFolderBtn').isVisible(), false);
-    assert.deepEqual(await ids(flatRows), [latest, current, old]);
+    assert.deepEqual(await ids(flatRows), [latest, current]);
+    assert.deepEqual(await ids(feishuRows), [newFeishu, old]);
+    assert.equal(await feishuHeader.locator('.folder-name').textContent(), mobile ? '飞书' : 'Feishu');
+    assert.equal(await feishuHeader.locator('.folder-count').textContent(), '2');
+    if (mobile) await feishuHeader.tap();
+    else await feishuHeader.press('Space');
+    assert.equal(await feishuHeader.getAttribute('aria-expanded'), 'false');
+    assert.equal(await feishuRows.first().isVisible(), false);
+    assert.ok(await flatRows.first().isVisible());
+    assert.ok(await page.locator(`.pinned-section [data-session-id="${pin}"]`).isVisible());
+    await page.reload();
+    await openSidebar();
+    await feishuHeader.waitFor();
+    assert.equal(await feishuHeader.getAttribute('aria-expanded'), 'false');
+    await feishuHeader.click();
+    assert.ok(await feishuRows.first().isVisible());
     const sourceBadge = page.locator(`[data-session-id="${old}"] .session-source-badge`);
     assert.equal(await sourceBadge.textContent(), mobile ? '飞书' : 'Feishu');
     assert.equal(await page.locator('#headerTasksBtn, #tabTasks, #myCodexButton').count(), 0);
@@ -96,7 +114,9 @@ try {
     assert.equal(await project.getAttribute('aria-expanded'), 'false');
     assert.equal(await productRows.first().isVisible(), false);
     await list.click();
-    assert.deepEqual(await ids(flatRows), [latest, current, old]);
+    assert.deepEqual(await ids(flatRows), [latest, current]);
+    assert.deepEqual(await ids(feishuRows), [newFeishu, old]);
+    assert.equal(await feishuHeader.getAttribute('aria-expanded'), 'true');
     await folders.click();
     assert.equal(await project.getAttribute('aria-expanded'), 'false');
 
@@ -153,7 +173,7 @@ try {
     await context.close();
   }
   assert.deepEqual(errors, []);
-  console.log('Verified in desktop and mobile Chromium: source badges, folder create/move/rename/remove and persistence, pin/archive coexistence, keyboard disclosure, Settings → Monitor → Settings, preserved Session and no metadata writes.');
+  console.log('Verified in desktop and mobile Chromium: Feishu disclosure in List, source badges, folder create/move/rename/remove and persistence, pin/archive coexistence, keyboard disclosure, Settings → Monitor → Settings, preserved Session and no metadata writes.');
 } finally {
   await browser?.close();
   if (server.exitCode === null && server.signalCode === null) {

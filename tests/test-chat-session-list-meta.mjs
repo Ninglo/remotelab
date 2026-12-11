@@ -70,7 +70,7 @@ context.window = context;
 context.remotelabT = context.t;
 vm.runInNewContext(readFileSync(join(repoRoot, 'static/chat/session-state-model.js'), 'utf8'), context);
 vm.runInNewContext(
-  `${renderSessionMessageCountSource}\n${extractFunctionSource(sessionSurfaceUiSource, 'renderSessionSourceBadge')}\n${buildSessionMetaPartsSource}\n${getSessionRowStatusInfoSource}\n${renderSessionStatusIndicatorSource}\nglobalThis.renderSessionMessageCount = renderSessionMessageCount;\nglobalThis.buildSessionMetaParts = buildSessionMetaParts;\nglobalThis.getSessionRowStatusInfo = getSessionRowStatusInfo;\nglobalThis.renderSessionStatusIndicator = renderSessionStatusIndicator;`,
+  `${renderSessionMessageCountSource}\n${extractFunctionSource(sessionSurfaceUiSource, 'getSidebarSessionSourceKind')}\n${extractFunctionSource(sessionSurfaceUiSource, 'renderSessionSourceBadge')}\n${buildSessionMetaPartsSource}\n${getSessionRowStatusInfoSource}\n${renderSessionStatusIndicatorSource}\nglobalThis.renderSessionMessageCount = renderSessionMessageCount;\nglobalThis.buildSessionMetaParts = buildSessionMetaParts;\nglobalThis.getSessionRowStatusInfo = getSessionRowStatusInfo;\nglobalThis.renderSessionStatusIndicator = renderSessionStatusIndicator;`,
   context,
   { filename: 'static/chat/session-surface-ui.js' },
 );
