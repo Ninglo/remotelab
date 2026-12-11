@@ -68,9 +68,9 @@
   },
   {
     "id": "sidebar-topic-folders",
-    "description": "Switch between chronological topics and collapsible project folders, create personal browser-local folders, and show origin badges without changing Session metadata or permissions.",
+    "description": "Browse unfiled topics in Default or empty-by-default personal folders in Custom; manually select or organize by existing projects without overwriting manual moves.",
     "pass": true,
-    "verification_plan": "Real Chromium desktop/mobile switching, origin labels, keyboard disclosure, create/move/rename/remove and reload, pin/archive and Settings → Monitor navigation; targeted filtering and incremental reorder checks."
+    "verification_plan": "Real Chromium desktop/mobile switching, empty Custom view, manual creation, project fill, idempotent Organize and manual move protection, rename/removal, reload, sources and Feishu disclosure; targeted filtering and incremental updates."
   },
   {
     "id": "chronological-session-list",

@@ -274,17 +274,18 @@ function topicOrganizerStorageKey() {
 function readTopicOrganizer(key) {
   const raw = localStorage.getItem(key);
   const data = raw === null ? { folders: [], assignments: [] } : JSON.parse(raw);
-  if (!Array.isArray(data?.folders) || !Array.isArray(data?.assignments)) throw new Error("Invalid topic organizer");
-  return { key, folders: new Map(data.folders), assignments: new Map(data.assignments) };
+  if (!Array.isArray(data?.folders) || !Array.isArray(data?.assignments)
+    || (data.rules !== undefined && !Array.isArray(data.rules))) throw new Error("Invalid topic organizer");
+  return { key, folders: new Map(data.folders), assignments: new Map(data.assignments), rules: new Map(data.rules) };
 }
 
 function getVisibleTopicOrganizer(personScope = getCurrentPersonFilter()) {
-  if (topicSidebarLayout !== "folders" || personScope === GROUP_FEED_FILTER_VALUE || personScope === "__automations__") return null;
+  if (personScope === GROUP_FEED_FILTER_VALUE || personScope === "__automations__") return null;
   const key = topicOrganizerStorageKey();
   if (!key) return null;
   if (topicOrganizerCache?.key !== key) {
     try { topicOrganizerCache = readTopicOrganizer(key); }
-    catch { topicOrganizerCache = { key, error: true, folders: new Map(), assignments: new Map() }; }
+    catch { topicOrganizerCache = { key, error: true, folders: new Map(), assignments: new Map(), rules: new Map() }; }
   }
   return topicOrganizerCache;
 }
@@ -296,6 +297,92 @@ window.addEventListener("storage", (event) => {
   if (getVisibleTopicOrganizer()) renderSessionList();
 });
 
+function topicFolderProject(session) {
+  return typeof session.group === "string" ? session.group.trim() : "";
+}
+
+function applyTopicFolderRules(organizer, sessions, onlyFolder = null) {
+  const byProject = new Map([...organizer.rules]
+    .filter(([id]) => organizer.folders.has(id) && (!onlyFolder || id === onlyFolder))
+    .map(([id, project]) => [project, id]));
+  let count = 0;
+  for (const session of sessions) {
+    const folder = byProject.get(topicFolderProject(session));
+    // An explicit return to Default is also a manual choice (empty string).
+    if (folder && !organizer.assignments.has(session.id)) {
+      organizer.assignments.set(session.id, folder);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function writeTopicOrganizer(next) {
+  localStorage.setItem(next.key, JSON.stringify({
+    folders: [...next.folders], assignments: [...next.assignments], rules: [...next.rules],
+  }));
+  topicOrganizerCache = next;
+}
+
+function setTopicFolderNotice(key, vars) {
+  const notice = document.getElementById("topicFolderNotice");
+  notice.textContent = key ? t(key, vars) : "";
+  notice.hidden = !key;
+}
+
+function organizeTopicFolders() {
+  const organizer = getVisibleTopicOrganizer();
+  if (!organizer) return;
+  try {
+    const next = readTopicOrganizer(organizer.key);
+    if (!next.rules.size) { setTopicFolderNotice("sidebar.organizeNeedsRule"); return; }
+    const count = applyTopicFolderRules(next, getVisibleActiveSessions());
+    if (count) {
+      writeTopicOrganizer(next);
+      renderSessionList();
+    }
+    setTopicFolderNotice(count ? "sidebar.organizeCount" : "sidebar.organizeNoMatches", { count });
+  } catch {
+    setTopicFolderNotice("sidebar.folderSaveFailed");
+  }
+}
+
+function syncTopicFolderMode() {
+  const automatic = document.getElementById("topicFolderMode").value === "project";
+  document.getElementById("topicFolderManualFields").hidden = automatic || topicFolderEdit?.action !== "create";
+  document.getElementById("topicFolderProjectFields").hidden = !automatic;
+}
+
+function fillTopicFolderContents(organizer, existingRule, editing) {
+  const sessions = getVisibleActiveSessions();
+  const usedProjects = new Set([...organizer.rules.values()].filter(value => value !== existingRule));
+  const projects = new Set(sessions.map(topicFolderProject).filter(value => value && !usedProjects.has(value)));
+  if (existingRule) projects.add(existingRule);
+  const project = document.getElementById("topicFolderProject");
+  project.replaceChildren(new Option(t("sidebar.folderChooseProject"), ""),
+    ...[...projects].sort((a, b) => a.localeCompare(b)).map(value => new Option(value, value)));
+  project.value = existingRule || "";
+  document.getElementById("topicFolderMode").value = existingRule ? "project" : "manual";
+  document.getElementById("topicFolderSearch").value = "";
+  const candidates = document.getElementById("topicFolderCandidates");
+  const choices = document.createDocumentFragment();
+  for (const session of editing ? [] : sessions) {
+    const name = getSessionDisplayName(session);
+    const from = organizer.folders.get(organizer.assignments.get(session.id));
+    const label = document.createElement("label");
+    label.title = from ? `${name} · ${from}` : name;
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = session.id;
+    const text = document.createElement("span");
+    text.textContent = label.title;
+    label.append(check, text);
+    choices.appendChild(label);
+  }
+  candidates.replaceChildren(choices);
+  syncTopicFolderMode();
+}
+
 function openTopicFolderDialog(action, id = "") {
   const organizer = getVisibleTopicOrganizer();
   if (!organizer || topicFolderDialog.open) return;
@@ -305,6 +392,7 @@ function openTopicFolderDialog(action, id = "") {
   document.getElementById("topicFolderTitle").textContent = t(moving ? "sidebar.moveToFolder" : editing ? "sidebar.editFolder" : "sidebar.newFolder");
   document.getElementById("topicFolderNameField").hidden = moving;
   document.getElementById("topicFolderDestinationField").hidden = !moving;
+  document.getElementById("topicFolderContents").hidden = moving;
   document.getElementById("removeTopicFolderBtn").hidden = !editing;
   const name = document.getElementById("topicFolderName");
   name.value = editing ? organizer.folders.get(id) || "" : "";
@@ -312,7 +400,9 @@ function openTopicFolderDialog(action, id = "") {
   if (moving) {
     destination.replaceChildren(new Option(t("sidebar.folderAutomatic"), ""),
       ...[...organizer.folders].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => new Option(label, value)));
-    destination.value = organizer.assignments.get(id) || "";
+    destination.value = getAssignedTopicFolder({ id }, organizer) || "";
+  } else {
+    fillTopicFolderContents(organizer, organizer.rules.get(id), editing);
   }
   updateTopicFolderError(organizer.error ? "sidebar.folderSaveFailed" : "");
   topicFolderDialog.showModal();
@@ -335,11 +425,12 @@ function saveTopicFolder(remove = false) {
     if (edit.action === "move") {
       const value = document.getElementById("topicFolderDestination").value;
       if (value && !next.folders.has(value)) throw new Error("Folder no longer exists");
-      if (value) next.assignments.set(edit.id, value);
-      else next.assignments.delete(edit.id);
+      if (!getVisibleActiveSessions().some(session => session.id === edit.id)) throw new Error("Topic no longer available");
+      next.assignments.set(edit.id, value);
       reveal = value;
     } else if (remove) {
       next.folders.delete(edit.id);
+      next.rules.delete(edit.id);
       for (const [sessionId, folderId] of next.assignments) {
         if (folderId === edit.id) next.assignments.delete(sessionId);
       }
@@ -352,9 +443,26 @@ function saveTopicFolder(remove = false) {
       if (edit.action === "edit" && !next.folders.has(edit.id)) throw new Error("Folder no longer exists");
       reveal = edit.id || crypto.randomUUID();
       next.folders.set(reveal, name);
+      const visible = getVisibleActiveSessions();
+      if (document.getElementById("topicFolderMode").value === "project") {
+        const project = document.getElementById("topicFolderProject").value;
+        if (!project) { updateTopicFolderError("sidebar.folderChooseProject"); return; }
+        if ([...next.rules].some(([id, existing]) => id !== reveal && existing === project)) {
+          updateTopicFolderError("sidebar.folderProjectTaken"); return;
+        }
+        next.rules.set(reveal, project);
+        applyTopicFolderRules(next, visible, reveal);
+      } else {
+        next.rules.delete(reveal);
+        if (edit.action === "create") {
+          const checked = new Set([...document.querySelectorAll("#topicFolderCandidates input:checked")].map(input => input.value));
+          for (const session of visible) {
+            if (checked.has(session.id)) next.assignments.set(session.id, reveal);
+          }
+        }
+      }
     }
-    localStorage.setItem(edit.key, JSON.stringify({ folders: [...next.folders], assignments: [...next.assignments] }));
-    topicOrganizerCache = next;
+    writeTopicOrganizer(next);
   } catch {
     updateTopicFolderError("sidebar.folderSaveFailed");
     return;
@@ -364,18 +472,29 @@ function saveTopicFolder(remove = false) {
     writeStoredJsonValue(COLLAPSED_GROUPS_STORAGE_KEY, collapsedFolders);
   }
   topicFolderDialog.close();
-  renderSessionList();
+  setTopicFolderNotice("");
+  if (edit.action !== "move" || !setTopicSidebarLayout(reveal ? "folders" : "list")) renderSessionList();
   if (reveal) {
     const header = sessionList.querySelector(`[data-group-key="custom:${CSS.escape(reveal)}"] .folder-group-header`);
     header?.focus({ preventScroll: true });
     header?.scrollIntoView({ block: "nearest" });
   } else {
-    document.getElementById("createTopicFolderBtn")?.focus({ preventScroll: true });
+    const button = edit.action === "move" ? sidebarTopicToolbar?.querySelector('[data-topic-layout="list"]')
+      : document.getElementById("createTopicFolderBtn");
+    button?.focus({ preventScroll: true });
   }
 }
 
 if (topicFolderDialog?.showModal) {
   document.getElementById("createTopicFolderBtn")?.addEventListener("click", () => openTopicFolderDialog("create"));
+  document.getElementById("organizeTopicFoldersBtn")?.addEventListener("click", organizeTopicFolders);
+  document.getElementById("topicFolderMode")?.addEventListener("change", syncTopicFolderMode);
+  document.getElementById("topicFolderSearch")?.addEventListener("input", event => {
+    const query = event.target.value.trim().toLocaleLowerCase();
+    for (const choice of document.getElementById("topicFolderCandidates").children) {
+      choice.hidden = !choice.title.toLocaleLowerCase().includes(query);
+    }
+  });
   document.getElementById("cancelTopicFolderBtn")?.addEventListener("click", () => topicFolderDialog.close());
   document.getElementById("removeTopicFolderBtn")?.addEventListener("click", () => {
     if (window.confirm(t("sidebar.removeFolderConfirm"))) saveTopicFolder(true);
@@ -387,13 +506,17 @@ if (topicFolderDialog?.showModal) {
 }
 
 // ---- Session list actions ----
-sidebarTopicToolbar?.addEventListener("click", (event) => {
-  const layout = event.target.closest("button[data-topic-layout]")?.dataset.topicLayout;
-  if ((layout !== "list" && layout !== "folders") || layout === topicSidebarLayout) return;
+function setTopicSidebarLayout(layout) {
+  if ((layout !== "list" && layout !== "folders") || layout === topicSidebarLayout) return false;
   topicSidebarLayout = layout;
   writeStoredJsonValue(TOPIC_SIDEBAR_LAYOUT_STORAGE_KEY, layout);
   renderSessionList();
   sessionList.scrollTop = 0;
+  return true;
+}
+
+sidebarTopicToolbar?.addEventListener("click", (event) => {
+  setTopicSidebarLayout(event.target.closest("button[data-topic-layout]")?.dataset.topicLayout);
 });
 
 if (sortSessionListBtn) {

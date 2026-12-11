@@ -168,7 +168,8 @@ test('Store is the source of truth for list filtering; Space and search compose 
   assert.deepEqual(h.rows(), ['pin']);
   h.context.topicSidebarLayout = 'folders';
   h.context.renderSessionList();
-  assert.deepEqual(h.rows(), ['pin'], 'folder mode applies the same source, Space and search filters');
+  assert.deepEqual(h.rows(), [], 'custom mode does not duplicate pins or default rows');
+  h.context.topicSidebarLayout = 'list';
   h.context.sessionSearchQuery = '';
   h.choose('feishu');
   assert.equal(h.context.activeSessionSpace, '__all_spaces__', 'invalid Space resets under new origin');

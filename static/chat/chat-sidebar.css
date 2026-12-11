@@ -136,7 +136,12 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.sidebar-topic-layout button[hidden] { display: none; }
+.sidebar-topic-layout button[hidden], .topic-folder-toolbar[hidden] { display: none; }
+.topic-folder-toolbar { padding: 0 10px 5px; }
+.topic-folder-toolbar > div { display: flex; justify-content: flex-end; gap: 5px; }
+.topic-folder-toolbar button > span { display: inline-flex; }
+.topic-folder-toolbar .rl-icon { width: 13px; height: 13px; }
+.topic-folder-toolbar p { margin: 4px 0 0; color: var(--text-secondary); font-size: 11px; }
 .sidebar-topic-layout button > [data-icon] { display: inline-flex; }
 .sidebar-topic-layout .rl-icon { width: 13px; height: 13px; }
 .sidebar-topic-layout button:hover { background: var(--surface-hover); }
@@ -1211,6 +1216,13 @@ body:not([data-app-view="sessions"]) .session-item.active {
 }
 .topic-folder-dialog::backdrop { background: var(--overlay-backdrop); }
 .topic-folder-dialog form { display: grid; gap: 12px; }
+.topic-folder-fields:not([hidden]) { display: grid; gap: 8px; }
+.topic-folder-hint { margin: 5px 0 0; font-size: 11px; color: var(--text-secondary); }
+.topic-folder-candidates { max-height: min(26vh, 210px); overflow: auto; margin-top: 6px; }
+.topic-folder-dialog .topic-folder-candidates label:not([hidden]) {
+  display: flex; align-items: center; gap: 7px; min-height: 28px;
+}
+.topic-folder-candidates label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topic-folder-dialog h2 { margin: 0; font-size: 16px; }
 .topic-folder-dialog label:not([hidden]) { display: grid; gap: 5px; font-size: 12px; }
 .topic-folder-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }

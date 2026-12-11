@@ -56,7 +56,7 @@ const context = vm.createContext({
   currentPerson: { id: 'person_mine' },
   currentSessionId: attached,
   personFilterSelect,
-  document: { activeElement: null, createElement: () => ({ value: '', textContent: '' }) },
+  document: { activeElement: null, getElementById: () => null, createElement: () => ({ value: '', textContent: '' }) },
   sessionList: { innerHTML: '' },
   sessionSearchQuery: '',
   sessionSearchInput: { value: '' },
@@ -82,13 +82,16 @@ const context = vm.createContext({
   renderSourceFilterOptions() {},
   renderSessionSpaceSwitcher() {},
   sidebarTopicToolbar: { hidden: false, querySelectorAll: () => [] },
-  topicSidebarLayout: 'folders',
+  topicSidebarLayout: 'list',
+  getVisibleTopicOrganizer: () => null,
+  filterTopicSidebarSessions: sessions => sessions,
   getVisiblePinnedSessions: () => [],
   getVisibleActiveSessions: () => scope === '__group_feed__' ? []
     : active.filter((session) => session.groupFeed !== true && (scope === '__all__'
       || (scope === 'person_mine' ? session === personal : session === other))),
   renderGroupFeedSection: (sessions) => rendered.push(['group', sessions.map((s) => s.id)]),
-  renderProjectsView: (sessions) => rendered.push(['personal', sessions.map((s) => s.id)]),
+  renderFlatTopicList: (sessions) => rendered.push(['personal', sessions.map((s) => s.id)]),
+  renderProjectsView: (sessions) => rendered.push(['automations', sessions.map((s) => s.id)]),
   renderArchivedSection: () => rendered.push(['archive']),
   refocusActiveSessionRenameInput() {},
   switchTab() {},
@@ -110,7 +113,7 @@ const names = [
 vm.runInContext([
   'let lastMineSessionId = null;',
   ...names.map((name) => extractFunction(catalog, name)),
-  ...['sessionListUsesFolders', 'syncSidebarTopicToolbar', 'renderSessionList'].map(name => extractFunction(list, name)),
+  ...['isFreeTopicView', 'sessionListUsesFolders', 'syncSidebarTopicToolbar', 'renderSessionList'].map(name => extractFunction(list, name)),
 ].join('\n'), context);
 
 assert.equal(vm.runInContext('getSessionCountForPersonFilter("person_mine")', context), 1);

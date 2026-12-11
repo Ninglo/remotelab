@@ -136,7 +136,7 @@ vm.runInNewContext(
     getProjectGroupLatestActivityTimeSource,
     compareProjectGroupsByLatestActivitySource,
     sortProjectGroupsByLatestActivitySource,
-    ...['customTopicFolderInfo', 'getSidebarFolderInfo', 'getSidebarProjectGroups', 'renderSidebarTopicFolder']
+    ...['customTopicFolderInfo', 'getAssignedTopicFolder', 'getSidebarFolderInfo', 'getSidebarProjectGroups', 'renderSidebarTopicFolder']
       .map(name => extractFunctionSource(sessionListUiSource, name)),
     renderProjectsViewSource,
   ].join('\n'),
@@ -274,8 +274,8 @@ context.renderProjectsView([
 const manual = { folders: new Map([['folder-a', 'Manual'], ['folder-b', 'Empty']]), assignments: new Map([['one', 'folder-a']]) };
 const projected = context.getSidebarProjectGroups([{ id: 'one' }, { id: 'two' }], manual);
 assert.deepEqual(Array.from(projected, group => [group.key, Array.from(group.sessions, s => s.id)]),
-  [['custom:folder-b', []], ['custom:folder-a', ['one']], ['content', ['two']]],
-  'manual folders include empty folders, override one membership, and leave automatic fallback intact');
+  [['custom:folder-b', []], ['custom:folder-a', ['one']]],
+  'custom view includes empty folders and never duplicates a default row');
 
 const projectHeader = context.sessionList.children[0]?.children[0];
 assert.match(projectHeader?.innerHTML || '', /class="folder-count">2<\/span>/, 'Projects view should keep the group total');

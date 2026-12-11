@@ -79,13 +79,19 @@
         <span class="sidebar-topic-label" data-i18n="sidebar.topics">Topics</span>
         <div class="sidebar-topic-layout" role="group" aria-label="Topic view" data-i18n-aria-label="sidebar.topicView">
           <button type="button" data-topic-layout="list" aria-controls="sessionList" aria-pressed="true">
-            <span data-icon="list" aria-hidden="true"></span><span data-i18n="sidebar.topicList">List</span>
+            <span data-icon="list" aria-hidden="true"></span><span data-i18n="sidebar.topicList">Default</span>
           </button>
           <button type="button" data-topic-layout="folders" aria-controls="sessionList" aria-pressed="false">
-            <span data-icon="folder" aria-hidden="true"></span><span data-i18n="sidebar.topicFolders">Folders</span>
+            <span data-icon="folder" aria-hidden="true"></span><span data-i18n="sidebar.topicFolders">Custom folders</span>
           </button>
-          <button type="button" id="createTopicFolderBtn" data-icon="plus" title="New folder" aria-label="New folder" data-i18n-title="sidebar.newFolder" data-i18n-aria-label="sidebar.newFolder" hidden></button>
         </div>
+      </div>
+      <div class="topic-folder-toolbar" id="sidebarFreeTopicActions" hidden>
+        <div>
+          <button type="button" id="createTopicFolderBtn" class="settings-app-btn"><span data-icon="plus" aria-hidden="true"></span><span data-i18n="sidebar.newFolder">New folder</span></button>
+          <button type="button" id="organizeTopicFoldersBtn" class="settings-app-btn" data-i18n="sidebar.organizeFolders">Organize</button>
+        </div>
+        <p id="topicFolderNotice" role="status" hidden></p>
       </div>
       <div class="sidebar-list" id="sessionList"></div>
       <nav class="sidebar-action-nav" aria-label="Quick actions" data-i18n-aria-label="nav.quickActions">
@@ -113,6 +119,26 @@
       <label id="topicFolderDestinationField" hidden><span data-i18n="sidebar.folderDestination">Destination</span>
         <select id="topicFolderDestination" class="settings-inline-input"></select>
       </label>
+      <div id="topicFolderContents" class="topic-folder-fields" hidden>
+        <label><span data-i18n="sidebar.folderMethod">Add topics</span>
+          <select id="topicFolderMode" class="settings-inline-input">
+            <option value="manual" data-i18n="sidebar.folderManual">Select manually</option>
+            <option value="project" data-i18n="sidebar.folderByProject">Add automatically by project</option>
+          </select>
+        </label>
+        <div id="topicFolderManualFields" hidden>
+          <label><span data-i18n="sidebar.folderSearch">Find topics</span>
+            <input id="topicFolderSearch" type="search" autocomplete="off" class="settings-inline-input">
+          </label>
+          <div id="topicFolderCandidates" class="topic-folder-candidates" role="group" aria-label="Topics to add" data-i18n-aria-label="sidebar.folderTopicChoices"></div>
+        </div>
+        <div id="topicFolderProjectFields" hidden>
+          <label><span data-i18n="sidebar.folderProject">Existing project</span>
+            <select id="topicFolderProject" class="settings-inline-input"></select>
+          </label>
+          <p class="topic-folder-hint" data-i18n="sidebar.folderProjectHint">Matches are added now. Use Organize to add later matches that are still unfiled.</p>
+        </div>
+      </div>
       <p id="topicFolderError" class="topic-folder-error" role="alert" hidden></p>
       <div class="topic-folder-actions">
         <button id="removeTopicFolderBtn" class="settings-app-btn" type="button" data-i18n="sidebar.removeFolder" hidden>Remove folder</button>
