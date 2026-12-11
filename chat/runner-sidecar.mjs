@@ -3,7 +3,7 @@ import { runNativeHost } from './native-host.mjs';
 import { readProcessIdentity } from '../lib/process-identity.mjs';
 import { spawn } from 'child_process';
 import { createInterface } from 'readline';
-import { dirname, join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { createToolInvocation, prependAttachmentPaths, resolveCommand } from './process-runner.mjs';
 import { buildFileAssetDirectUrl, materializeFileAssetAttachments } from './file-assets.mjs';
@@ -385,7 +385,7 @@ async function main() {
   const spawnEnv = await cleanEnv(manifest.tool, manifest, initialInvocation);
   if (manifest.tool === 'antigravity' && manifest.antigravityBindingRevision) {
     const home = await serverAntigravityRouting.requireHome(manifest.modelSourcePersonId, manifest.antigravityBindingRevision);
-    Object.assign(spawnEnv, antigravityProfileEnv(home));
+    if (resolve(home) !== resolve(spawnEnv.HOME || '')) Object.assign(spawnEnv, antigravityProfileEnv(home));
     // A server-level API key must not replace this person's Google account.
     for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
       'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']) delete spawnEnv[key];

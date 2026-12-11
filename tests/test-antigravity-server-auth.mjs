@@ -20,6 +20,11 @@ if sys.argv[1:2] == ['usage']:
         print(error_file.read_text(), file=sys.stderr)
         sys.exit(1)
     token = file.read_text()
+    try:
+        parsed = json.loads(token)
+        token = parsed.get('token', '')
+    except Exception:
+        pass
     if not token.startswith('fixture-token'): sys.exit(1)
     if '--json' in sys.argv:
         print(json.dumps(dict(status='SUCCESS', command=dict(name='usage', data=dict(groups=[dict(name='Gemini Models', buckets=[dict(name='Five Hour Limit Remaining', remaining_fraction=0.75 if token.endswith('a') else 0.25, reset_time='2026-12-11T13:31:20Z', private=token)])])))))
@@ -42,8 +47,8 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   setIsolatedTestHome(home);
   t.after(() => rm(home, { recursive: true, force: true }));
   const { createServerAntigravityAuth, antigravityProfileEnv, serverAntigravityEnabled } = await import('../chat/antigravity-server-auth.mjs');
-  const { createPublicAntigravityAccounts, createServerAntigravityRouting, PUBLIC_ANTIGRAVITY_SLOT, parseAntigravityPublicUsage }
-    = await import('../chat/antigravity-public-accounts.mjs');
+  const { createPublicAntigravityAccounts, createServerAntigravityRouting, PUBLIC_ANTIGRAVITY_SLOT,
+    PUBLIC_ANTIGRAVITY_HOST_SLOT, parseAntigravityPublicUsage } = await import('../chat/antigravity-public-accounts.mjs');
   assert.equal(serverAntigravityEnabled(a), true, 'standard browser login needs no instance flag');
   assert.equal(serverAntigravityEnabled('person_system'), false);
   const { handleAntigravityServerAuth, publicAntigravityBindingAccess } = await import('../chat/router-antigravity-server-auth.mjs');
@@ -246,4 +251,28 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal(await routing.revisionFor(a, feishu), '');
   await assert.rejects(routing.requireHome(a, publicRev), /已变化/);
   assert.equal(await routing.revisionFor(b, feishu), revB);
+
+  const hostTokenFile = join(home, tokenPath);
+  await mkdir(dirname(hostTokenFile), { recursive: true });
+  await writeFile(hostTokenFile, JSON.stringify({ token: 'fixture-token-a', id_token_email: 'host-pool@example.test' }));
+  const hostAdminView = await wait(b, d => d.accounts?.length === 1 && d.accounts[0].usage.checkedAt, true);
+  assert.equal((await call(b, 'public/status', undefined, admin)).data.accounts[0].email, 'host-pool@example.test');
+  assert.equal(hostAdminView.accounts[0].email, undefined, 'non-admin status omits raw Google email');
+  assert.equal(hostAdminView.accounts[0].id, PUBLIC_ANTIGRAVITY_HOST_SLOT);
+  assert.equal(hostAdminView.accounts[0].label, 'SG 主机公用号');
+  const hostRev = `public:${PUBLIC_ANTIGRAVITY_HOST_SLOT}:${hostAdminView.accounts[0].revision}`;
+  assert.equal(await routing.revisionFor(a, feishu), hostRev);
+  assert.equal(await routing.requireHome(a, hostRev), home);
+  await writeFile(hostTokenFile, JSON.stringify({ token: 'fixture-token-b', id_token_email: 'host-pool@example.test' }));
+  assert.equal(await routing.revisionFor(a, feishu, { previousRevision: hostRev }), hostRev,
+    'access-token refresh for the same Google account keeps the public pool revision stable');
+  const hostBody = { accountId: PUBLIC_ANTIGRAVITY_HOST_SLOT, revision: hostAdminView.accounts[0].revision };
+  assert.equal((await setRouting(hostBody, { label: '酒嘉年 SG 公用号', priority: 2, maxConcurrent: 2 })).data.accounts[0].label, '酒嘉年 SG 公用号');
+  const hostLease = await routing.acquirePublicSlot(hostRev, { runId: 'fixture-host-slot', waitMs: 0 });
+  await hostLease.release();
+  assert.equal((await call(b, 'public/disconnect', hostBody, admin)).data.bound, false);
+  assert.ok((await readFile(hostTokenFile, 'utf8')).includes('host-pool@example.test'),
+    'removing the host slot from the public pool preserves the host CLI token file');
+  await assert.rejects(routing.requireHome(a, hostRev), /已变化/);
+  assert.equal(await routing.revisionFor(a, feishu), '');
 });

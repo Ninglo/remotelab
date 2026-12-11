@@ -58,8 +58,11 @@ export function antigravityProfileEnv(home) {
     XDG_DATA_HOME: join(home, 'data'), XDG_STATE_HOME: join(home, 'state') };
 }
 
-export const runAntigravityUsage = (command, home) => runFile(command, ['usage', '--json'], {
-  cwd: home, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home) },
+export const runAntigravityUsage = (command, home, hostHome = '') => runFile(command, ['usage', '--json'], {
+  cwd: home, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
+    ...(hostHome && home === hostHome ? { HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
+      XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local', 'share'),
+      XDG_STATE_HOME: join(home, '.local', 'state') } : antigravityProfileEnv(home)) },
   timeout: 20_000, maxBuffer: 131_072,
 });
 

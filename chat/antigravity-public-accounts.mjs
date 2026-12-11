@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir, rm, rmdir } from 'node:fs/promises';
+import { readdir, readFile, rm, rmdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
 import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
 import { readRecord, serialQueue, writeDurableJson } from '../lib/durable-records.mjs';
@@ -12,8 +13,10 @@ import { antigravityRevisionPattern, antigravityServerAuth, antigravityUsageFail
 
 // Keep the old home and revision format so existing Feishu conversations resume.
 export const PUBLIC_ANTIGRAVITY_SLOT = 'person_agy_public_sg';
-const slotId = id => id === PUBLIC_ANTIGRAVITY_SLOT || (typeof id === 'string' && id.startsWith(PUBLIC_ANTIGRAVITY_SLOT + '_')
-  && antigravityRevisionPattern.test(id.slice(PUBLIC_ANTIGRAVITY_SLOT.length + 1)));
+export const PUBLIC_ANTIGRAVITY_HOST_SLOT = 'person_agy_public_sg_host';
+const slotId = id => id === PUBLIC_ANTIGRAVITY_SLOT || id === PUBLIC_ANTIGRAVITY_HOST_SLOT
+  || (typeof id === 'string' && id.startsWith(PUBLIC_ANTIGRAVITY_SLOT + '_')
+    && antigravityRevisionPattern.test(id.slice(PUBLIC_ANTIGRAVITY_SLOT.length + 1)));
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 const REFRESH_MS = 60_000;
 const MANUAL_REFRESH_MS = 10_000;
@@ -21,6 +24,28 @@ const settingsDefaults = { enabled: true, priority: 10, maxConcurrent: null };
 const validLabel = value => typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} _().-]{0,39}$/u.test(value);
 const validPriority = value => Number.isSafeInteger(value) && value >= 0;
 const validCap = value => value === null || (Number.isSafeInteger(value) && value >= 1);
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const tokenFile = home => join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+
+function deterministicRevision(seed) {
+  const hex = createHash('sha256').update(seed).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function readTokenMetadata(home) {
+  const raw = await readFile(tokenFile(home), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  if (!raw.trim()) return null;
+  let email = '';
+  try {
+    const candidate = JSON.parse(raw)?.id_token_email;
+    if (typeof candidate === 'string' && candidate.length <= 254 && emailPattern.test(candidate)) email = candidate;
+  } catch { /* Opaque or non-JSON OAuth token files remain valid credentials. */ }
+  const revision = deterministicRevision(email ? 'host-email:' + email.toLowerCase() : 'host-token:' + raw);
+  return { revision, email };
+}
 
 export function parseAntigravityPublicUsage(stdout) {
   const result = JSON.parse(stdout);
@@ -39,7 +64,9 @@ export function parseAntigravityPublicUsage(stdout) {
 }
 
 export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'server-antigravity-public'),
-  resolveCommand = () => resolveToolCommandPathAsync('agy'), runUsage = runAntigravityUsage, refreshMs = REFRESH_MS, ...authOptions } = {}) {
+  hostHome, resolveCommand = () => resolveToolCommandPathAsync('agy'),
+  runUsage = runAntigravityUsage, refreshMs = REFRESH_MS, ...authOptions } = {}) {
+  const currentHostHome = () => hostHome === undefined ? resolve(homedir()) : (hostHome ? resolve(hostHome) : '');
   const active = join(root, 'active');
   const auth = createServerAntigravityAuth({ ...authOptions, root, resolveCommand, bindingLabel: 'SG 公用',
     bindingPath: (id, directory) => id === PUBLIC_ANTIGRAVITY_SLOT ? join(directory, 'binding.json') : join(active, `${id}.json`),
@@ -51,7 +78,10 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
     const settings = await readRecord(routeFile(id));
     if (settings === null) return settingsDefaults;
     if (typeof settings?.enabled !== 'boolean' || !validPriority(settings.priority) || !validCap(settings.maxConcurrent)
-      || (settings.label !== undefined && !validLabel(settings.label))) throw new Error('Invalid Antigravity routing settings');
+      || (settings.label !== undefined && !validLabel(settings.label))
+      || (settings.disconnectedRevision !== undefined && !antigravityRevisionPattern.test(settings.disconnectedRevision))) {
+      throw new Error('Invalid Antigravity routing settings');
+    }
     return settings;
   }
   const usage = new Map();
@@ -60,23 +90,56 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
 
   async function readSlot(id) {
     const binding = await auth.getBinding(id);
-    if (!binding) return null;
-    const { label, ...routing } = await readSettings(id);
-    return { id, revision: binding.revision, label: label || binding.label || '原有公用号', ...routing };
+    if (binding) {
+      const { label, disconnectedRevision: _ignored, ...routing } = await readSettings(id);
+      const fallback = id === PUBLIC_ANTIGRAVITY_HOST_SLOT ? 'SG 主机公用号' : '原有公用号';
+      return { id, revision: binding.revision, label: label || binding.label || fallback, ...routing };
+    }
+    const resolvedHostHome = currentHostHome();
+    if (id === PUBLIC_ANTIGRAVITY_HOST_SLOT && resolvedHostHome) {
+      const host = await readTokenMetadata(resolvedHostHome);
+      if (!host) return null;
+      const { label, disconnectedRevision, ...routing } = await readSettings(id);
+      if (disconnectedRevision === host.revision) return null;
+      return { id, revision: host.revision, label: label || 'SG 主机公用号', ...routing };
+    }
+    return null;
+  }
+  async function requireSlotHome(id, expected) {
+    if (!slotId(id) || !antigravityRevisionPattern.test(expected || '')) {
+      throw fail('这条请求使用的SG 公用 Antigravity 绑定已变化，请重新发送。');
+    }
+    if (await auth.getBinding(id)) return auth.requireHome(id, expected);
+    const resolvedHostHome = currentHostHome();
+    if (id === PUBLIC_ANTIGRAVITY_HOST_SLOT && resolvedHostHome) {
+      const { disconnectedRevision } = await readSettings(id);
+      if (disconnectedRevision === expected) {
+        throw fail('这条请求使用的SG 公用 Antigravity 绑定已变化，请重新发送。');
+      }
+      const host = await readTokenMetadata(resolvedHostHome);
+      if (!host) {
+        throw Object.assign(fail('SG 公用 Antigravity 授权已失效，请在设置页重新绑定。'), { code: 'AGY_CREDENTIAL_MISSING' });
+      }
+      if (host.revision !== expected) {
+        throw fail('这条请求使用的SG 公用 Antigravity 绑定已变化，请重新发送。');
+      }
+      return resolvedHostHome;
+    }
+    return auth.requireHome(id, expected);
   }
   async function accounts() {
     const names = await readdir(active).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     const ids = names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -5))
-      .filter(id => id !== PUBLIC_ANTIGRAVITY_SLOT && slotId(id)).sort();
-    return (await Promise.all([PUBLIC_ANTIGRAVITY_SLOT, ...ids].map(readSlot))).filter(Boolean);
+      .filter(id => id !== PUBLIC_ANTIGRAVITY_SLOT && id !== PUBLIC_ANTIGRAVITY_HOST_SLOT && slotId(id)).sort();
+    return (await Promise.all([PUBLIC_ANTIGRAVITY_SLOT, PUBLIC_ANTIGRAVITY_HOST_SLOT, ...ids].map(readSlot))).filter(Boolean);
   }
   async function probe(account, row) {
     let state = 'unknown', quotas = [];
     try {
-      const home = await auth.requireHome(account.id, account.revision);
+      const home = await requireSlotHome(account.id, account.revision);
       const command = await resolveCommand();
       if (command) {
-        quotas = parseAntigravityPublicUsage((await runUsage(command, home)).stdout);
+        quotas = parseAntigravityPublicUsage((await runUsage(command, home, currentHostHome())).stdout);
         if (quotas !== null) state = 'available';
       }
     } catch (error) {
@@ -136,10 +199,17 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
     }
     return {};
   }
+  async function slotEmail(account) {
+    const home = await requireSlotHome(account.id, account.revision).catch(() => '');
+    return home ? (await readTokenMetadata(home))?.email || '' : '';
+  }
   async function status(actor, access, { refresh = false } = {}) {
     const login = access.canManage ? await loginStatus(actor) : {};
     const list = syncUsage(await accounts(), refresh);
-    const withLoad = await Promise.all(list.map(async row => ({ ...row, activeExecutions: await activeExecutions(row.id) })));
+    const withLoad = await Promise.all(list.map(async row => {
+      const email = access.canDisconnect ? await slotEmail(row) : '';
+      return { ...row, ...(email ? { email } : {}), activeExecutions: await activeExecutions(row.id) };
+    }));
     return { bound: list.length > 0, accounts: withLoad, ...login, ...(access.canManage && lastError ? { error: lastError } : {}) };
   }
   async function requireSlot(id, revision) {
@@ -150,7 +220,7 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
   }
   return {
     accounts, readSlot, status, activeExecutions,
-    requireHome: auth.requireHome,
+    requireHome: requireSlotHome,
     async acquire(id, revision, { runId, sessionId, isCancelled = () => false, onWait, waitMs = 60_000 }) {
       const deadline = Date.now() + waitMs;
       let reported = false;
@@ -160,7 +230,7 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
           const account = await requireSlot(id, revision);
           if (!account.enabled) throw fail('此 Antigravity 公用账号已暂停。请重新发送。');
           if (account.maxConcurrent !== null && await activeExecutions(id) >= account.maxConcurrent) return null;
-          await auth.requireHome(id, revision);
+          await requireSlotHome(id, revision);
           // Reserve even with no limit so the live count and later limit changes include this run.
           return acquireRunSlot(root, id, { runId, sessionId, isCancelled });
         });
@@ -197,12 +267,17 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
             await requireSlot(id, body.revision);
             if (action === 'disconnect') {
               if (id === pending?.id) throw fail('这个账号正在授权，请等授权结束后再移出。');
-              await auth.disconnect(id, actor);
-              await rm(routeFile(id), { force: true });
+              if (await auth.getBinding(id)) await auth.disconnect(id, actor);
+              const resolvedHostHome = currentHostHome();
+              const host = id === PUBLIC_ANTIGRAVITY_HOST_SLOT && resolvedHostHome
+                ? await readTokenMetadata(resolvedHostHome) : null;
+              if (host) await writeDurableJson(routeFile(id), { ...settingsDefaults, disconnectedRevision: host.revision });
+              else await rm(routeFile(id), { force: true });
               usage.delete(id);
               return;
             }
-            const next = { ...await readSettings(id) };
+            const { disconnectedRevision: _ignored, ...saved } = await readSettings(id);
+            const next = { ...saved };
             for (const key of ['enabled', 'priority', 'maxConcurrent', 'label']) {
               if (Object.hasOwn(body, key)) next[key] = body[key];
             }

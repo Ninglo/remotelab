@@ -34,13 +34,13 @@
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const drafts = new Map([...list.querySelectorAll('[data-agy-account]')].flatMap(input =>
         input.value !== input.defaultValue ? [[`${input.dataset.agyAccount}:${input.name}`, input.value]] : []));
-      const nodes = rows.map(({ id: accountId, revision, label: name, usage, enabled = true, activeExecutions = 0,
+      const nodes = rows.map(({ id: accountId, revision, label: name, email = '', usage, enabled = true, activeExecutions = 0,
         priority = 10, maxConcurrent = null }) => {
         const row = document.createElement('section');
         row.className = 'settings-app-card';
         const header = document.createElement('div');
         header.className = 'settings-app-card-header';
-        const title = text('div', name);
+        const title = text('div', [name, email].filter((value, index, all) => value && all.indexOf(value) === index).join(' · '));
         title.className = 'settings-app-name';
         const state = text('span', usage.checkedAt != null ? usageText[usage.state] : '尚未检查');
         state.className = `settings-connector-pill ${usage.state === 'available' ? 'ready' : 'pending'}`;
