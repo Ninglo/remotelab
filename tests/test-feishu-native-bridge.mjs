@@ -19,5 +19,21 @@ try{
  assert.equal((await req('/pair/finish?key=unknown',{})).status,400);
  assert.equal((await req('/save',{value:{aliases:{':999999999999':'unseen'}}})).status,400);
  assert.equal((await req('/topics/review',{webThreadId:'1000000000000000003',resultAt:'2026-10-13T00:00:00Z'})).status,400);
- console.log('Native helper rejects spoofed origins/accounts, arbitrary proxying and invalid callbacks; per-account storage is isolated');
+ assert.equal((await req('/microphone-permission',{})).status,400,'no connected renderer');
+ assert.equal((await req('/microphone-permission')).status,400,'POST only');
+ const controller=new AbortController();
+ const stream=await fetch(base+'/events',{headers:{Authorization:'Bearer '+cap,'X-Native-Account':account,'X-Native-Client':client},signal:controller.signal});
+ const reader=stream.body.getReader();let buffer='';
+ const event=async type=>{for(;;){let n;while((n=buffer.indexOf('\n'))>=0){const message=JSON.parse(buffer.slice(0,n));buffer=buffer.slice(n+1);if(message.type===type)return message;}const {value,done}=await reader.read();assert.equal(done,false);buffer+=Buffer.from(value).toString();}};
+ await event('settings');
+ await req('/state',{kind:'list',ids:[],microphonePermission:{available:true,phase:'idle'}});
+ assert.equal((await req('/microphone-permission',{type:'camera'})).status,400,'no arbitrary permission argument');
+ assert.equal((await req('/microphone-permission',{}, {'X-Native-Account':'1000000000000000002'})).status,400,'other account cannot trigger this renderer');
+ const request=await (await req('/microphone-permission',{})).json();
+ assert.equal(request.requested,true);
+ assert.equal((await event('request-microphone')).value.requestId,request.requestId);
+ await req('/state',{kind:'list',ids:[],microphonePermission:{available:true,phase:'requesting'}});
+ assert.equal((await req('/microphone-permission',{})).status,400,'pending prompt not repeated');
+ controller.abort();
+ console.log('Native helper rejects spoofed origins/accounts, arbitrary proxying and invalid callbacks; per-account storage and microphone recovery are isolated');
 }finally{clearTimeout(deadline);const done=once(child,'exit');child.kill('SIGTERM');await done;await rm(root,{recursive:true,force:true});}

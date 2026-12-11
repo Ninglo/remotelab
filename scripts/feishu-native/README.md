@@ -69,6 +69,25 @@ Microphone permission still requires the user to allow the isolated App; this
 change does not reset or reuse official Feishu permissions. Actual microphone
 permission and Fn voice-input behavior require verification on the user’s Mac.
 
+For microphone recovery, ask the maintaining agent to inspect this App's TCC
+logs and current signature, then request its own authorization. An ad-hoc
+upgrade can invalidate an existing approval even while Settings shows it enabled.
+Only reset this bundle's Microphone grant when that mismatch is established;
+never edit TCC databases or reuse official Feishu's approval. After reset, voice
+input in 8.1.17 may only query permission and never request it. The authenticated,
+same-account `POST /microphone-permission` (empty object) asks the connected list
+renderer to check `LarkAPI.system.queryPermission('microphone')`. When permission
+is `not-determined`, a native `getUserMedia({audio:true,video:false})` probe triggers
+the OS request and stops all tracks immediately. Feishu's `askPermission` only
+opens Settings; it is used for an already denied grant, not first authorization.
+The probe never records, plays or transmits sound, changes camera/accessibility
+permissions, or runs on startup. The helper status page's `microphonePermission` field reports
+request ID, before/after state and failure; `requested: true` alone is not success.
+The person accepts the normal macOS prompt on their own device. Install through
+the verified staged upgrade with draft/profile preservation before requesting;
+further re-signing can invalidate the resulting approval again. Check the live
+OS grant and have the person test voice input separately.
+
 Revision 15 uses the maintained personal workspace component from
 `static/feishu-personal-workspace.js`, recorded by its own hash. Index is a
 plain persistent private chat with a bottom composer. thinking reads explicit

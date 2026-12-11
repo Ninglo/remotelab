@@ -72,7 +72,7 @@ content=content.replace("get('counts').textContent=current?","get('counts').text
 content=content.replace("const text=['running','waiting','review'].includes(r.status)?r.status:'';","const text=r.sourceStale||projection.sourceConnected===false?'未同步':['running','waiting','review'].includes(r.status)?r.status:'';");
 content=content.replace('await navigate(t.webThreadId);','await globalThis.__RLFE_NATIVE_NAVIGATE__(t.webThreadId);');
 const font=await fs.readFile(path.join(web,'fonts/SmileySans-Oblique.woff2'));
-let loader=await fs.readFile(path.join(here,'loader.js'),'utf8');loader=loader.replace('__FONT_URL__',JSON.stringify('data:font/woff2;base64,'+font.toString('base64'))).replace('__WEB_BUNDLE__',content);
+let loader=await fs.readFile(path.join(here,'loader.js'),'utf8');loader=loader.replace('__MICROPHONE_PERMISSION__',await fs.readFile(path.join(here,'microphone-permission.js'),'utf8')).replace('__FONT_URL__',JSON.stringify('data:font/woff2;base64,'+font.toString('base64'))).replace('__WEB_BUNDLE__',content);
 await fs.writeFile(path.join(output,'runtime-template.js'),loader);await fs.copyFile(path.join(here,'bridge.cjs'),path.join(output,'native_asset_bridge.cjs'));
 await fs.copyFile(path.join(here,'live-source.cjs'),path.join(output,'live-source.cjs'));
 await fs.copyFile(path.join(here,'topic-source.cjs'),path.join(output,'topic-source.cjs'));

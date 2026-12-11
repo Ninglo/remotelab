@@ -97,6 +97,15 @@ const server=http.createServer(async(req,res)=>{
    const requestId=randomBytes(16).toString('hex');result=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{navigations.delete(requestId);reject(Error('原生话题打开超时'));},14000);navigations.set(requestId,{account,client:page.id,finish:error=>{clearTimeout(timer);navigations.delete(requestId);error?reject(Error(error)):resolve({ok:true});}});stream.res.write(JSON.stringify({type:'navigate',value:{id:b.id,requestId}})+'\n');});
   }
   else if(u.pathname==='/navigation-result'){const p=navigations.get(b.requestId);if(!p||p.account!==account||p.client!==id)fail('导航回执无效');p.finish(b.error?String(b.error).slice(0,200):null);result={ok:true};}
+  else if(u.pathname==='/microphone-permission'){
+   if(req.method!=='POST'||Object.keys(b).length)fail('麦克风授权请求无效');
+   const page=[...states.values()].find(s=>s.account===account&&s.kind==='list'),stream=page&&streams.get(page.id);
+   if(!stream||stream.account!==account||page.microphonePermission?.available!==true)fail('当前账号的麦克风授权入口未就绪');
+   if(page.microphonePermission.phase==='requesting')fail('麦克风授权正在等待系统或本人确认');
+   const requestId=randomBytes(16).toString('hex');
+   stream.res.write(JSON.stringify({type:'request-microphone',value:{requestId}})+'\n');
+   result={requested:true,requestId};
+  }
   else if(u.pathname==='/open-settings'){emit(account,'open-settings',true,id);result={ok:true};}
   else if(u.pathname==='/verification'){fs.writeFileSync(path.join(root,'native-v8-verification.json'),JSON.stringify(b,null,2),{mode:0o600});result={ok:true};}
   else{reply(404,{error:'Unknown native operation'});return;}reply(200,result);

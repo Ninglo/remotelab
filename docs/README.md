@@ -202,7 +202,7 @@ The existing Monitor → Automations view presents four readable workflow catego
 
 Chrome 飞书 Web 助手 1.3 是默认安装版本，保留原生消息预览和分组，调整窄应用栏、底部入口、列宽及原生列表排序；沿原安装及更新入口发布，构建与验证范围见[话题同步：原生列表](feishu-web-topics.md#chrome-原生列表-13)。
 
-Mac 原生飞书增强的独立安装、本人连接、消息分组侧栏入口和保留数据升级见 [试装入口](../scripts/feishu-native/INSTALL.zh-CN.md)；原生列表只替换标题并显示状态，保留飞书最新消息预览，将四入口和设置置于消息分组侧栏的“测试中的功能”区；可见话题变化不再先清空状态，空闲状态也有标签；本人 Mac 的实际显示须单独验收。r16 统一主程序与本地化名称为“飞书增强版”，配独立紫色图标；保留应用标识和账号数据，经 LaunchServices 启动完整应用，方便在系统权限列表中区分原版。麦克风授权及 Fn 语音输入须在本人 Mac 单独验证。启动器仍确认本机服务就绪后再开窗口。群状态、用量与消息成果的数据边界见 [话题同步](feishu-web-topics.md)。
+Mac 原生飞书增强的独立安装、本人连接、消息分组侧栏入口和保留数据升级见 [试装入口](../scripts/feishu-native/INSTALL.zh-CN.md)；原生列表只替换标题并显示状态，保留飞书最新消息预览，将四入口和设置置于消息分组侧栏的“测试中的功能”区；可见话题变化不再先清空状态，空闲状态也有标签；本人 Mac 的实际显示须单独验收。r16 统一主程序与本地化名称为“飞书增强版”，配独立紫色图标；保留应用标识和账号数据，经 LaunchServices 启动完整应用，方便在系统权限列表中区分原版。麦克风授权及 Fn 语音输入须在本人 Mac 单独验证。升级后旧授权失效的恢复沿[原生维护入口](../scripts/feishu-native/README.md)：由同账号本机请求触发系统弹窗，短暂打开麦克风后立即停止，不录音、不改权限数据库；不能把打开系统设置当成已申请授权。启动器仍确认本机服务就绪后再开窗口。群状态、用量与消息成果的数据边界见 [话题同步](feishu-web-topics.md)。
 
 
 Automation display labels and condition/result ordering are documented in [Task Center](task-center-v1.md#delivery-details-and-controls). Reviewed conditions include idle wake and gate rules; scheduled checks are distinct from actual execution.
