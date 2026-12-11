@@ -10,7 +10,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const tempHome = await mkdtemp(join(tmpdir(), 'remotelab-usage-quota-'));
 setIsolatedTestHome(tempHome);
 process.env.TZ = 'Etc/UTC';
-const { loadQuotaConfig, recordRunPerson, enforceUsageQuota } = await import('../lib/usage-quota-gate.mjs');
+const { loadQuotaConfig, recordRunPerson, enforceUsageQuota, getPersonalUsageQuota } = await import('../lib/usage-quota-gate.mjs');
 
 const tool = 'claude-topic-pilot';
 const personId = 'person_alice';
@@ -70,6 +70,23 @@ async function run(name, test) {
 }
 
 try {
+  await run('personal display uses the quota window, exact limit and verified owner only', async () => {
+    const root = await fixture({ ...defaults, overrides: { [personId]: { perPersonDailyTokens: 3_000_000, perPersonDailyMessages: 100 } } });
+    await record('ours', personId, root, earlyNow);
+    await record('theirs', otherPerson, root, earlyNow);
+    await record('back', personId, root, earlyNow);
+    const ts = new Date(+midnight + 60000).toISOString();
+    await ledger(root, [usage('ours', 123456, { ts }), usage('theirs', 999, { ts }), usage('back', 888, { ts, operationGroup: 'background' })], previousFileDay);
+    const options = { root, now: earlyNow };
+    const displayed = await getPersonalUsageQuota(personId, [tool], options);
+    assert.deepEqual(displayed.tokens, { used: 123456, limit: 3_000_000, remaining: 2_876_544 });
+    assert.deepEqual(displayed.messages, { used: 1, limit: 100, remaining: 99 });
+    assert.equal(displayed.resetsAt, '2026-12-08T16:00:00.000Z');
+    assert.equal((await getPersonalUsageQuota(otherPerson, [tool], options)).tokens.used, 999);
+    assert.equal(await getPersonalUsageQuota(personId, ['codex'], options), null);
+    assert.equal(await getPersonalUsageQuota('', [tool], options), null);
+    await assert.rejects(getPersonalUsageQuota(personId, [tool], { ...options, authorize: () => { throw Error('forbidden'); } }), /forbidden/);
+  });
   await run('missing configuration allows', async () => {
     const root = await fixture(null);
     assert.equal(await loadQuotaConfig(root), null);

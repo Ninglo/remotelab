@@ -35,9 +35,9 @@
   if(nativeMain){
     toolbar=document.createElement('section');toolbar.id='rlfe-native-sidebar';toolbar.className='appNavbar';
     toolbar.setAttribute('aria-label','测试中的功能');
-    toolbar.innerHTML='<div class="appNavbar-navbarMenu"></div><footer><button id="rlfe-native-settings" type="button"><span>设置</span><span class="version">v16</span></button></footer>';
+    toolbar.innerHTML='<div class="appNavbar-navbarMenu"></div><footer><button id="rlfe-native-settings" type="button"><span>设置</span><span class="version">v16.1</span></button></footer>';
     toolbar.querySelector('button').onclick=()=>globalThis.__RLFE_OPEN_SETTINGS__?.();
-    fallback=document.createElement('button');fallback.id='rlfe-native-settings-fallback';fallback.type='button';fallback.textContent='设置 · v16';
+    fallback=document.createElement('button');fallback.id='rlfe-native-settings-fallback';fallback.type='button';fallback.textContent='设置 · v16.1';
     fallback.title='展开消息分组侧栏可查看测试中的功能';fallback.onclick=()=>globalThis.__RLFE_OPEN_SETTINGS__?.();document.body.append(fallback);
     layout=document.createElement('style');layout.id='rlfe-native-layout-style';
     layout.textContent=`

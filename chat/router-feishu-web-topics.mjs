@@ -43,7 +43,14 @@ export async function handleFeishuWebTopics({ req, res, pathname, authSession, w
     // Empty summaries let native v14 restore Feishu's latest-message preview.
     // Group-board and Web summaries retain their existing presentation.
     const native = (req.headers['x-feishu-origin'] || origin) === 'http://127.0.0.1:19342';
-    const project = data => ({ ...data, ...(native ? { entries: (data.entries || []).map(e => ({ ...e, summary: '' })) } : {}), readSyncEnabled: actor.topicReadAck });
+    const project = data => {
+      const result = { ...data, readSyncEnabled: actor.topicReadAck };
+      if (!actor.topicDetails) delete result.personalQuota;
+      if (Array.isArray(data.entries) && (native || !actor.topicDetails)) result.entries = data.entries.map(({ runtime, ...entry }) => ({
+        ...entry, ...(actor.topicDetails ? { runtime } : {}), ...(native ? { summary: '' } : {}),
+      }));
+      return result;
+    };
     if (!['snapshot', 'stream'].some(name => pathname === prefix + name) || req.method !== 'GET') { writeJson(res, 404, { error: 'Unknown topic operation' }); return true; }
     const ids = topicIds(url.searchParams.get('ids')), groups = topicIds(url.searchParams.get('groups'));
     if (pathname.endsWith('/snapshot')) { writeJson(res, 200, project(await source.snapshot(ids, '', null, groups, actor.topicDetails, actor))); return true; }

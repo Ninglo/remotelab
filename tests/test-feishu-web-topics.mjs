@@ -184,14 +184,30 @@ test('explicit project boards support one or three groups and never include unma
 });
 test('topic details require explicit new confirmation; old and activated grants keep their scope', async () => {
   const input={origin:'http://127.0.0.1:19342',nativeAccount:'1000000000000000001',confirm:true};
-  const old=await auth.connectFeishuWebSettings(input,actor,'topics');
-  assert.equal((await auth.authorizeFeishuWebSettings(old.token,input.origin,input.nativeAccount,'topics')).topicDetails,false);
+  const oldAccount='1000000000000000003';
+  const old=await auth.connectFeishuWebSettings({...input,nativeAccount:oldAccount},actor,'topics');
+  assert.equal((await auth.authorizeFeishuWebSettings(old.token,input.origin,oldAccount,'topics')).topicDetails,false);
   const current=await auth.connectFeishuWebSettings({...input,topicDetails:true},actor,'topics');
   assert.equal((await auth.authorizeFeishuWebSettings(current.token,input.origin,input.nativeAccount,'topics')).topicDetails,true);
   let enriched=0;
   const api=createFeishuTopicSource({sessions:async()=>[],bindings:async()=>({bindings:{}}),details:async entries=>{enriched++;return {entries,quota:{status:'ready'}};}});
   assert.equal((await api.snapshot([], '', null, [], false)).quota,undefined);assert.equal(enriched,0);
   assert.equal((await api.snapshot([], '', null, [], true)).quota.status,'ready');assert.equal(enriched,1);
+  const runtime={tool:'claude-topic-pilot',harness:'Claude Code',model:'claude-test'};
+  const personalQuota={tool:runtime.tool,tokens:{limit:3000000}};
+  async function get(token, account=input.nativeAccount) {
+    let result;
+    const req={method:'GET',url:'/api/feishu-web-topics/snapshot?ids=native-a',headers:{authorization:'Bearer '+token,'x-feishu-origin':input.origin,'x-feishu-account':account}};
+    await handleFeishuWebTopics({req,res:{setHeader(){}},pathname:'/api/feishu-web-topics/snapshot',writeJson:(_,status,body)=>result={status,body},
+      source:{snapshot:async(_,__,___,____,details,viewer)=>{
+        assert.equal(viewer.personId,actor.personId);assert.equal(details,token===current.token);
+        return {entries:[{webThreadId:'native-a',runtime}],personalQuota};
+      }}});
+    return result;
+  }
+  const limited=await get(old.token,oldAccount);assert.equal(limited.status,200);assert.equal(limited.body.personalQuota,undefined);assert.equal(limited.body.entries[0].runtime,undefined);
+  const allowed=await get(current.token);assert.equal(allowed.status,200);assert.deepEqual(allowed.body.personalQuota,personalQuota);assert.deepEqual(allowed.body.entries[0].runtime,runtime);
+  assert.equal((await get(current.token,'1000000000000000002')).status,401);
 });
 
 test('read acknowledgement requires new consent and exact verified mapping', async () => {

@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {setIsolatedTestHome} from './isolate-test-environment.mjs';
 const scratch=await mkdtemp(join(tmpdir(),'topic-details-'));setIsolatedTestHome(scratch);
 const {createTopicDetails}=await import('../chat/feishu-web-topic-details.mjs');
+const {topicRuntime}=await import('../chat/feishu-web-topics.mjs');
 const html='<!doctype html><html>fixture</html>',sha=createHash('sha256').update(html).digest('hex');
 let seq=3,reads=[];
 const now=new Date().toISOString();
@@ -33,5 +34,14 @@ try{
  assert(reads.every(r=>r.id==='one'&&r.options.includeBodies===false));
  const missing=await createTopicDetails({head:async()=>0,totals:async()=>{throw Error('offline');},auth:{getStatus:async()=>null,getRateLimits:async()=>null}})(entries,{});
  assert.equal(missing.entries[0].usage.cumulative,null);assert.equal(missing.quota.status,'unavailable');
+ const runtime=await topicRuntime({tool:'codex',model:'saved-model',activeRuntime:{tool:'claude-topic-pilot',model:'live-model'}},async()=>({runtimeFamily:'claude-stream-json'}));
+ assert.deepEqual(runtime,{tool:'claude-topic-pilot',harness:'Claude Code',model:'live-model',active:true});
+ const personalDetails=createTopicDetails({head:async()=>0,totals:async()=>({}),
+   auth:{getStatus:async()=>null,getRateLimits:async()=>null},personalQuota:async(person,tools)=>{
+     assert.equal(person,'person_viewer');assert.deepEqual(tools,['claude-topic-pilot']);return {tool:tools[0]};
+   }});
+ assert.equal((await personalDetails([{...entries[0],runtime}],{}, {personId:'person_viewer'})).personalQuota.tool,'claude-topic-pilot');
+ assert.equal((await personalDetails([{...entries[0],runtime}],{})).personalQuota,null);
+ assert.equal((await personalDetails(entries,{}, {personId:'person_viewer'})).personalQuota,null);
  console.log('Topic details: scoped usage, incremental context, zero quota, artifact identity/hash and unavailable data passed');
 }finally{await rm(scratch,{recursive:true,force:true});}

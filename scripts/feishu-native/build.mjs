@@ -44,8 +44,18 @@ for(const height of [68,76])content=content.replaceAll('height:calc(100dvh - '+h
 // The Web Live controller loads these two additional components outside content.js.
 const live=process.argv[4];if(!live)throw Error('Expected reviewed Mac Web Live extension directory');
 const extras={};for(const name of ['usage-view.js','web-artifact.js'])extras[name]=await fs.readFile(path.join(live,name),'utf8');
-let usage=extras['usage-view.js'].replace('const selected=globalThis.__feedStore?.getState?.().status?.activeFeedId;','const selected=globalThis.__RLFE_NATIVE_CONTEXT__?.().threadId || globalThis.__feedStore?.getState?.().status?.activeFeedId;');
-usage=usage.replace('const oldSync = !Number.isFinite(syncAt)', 'const oldSync = data.sourceConnected===false || entry.sourceStale || !Number.isFinite(syncAt)');
+let usage=extras['usage-view.js'];
+const replaceUsage=(before,after)=>{if(usage.split(before).length!==2)throw Error('Web usage source changed: '+before.slice(0,65));usage=usage.replace(before,()=>after);};
+replaceUsage('const selected=globalThis.__feedStore?.getState?.().status?.activeFeedId;', 'const selected=globalThis.__RLFE_NATIVE_CONTEXT__?.().threadId || globalThis.__feedStore?.getState?.().status?.activeFeedId;');
+replaceUsage('const oldSync = !Number.isFinite(syncAt)', 'const oldSync = data.sourceConnected===false || entry.sourceStale || !Number.isFinite(syncAt)');
+replaceUsage('<span id="tokens"></span>', '<span id="runtime"></span><span id="tokens"></span>');
+replaceUsage('  function render() {', await fs.readFile(path.join(here,'usage-labels.js'),'utf8')+'\n  function render() {');
+replaceUsage("    text('quota', mainWindow ? `实例账号 · ${label(mainWindow)}剩余 ${Number(mainWindow.remainingPercent.toFixed(1))}%` : '实例额度 · 暂不可用');", `    const view = usageLabels(entry, data.personalQuota, oldSync, now, mainWindow, windows, label, quota.checkedAt);
+    text('runtime', view.runtime);
+    get('runtime').title = view.runtimeTitle;
+    text('quota', view.summary);`);
+replaceUsage("    text('quotaDetail', windows.length ? `当前实例 Codex 账号：${windows.map(w => `${label(w)}剩余 ${Number(w.remainingPercent.toFixed(1))}%（重置 ${time(w.resetsAt)}）`).join('；')}。采样：${time(quota.checkedAt)}。` : '当前实例 Codex 账号额度暂不可用或采样已过期。');", "    text('quotaDetail', view.detail);");
+replaceUsage('const deadlines = [syncAt + 10 * 60_000,', 'const deadlines = [...view.deadlines, syncAt + 10 * 60_000,');
 content=content.replaceAll("globalThis.__RLFE_USAGE_STATUS__?.().activeSession", "(globalThis.__RLFE_NATIVE_ACTIVE_SESSION__?.() || globalThis.__RLFE_USAGE_STATUS__?.().activeSession)");
 content+='\n'+usage+'\n'+extras['web-artifact.js'];
 // Native chat and list are separate renderers; the committed native header

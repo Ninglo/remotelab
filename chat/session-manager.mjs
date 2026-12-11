@@ -1267,6 +1267,11 @@ async function enrichSessionMeta(meta, _options = {}) {
     contextTokenEstimate: snapshot.contextTokenEstimate,
     managerState,
     workState,
+    ...(_options.includeActiveRuntime === true && runActivity.state === 'running' ? { activeRuntime: {
+      tool: runActivity.run?.tool || activeRequest?.runtimeSelection?.tool,
+      model: runActivity.run?.model || (!runActivity.run?.tool || runActivity.run.tool === activeRequest?.runtimeSelection?.tool
+        ? activeRequest?.runtimeSelection?.model : null),
+    } } : {}),
     activity: buildSessionActivity(meta, runtimeState, {
       runState: runActivity.state,
       run: runActivity.run,

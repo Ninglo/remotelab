@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import { getHistoryHeadSeq, loadHistory } from './history.mjs';
 import { getSessionTokenTotals } from './session-token-totals.mjs';
 import { codexAuthManager } from './codex-auth.mjs';
+import { getPersonalUsageQuota } from '../lib/usage-quota-gate.mjs';
+import { enforceModelSourceAccess } from '../lib/model-source-scope.mjs';
 import { contextFromEvents, totalsBySession, quotaFromSources } from './feishu-web-usage-view.mjs';
 
 // Return only display fields for Sessions already resolved by the topic source.
 export function createTopicDetails({head=getHistoryHeadSeq,history=loadHistory,totals=getSessionTokenTotals,
-  auth=codexAuthManager,read=readFile,fileStat=stat}={}) {
+  auth=codexAuthManager,personalQuota=getPersonalUsageQuota,read=readFile,fileStat=stat}={}) {
   const contexts=new Map();let quota,quotaUntil=0,quotaPending;
   async function readQuota(){
     if(quotaUntil>Date.now())return quota;
@@ -44,11 +46,16 @@ export function createTopicDetails({head=getHistoryHeadSeq,history=loadHistory,t
       })
     }));
   }
-  return async(entries,config)=>{
-    const [summary,capacity,web]=await Promise.allSettled([totals(),readQuota(),artifacts(config.artifactsFile,entries)]);
+  return async(entries,config,actor)=>{
+    const claudeTools = [...new Set(entries.filter(e => e.runtime?.harness === 'Claude Code').map(e => e.runtime.tool))];
+    const [summary,capacity,web,personal]=await Promise.allSettled([
+      totals(), readQuota(), artifacts(config.artifactsFile,entries),
+      actor?.personId && claudeTools.length ? personalQuota(actor.personId, claudeTools, { authorize: enforceModelSourceAccess }) : null,
+    ]);
     const bySession=totalsBySession(summary.status==='fulfilled'?summary.value:{}),result=[];
     for(let i=0;i<entries.length;i+=4)result.push(...await Promise.all(entries.slice(i,i+4).map(async e=>({...e,usage:{cumulative:bySession.get(e.sessionId)||null,context:await context(e.sessionId).catch(()=>null)}}))));
-    return {entries:result,quota:capacity.status==='fulfilled'?capacity.value:{status:'unavailable',windows:[]},webArtifacts:web.status==='fulfilled'?web.value:[],detailsError:web.status==='rejected'?'消息成果暂时无法读取':''};
+    return {entries:result,quota:capacity.status==='fulfilled'?capacity.value:{status:'unavailable',windows:[]},
+      personalQuota:personal.status==='fulfilled'?personal.value:null,webArtifacts:web.status==='fulfilled'?web.value:[],detailsError:web.status==='rejected'?'消息成果暂时无法读取':''};
   };
 }
 export const topicDetails=createTopicDetails();

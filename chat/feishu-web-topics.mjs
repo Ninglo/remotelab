@@ -12,6 +12,20 @@ import { buildGroupBoards, personNames, boardGroups, verifiedBoards } from './fe
 import { topicTextView } from './feishu-web-topic-text.mjs';
 import { topicDetails } from './feishu-web-topic-details.mjs';
 import { nativeTopicBindings } from './feishu-native-topic-ids.mjs';
+import { getToolDefinitionAsync } from '../lib/tools.mjs';
+
+const harnesses = new Map([
+  ['codex-json', 'Codex'], ['claude-stream-json', 'Claude Code'],
+  ['pi-json', 'Pi'], ['antigravity-stream-json', 'Antigravity'],
+]);
+
+export async function topicRuntime(s, toolDefinition = getToolDefinitionAsync) {
+  const runtime = s.activeRuntime?.tool ? s.activeRuntime : s.feishuRuntimeSelection || s;
+  if (!runtime.tool) return null;
+  const definition = await toolDefinition(runtime.tool);
+  return { tool: runtime.tool, harness: harnesses.get(definition?.runtimeFamily) || null,
+    model: runtime.model || null, active: runtime === s.activeRuntime };
+}
 
 const context = vm.createContext({});
 vm.runInContext(await readFile(new URL('../static/chat/session-state-model.js', import.meta.url), 'utf8'), context);
@@ -44,7 +58,7 @@ async function bindingsConfig() {
     pairs: boards.pairs || [] };
 }
 export function createFeishuTopicSource(deps = {}) {
-  const sessions = deps.sessions || loadSessionsMeta, session = deps.session || (id => getSession(id, { includeTransportSurfaces: false })), bindings = deps.bindings || bindingsConfig;
+  const sessions = deps.sessions || loadSessionsMeta, session = deps.session || (id => getSession(id, { includeTransportSurfaces: false, includeActiveRuntime: true })), bindings = deps.bindings || bindingsConfig;
   const details=deps.details||topicDetails;
   async function snapshot(ids, changedId = '', previous = null, groupIds = [], includeDetails = true, actor = null) {
     const config = await bindings(), wanted = new Set(ids), visibleGroups = new Set(groupIds);
@@ -84,13 +98,15 @@ export function createFeishuTopicSource(deps = {}) {
       if (!native || !wanted.has(native)) continue;
       if (ambiguous.has(native)) { delete safeBindings[root]; continue; }
       if (entries.has(native)) { ambiguous.add(native); delete safeBindings[root]; entries.delete(native); continue; }
-      entries.set(native, topicProjection(s, native));
+      entries.set(native, s);
     }
     for (const [root, native] of Object.entries(safeBindings)) if (ambiguous.has(native)) delete safeBindings[root];
     const names = pairs.length ? personNames((await loadAuthDocument({ persistMigration: false })).people) : new Map();
-    const data = { schema: 3, syncedAt: new Date().toISOString(), sourceConnected: true, entries: [...entries.values()],
+    const projected = await Promise.all([...entries].map(async ([native, s]) => ({ ...topicProjection(s, native),
+      runtime: await topicRuntime(s, deps.toolDefinition).catch(() => null) })));
+    const data = { schema: 3, syncedAt: new Date().toISOString(), sourceConnected: true, entries: projected,
       boards: buildGroupBoards(cache, { pairs, groups: config.groups, names, bindings: safeBindings, viewFor: s => topicProjection(s, '') }) };
-    if(includeDetails)Object.assign(data,await details(data.entries,config));
+    if(includeDetails)Object.assign(data,await details(data.entries,config,actor));
     Object.defineProperty(data, sourceRecords, { value: cache }); return data;
   }
   async function subscribe(ids, emit, fail, groupIds = [], includeDetails = true, actor = null) {
@@ -110,7 +126,10 @@ export function createFeishuTopicSource(deps = {}) {
       if (!enrichment) { deliver(last); return; }
       const usage = new Map((enrichment.entries || []).map(e => [e.sessionId, e]));
       const visible = new Set(last.entries.map(e => e.sessionId));
-      deliver({ ...last, quota: enrichment.quota, detailsError: enrichment.detailsError,
+      const personal = enrichment.personalQuota;
+      deliver({ ...last, quota: enrichment.quota,
+        personalQuota: personal && last.entries.some(e => e.runtime?.tool === personal.tool) ? personal : null,
+        detailsError: enrichment.detailsError,
         webArtifacts: (enrichment.webArtifacts || []).filter(a => visible.has(a.sessionId)),
         entries: last.entries.map(e => { const old = usage.get(e.sessionId); return old?.webThreadId === e.webThreadId && old.usage ? { ...e, usage: old.usage } : e; }) });
     };
@@ -126,7 +145,7 @@ export function createFeishuTopicSource(deps = {}) {
       }
       detailsAt = Date.now();
       enriching = true; const entries = last.entries;
-      void bindings().then(config => details(entries, config)).then(value => {
+      void bindings().then(config => details(entries, config, actor)).then(value => {
         enrichment = value; if (!busy) publish();
       }).catch(() => { enrichment = { detailsError: '附加信息暂时无法读取' }; if (!busy) publish(); }).finally(() => {
         enriching = false; if (detailsPending && alive) { detailsPending = false; enrich(); }

@@ -33,7 +33,7 @@ try{
   await page.setViewportSize({width,height:849});
   const app=await page.locator('#app').boundingBox();assert.equal(app.x,0);assert.equal(app.y,0);assert.equal(app.width,width);assert.equal(app.y+app.height,849);
   const buttons=await page.locator('#rlfe-personal-nav button,#rlfe-resource-nav-host a,#rlfe-native-settings').all();
-  assert.equal(buttons.length,5);const sidebar=await page.locator('.a11y_feed_filter_list').boundingBox();for(const button of buttons){const b=await button.boundingBox();assert(b&&b.x>=sidebar.x&&b.x+b.width<=sidebar.x+sidebar.width&&b.y>=0&&b.y+b.height<=849,JSON.stringify(b));}assert.equal(await page.locator('#rlfe-native-settings').textContent(),'设置v16');const footer=await page.locator('#rlfe-native-settings').boundingBox();for(const item of buttons.slice(0,4)){const r=await item.boundingBox();assert(r.y+r.height<=footer.y);}assert.equal(await page.locator('#rlfe-native-settings-fallback').isVisible(),false);
+  assert.equal(buttons.length,5);const sidebar=await page.locator('.a11y_feed_filter_list').boundingBox();for(const button of buttons){const b=await button.boundingBox();assert(b&&b.x>=sidebar.x&&b.x+b.width<=sidebar.x+sidebar.width&&b.y>=0&&b.y+b.height<=849,JSON.stringify(b));}assert.equal(await page.locator('#rlfe-native-settings').textContent(),'设置v16.1');const footer=await page.locator('#rlfe-native-settings').boundingBox();for(const item of buttons.slice(0,4)){const r=await item.boundingBox();assert(r.y+r.height<=footer.y);}assert.equal(await page.locator('#rlfe-native-settings-fallback').isVisible(),false);
  }
  const trials=page.locator('#rlfe-personal-nav small.trial,#rlfe-resource-nav-host small.trial');assert.equal(await trials.count(),4);for(const badge of await trials.all()){assert.equal(await badge.textContent(),'（测试）');assert(await badge.isVisible());}
  assert.deepEqual(await page.evaluate(()=>{document.documentElement.style.setProperty('--rlfe-ui-font','serif');return [document.querySelector('#rlfe-native-settings'),...document.querySelector('#rlfe-personal-nav').shadowRoot.querySelectorAll('button'),...document.querySelector('#rlfe-resource-nav-host').shadowRoot.querySelectorAll('a')].map(e=>getComputedStyle(e).fontFamily);}),Array(5).fill('serif, sans-serif'));
@@ -121,6 +121,23 @@ try{
  await page.waitForFunction(()=>__RLFE_GROUP_BOARD_STATUS__?.().visible);
  assert.equal(await page.locator('#rlfe-group-board-host #counts').textContent(),'运行 1 · 完成 0 · 闲置 0');
  assert.equal(await page.evaluate(()=>__RLFE_USAGE_STATUS__().activeSession),'a'.repeat(32));
+ await page.evaluate(()=>{
+  window.dispatchEvent(new CustomEvent('rlfe:settings',{detail:{usageEnabled:true}}));
+  const d=fixture.projection,e=d.entries[0],checkedAt=new Date().toISOString(),resetsAt=new Date(Date.now()+3600000).toISOString();
+  e.runtime={tool:'claude-topic-pilot',harness:'Claude Code',model:'claude-opus-4-6',active:true};
+  d.personalQuota={tool:e.runtime.tool,tokens:{used:800000,limit:3000000,remaining:2200000},messages:{used:12,limit:100,remaining:88},timeZone:'Asia/Shanghai',checkedAt,resetsAt};
+  d.quota={status:'ready',checkedAt,windows:[{windowDurationMins:43200,remainingPercent:82,resetsAt}]};
+  fixture.emit('topics',d);
+ });
+ const bar=page.locator('#rlfe-usage-host');
+ await page.waitForFunction(()=>document.querySelector('#rlfe-usage-host')?.shadowRoot.getElementById('runtime').textContent.includes('Claude Code'));
+ assert.equal(await bar.locator('#runtime').textContent(),'Claude Code · claude-opus-4-6');
+ assert.match(await bar.locator('#quota').textContent(),/220 万 \/ 300 万 Token · 88 \/ 100 条/);
+ await bar.locator('#summary').click();assert.match(await bar.locator('#quotaDetail').textContent(),/已用 800,000/);
+ await page.evaluate(()=>{const d=fixture.projection;d.entries[0].runtime={tool:'codex',harness:'Codex',model:'gpt-test'};fixture.emit('topics',d);});
+ await page.waitForFunction(()=>document.querySelector('#rlfe-usage-host')?.shadowRoot.getElementById('quota').textContent.includes('剩余 82%'));
+ await page.evaluate(()=>{const d=fixture.projection;d.entries[0].runtime={tool:'claude-topic-pilot',harness:'Claude Code',model:'claude-opus-4-6'};d.personalQuota.resetsAt=new Date(Date.now()-1000).toISOString();fixture.emit('topics',d);});
+ await page.waitForFunction(()=>document.querySelector('#rlfe-usage-host')?.shadowRoot.getElementById('quota').textContent==='我的 Claude 额度 · 暂不可用');
  await page.locator('#rlfe-group-board-host #toggle').click();assert.equal(await page.locator('#rlfe-group-board-host .name').textContent(),'真实工作标题');
  await page.evaluate(()=>{fixture.projection.entries[0].status='waiting';fixture.projection.boards[0].topics[0].state='waiting';fixture.emit('topics',fixture.projection)});
  await page.waitForFunction(()=>document.querySelector('.rlfe-feed-status')?.textContent==='waiting');
