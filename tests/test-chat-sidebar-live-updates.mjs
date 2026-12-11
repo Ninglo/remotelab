@@ -76,14 +76,13 @@ const archive = new Node('archived-section');
 root.append(archive);
 const context = vm.createContext({
   console, Map, Set, Date, CSS: { escape: (value) => value }, sessionList: root,
-  activeSessionSpace: 'all', sessionListUsesFolders: () => true, getVisibleTopicOrganizer: () => null,
+  activeSessionSpace: 'all', getVisibleTopicOrganizer: () => null,
   getCurrentPersonFilter: () => '__all__', isFreeTopicView: () => false,
   requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
   getVisibleActiveSessions: () => records.filter((entry) => !entry.hidden && !entry.pinned && !entry.archived)
     .sort((a, b) => Date.parse(b.lastEventAt) - Date.parse(a.lastEventAt)),
   getVisiblePinnedSessions: () => records.filter((entry) => !entry.hidden && entry.pinned && !entry.archived),
   getSessionGroupInfo: (session) => ({ key: session.group, label: session.group }),
-  getSidebarSessionSourceKind: (session) => session.sourceId || 'web',
   getComparableSessionStateSignature: JSON.stringify,
   createActiveSessionItem: (session) => { createdRows += 1; return makeRow(session); },
   renderSessionSpaceSwitcher() {}, refocusActiveSessionRenameInput() {},
@@ -146,23 +145,15 @@ assert.equal(fullRenders, rendersBeforeSpaceFallback + 1,
 
 // Restore the normal switcher behavior after the forced fallback above.
 context.renderSessionSpaceSwitcher = () => {};
-const flat = new Node('topic-list-items');
-root.children = [];
-archive.parentNode = null;
-root.append(flat);
-root.append(archive);
-context.sessionListUsesFolders = () => false;
-for (const record of context.getVisibleActiveSessions()) flat.append(makeRow(record));
-const flatA = row('a');
-const rendersBeforeFlatUpdate = fullRenders;
-update('c', { group: 'M', lastEventAt: '2026-10-09T06:00:00Z' });
-frames.shift()();
-assert.equal(fullRenders, rendersBeforeFlatUpdate, 'a reclassification need not rebuild the flat list');
-assert.deepEqual(flat.children.map(node => node.dataset.sessionId), ['a', 'c'], 'flat order follows activity across projects');
-assert.equal(row('a'), flatA, 'unaffected flat row is retained');
+const rendersBeforeProjectChange = fullRenders;
 update('c', { sourceId: 'feishu' });
 frames.shift()();
-assert.equal(fullRenders, rendersBeforeFlatUpdate + 1, 'a source change moves the row into the Feishu disclosure');
+assert.equal(fullRenders, rendersBeforeProjectChange, 'a source badge change does not move a topic to another project');
+assert.equal(row('c').parentNode, groups.get('S').firstElementChild);
+assert.equal(row('a'), a, 'unrelated project rows are not replaced');
+update('c', { group: 'M' });
+frames.shift()();
+assert.equal(fullRenders, rendersBeforeProjectChange + 1, 'a new automatic project label reassigns the topic structurally');
 
 // Identity lookup must avoid copying the directory once per session, and a
 // refreshed directory must invalidate the index rather than retain old owners.

@@ -90,8 +90,7 @@ const context = vm.createContext({
     : active.filter((session) => session.groupFeed !== true && (scope === '__all__'
       || (scope === 'person_mine' ? session === personal : session === other))),
   renderGroupFeedSection: (sessions) => rendered.push(['group', sessions.map((s) => s.id)]),
-  renderFlatTopicList: (sessions) => rendered.push(['personal', sessions.map((s) => s.id)]),
-  renderProjectsView: (sessions) => rendered.push(['automations', sessions.map((s) => s.id)]),
+  renderProjectsView: (sessions) => rendered.push([scope === '__automations__' ? 'automations' : 'personal', sessions.map((s) => s.id)]),
   renderArchivedSection: () => rendered.push(['archive']),
   refocusActiveSessionRenameInput() {},
   switchTab() {},
@@ -113,7 +112,7 @@ const names = [
 vm.runInContext([
   'let lastMineSessionId = null;',
   ...names.map((name) => extractFunction(catalog, name)),
-  ...['isFreeTopicView', 'sessionListUsesFolders', 'syncSidebarTopicToolbar', 'renderSessionList'].map(name => extractFunction(list, name)),
+  ...['isFreeTopicView', 'syncSidebarTopicToolbar', 'renderSessionList'].map(name => extractFunction(list, name)),
 ].join('\n'), context);
 
 assert.equal(vm.runInContext('getSessionCountForPersonFilter("person_mine")', context), 1);

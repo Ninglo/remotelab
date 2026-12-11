@@ -1210,22 +1210,37 @@ body:not([data-app-view="sessions"]) .session-item.active {
 .topic-folder-edit .rl-icon { width: 14px; height: 14px; }
 .topic-folder-empty { padding: 5px 8px; color: var(--text-muted); font-size: 11px; }
 .topic-folder-dialog {
-  width: min(380px, calc(100% - 32px)); box-sizing: border-box;
-  border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+  position: fixed; inset: 0; margin: auto;
+  width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px);
+  border: 1px solid var(--border); border-radius: 12px; padding: 0;
+  overflow-y: auto;
   color: var(--text); background: var(--bg-secondary);
+  box-shadow: 0 18px 44px color-mix(in srgb, #000 18%, transparent);
 }
 .topic-folder-dialog::backdrop { background: var(--overlay-backdrop); }
-.topic-folder-dialog form { display: grid; gap: 12px; }
-.topic-folder-fields:not([hidden]) { display: grid; gap: 8px; }
-.topic-folder-hint { margin: 5px 0 0; font-size: 11px; color: var(--text-secondary); }
-.topic-folder-candidates { max-height: min(26vh, 210px); overflow: auto; margin-top: 6px; }
-.topic-folder-dialog .topic-folder-candidates label:not([hidden]) {
-  display: flex; align-items: center; gap: 7px; min-height: 28px;
+.topic-folder-dialog form {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 14px; padding: clamp(16px, 4vw, 24px);
 }
-.topic-folder-candidates label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topic-folder-dialog h2 { margin: 0; font-size: 16px; }
-.topic-folder-dialog label:not([hidden]) { display: grid; gap: 5px; font-size: 12px; }
-.topic-folder-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.topic-folder-fields:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.topic-folder-hint { margin: 5px 0 0; font-size: 11px; color: var(--text-secondary); }
+.topic-folder-candidates {
+  max-height: min(26dvh, 210px); overflow-y: auto; margin-top: 8px; padding: 4px 8px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+}
+.topic-folder-dialog .topic-folder-candidates label:not([hidden]) {
+  display: flex; align-items: center; gap: 8px; min-height: 30px;
+}
+.topic-folder-candidates input { flex: 0 0 auto; accent-color: var(--accent); }
+.topic-folder-candidates label span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topic-folder-dialog h2 { margin: 0; font-size: 18px; }
+.topic-folder-dialog label:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 12px; }
+.topic-folder-dialog .settings-inline-input { min-width: 0; max-width: 100%; }
+.topic-folder-actions {
+  display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
+  border-top: 1px solid var(--border); padding-top: 12px;
+}
+.topic-folder-actions button[type="submit"] { background: var(--accent); color: var(--bg); }
 .topic-folder-error { margin: 0; font-size: 12px; color: var(--text-secondary); }
 .folder-group-header {
   display: flex; align-items: center; gap: 5px; padding: 5px 8px;

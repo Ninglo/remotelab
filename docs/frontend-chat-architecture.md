@@ -92,7 +92,7 @@ models and efforts come from the server settings described in
 
 These should stay in render/UI code and should not leak into the shared shell state model:
 
-- Topics sidebar layout and folder disclosure are restored from browser-local preferences. `sidebar-ui.js` keeps personal folders, assignments and project-match rules under the signed-in Person ID. Creation and Organize apply rules only to visible, unassigned topics; returning a topic to Default stores an explicit override. `session-list-ui.js` presents only custom folders in the custom view, and only unfiled topics (including a source-based Feishu disclosure), pins and archives in Default. This projection never writes Session metadata, changes access, or moves files.
+- Topics sidebar layout and folder disclosure are restored from browser-local preferences. `sidebar-ui.js` keeps personal folders, assignments and project-match rules under the signed-in Person ID. Creation and Organize apply rules only to visible, unassigned topics; returning a topic to Default stores an explicit override. `session-list-ui.js` presents only custom folders in the custom view, and unfiled topics grouped by the automatic project label (with the existing directory fallback), pins and archives in Default. Source badges do not determine a topic's group. This projection never writes Session metadata, changes access, or moves files.
 - code-copy button state
 - lazy body hydration flags
 - local textarea sizing

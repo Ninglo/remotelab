@@ -68,9 +68,9 @@
   },
   {
     "id": "sidebar-topic-folders",
-    "description": "Browse unfiled topics in Default or empty-by-default personal folders in Custom; manually select or organize by existing projects without overwriting manual moves.",
+    "description": "Browse unfiled topics by automatic project label in Default or empty-by-default personal folders in Custom, with manual selection and project-based organizing.",
     "pass": true,
-    "verification_plan": "Real Chromium desktop/mobile switching, empty Custom view, manual creation, project fill, idempotent Organize and manual move protection, rename/removal, reload, sources and Feishu disclosure; targeted filtering and incremental updates."
+    "verification_plan": "Real Chromium desktop/mobile switching, empty Custom view, manual creation, project fill, idempotent Organize and manual move protection, rename/removal, reload, cross-source project grouping, project disclosure and modal viewport gutters; targeted filtering and incremental updates."
   },
   {
     "id": "chronological-session-list",

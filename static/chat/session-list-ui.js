@@ -33,7 +33,7 @@ function flushSessionSidebarUpdates() {
       if (revision !== sessionSidebarRenderRevision) return;
     }
     if (updates.length) {
-      if (sessionListUsesFolders()) reorderSessionSidebarGroups();
+      reorderSessionSidebarGroups();
       const previousSpace = activeSessionSpace;
       renderSessionSpaceSwitcher();
       // Classification can remove the last session in the selected Space.
@@ -73,9 +73,7 @@ function updateSessionSidebarRow(session, previous) {
     : filterTopicSidebarSessions(getVisibleActiveSessions(), free, organizer);
   const next = visible.find((entry) => entry.id === session.id);
   if (!row && !next) return;
-  const grouped = sessionListUsesFolders(scope) && !session.pinned;
-  const groupKeyFor = (entry) => session.pinned ? null : (grouped
-    ? getSidebarFolderInfo(entry, organizer).key : getFlatTopicGroupKey(entry));
+  const groupKeyFor = (entry) => session.pinned ? null : getSidebarFolderInfo(entry, free ? organizer : null).key;
   const groupKey = groupKeyFor(session);
   if (!row || !next || session.pinned !== previous.pinned || groupKey !== groupKeyFor(previous)) {
     renderSessionList();
@@ -95,10 +93,6 @@ function updateSessionSidebarRow(session, previous) {
     .filter((entry) => groupKeyFor(entry) === groupKey)
     .map((entry) => entry.id));
   refocusActiveSessionRenameInput();
-}
-
-function getFlatTopicGroupKey(session) {
-  return getSidebarSessionSourceKind(session) === "feishu" ? "source:feishu" : null;
 }
 
 function customTopicFolderInfo(id, name) {
@@ -140,7 +134,11 @@ function reorderSessionSidebarGroups() {
     .map((node) => [node.dataset.groupKey, node]));
   let cursor = [...nodes.values()][0] || null;
   if (!cursor) return;
-  for (const group of getSidebarProjectGroups(getVisibleActiveSessions(), getVisibleTopicOrganizer())) {
+  const scope = getCurrentPersonFilter();
+  const organizer = getVisibleTopicOrganizer(scope);
+  const free = isFreeTopicView(scope);
+  const visible = filterTopicSidebarSessions(getVisibleActiveSessions(), free, organizer);
+  for (const group of getSidebarProjectGroups(visible, free ? organizer : null)) {
     const node = nodes.get(group.key);
     if (!node) continue;
     if (node !== cursor) sessionList.insertBefore(node, cursor);
@@ -254,10 +252,6 @@ function isFreeTopicView(personScope) {
   return personScope !== GROUP_FEED_FILTER_VALUE && personScope !== "__automations__" && topicSidebarLayout === "folders";
 }
 
-function sessionListUsesFolders(personScope = getCurrentPersonFilter()) {
-  return personScope === "__automations__" || isFreeTopicView(personScope);
-}
-
 function syncSidebarTopicToolbar(personScope) {
   if (!sidebarTopicToolbar) return;
   sidebarTopicToolbar.hidden = personScope === GROUP_FEED_FILTER_VALUE || personScope === "__automations__";
@@ -312,8 +306,7 @@ function renderSessionList() {
       sessionList.appendChild(section);
     }
 
-    if (personScope === "__automations__") renderProjectsView(visibleSessions);
-    else renderFlatTopicList(visibleSessions, Boolean(organizer?.folders.size));
+    renderProjectsView(visibleSessions, null, Boolean(organizer?.folders.size));
 
     if (pinnedSessions.length === 0 && visibleSessions.length === 0) {
       const empty = renderTopicSidebarEmpty(activeSessions.length ? t("sidebar.defaultTopicsEmpty") : getFilteredSessionEmptyText());
@@ -385,24 +378,7 @@ function renderTopicSidebarEmpty(text) {
   return empty;
 }
 
-function renderFlatTopicList(sessions, canMove) {
-  const feishu = [];
-  const other = [];
-  for (const session of sessions) (getFlatTopicGroupKey(session) ? feishu : other).push(session);
-  if (feishu.length) {
-    const label = t("sidebar.filter.source.feishu");
-    renderSidebarTopicFolder({ key: "source:feishu", label, title: label, sessions: feishu }, "sidebarFeishuTopics", { canMove });
-  }
-  if (other.length) {
-    const items = document.createElement("div");
-    items.className = "topic-list-items";
-    for (const session of other) items.appendChild(createActiveSessionItem(session, { canMove }));
-    sessionList.appendChild(items);
-  }
-}
-
-function renderProjectsView(visibleSessions, organizer = null) {
-  const canMove = Boolean(organizer?.folders.size);
+function renderProjectsView(visibleSessions, organizer = null, canMove = Boolean(organizer?.folders.size)) {
   for (const [index, entry] of getSidebarProjectGroups(visibleSessions, organizer).entries()) {
     renderSidebarTopicFolder(entry, `sidebarFolderItems-${index}`, { canMove });
   }
@@ -429,11 +405,12 @@ function renderSidebarTopicFolder(entry, itemsId, { canMove = false } = {}) {
   const header = document.createElement("button");
   header.type = "button";
   header.className = "folder-group-header";
+  header.title = entry.title;
   header.setAttribute("aria-controls", items.id);
   header.setAttribute("aria-expanded", String(!items.hidden));
   header.innerHTML = `<span class="folder-chevron">${renderUiIcon("chevron-down")}</span>
     <span class="folder-symbol">${renderUiIcon("folder")}</span>
-    <span class="folder-name" title="${esc(entry.title)}">${esc(entry.label)}</span>
+    <span class="folder-name">${esc(entry.label)}</span>
     <span class="folder-count">${entry.sessions.length}</span>`;
   header.addEventListener("click", () => {
     items.hidden = !items.hidden;

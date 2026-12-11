@@ -46,7 +46,7 @@ try {
   const old = await create('Older frontend work', 'Product', 'feishu');
   const current = await create('Other work', 'Operations');
   const newFeishu = await create('Recent Feishu work', 'Research', 'feishu');
-  const latest = await create('Latest frontend work', 'Product');
+  const latest = await create(`Latest frontend work ${'very-long-title-'.repeat(20)}`, 'Product');
   const pin = await create('Pinned work', 'Operations', 'feishu');
   const archive = await create('Archived work', 'Product', 'feishu');
   await request(`/api/sessions/${pin}`, 'PATCH', { pinned: true });
@@ -54,7 +54,7 @@ try {
 
   browser = await chromium.launch({ headless: true, executablePath, args: ['--no-sandbox'] });
   const errors = [];
-  for (const viewport of [{ width: 1120, height: 820 }, { width: 390, height: 844 }]) {
+  for (const viewport of [{ width: 1120, height: 820 }, { width: 340, height: 600 }]) {
     const mobile = viewport.width < 768;
     const context = await browser.newContext({ viewport, locale: mobile ? 'zh-CN' : 'en-US', hasTouch: mobile,
       colorScheme: mobile ? 'dark' : 'light' });
@@ -69,34 +69,34 @@ try {
     const toolbar = page.locator('#sidebarTopicToolbar');
     const folders = toolbar.getByRole('button', { name: mobile ? '自由分组' : 'Custom folders', exact: true });
     const list = toolbar.getByRole('button', { name: mobile ? '默认分组' : 'Default', exact: true });
-    const flatRows = page.locator('.topic-list-items [data-session-id]');
-    const feishuHeader = page.locator('button[aria-controls="sidebarFeishuTopics"]');
-    const feishuRows = page.locator('#sidebarFeishuTopics [data-session-id]');
+    const project = name => page.locator(`[data-group-key="group:${name}"]`);
+    const projectRows = name => project(name).locator('[data-session-id]');
+    const productHeader = project('Product').locator('.folder-group-header');
     const groups = page.locator('[data-group-key^="custom:"]');
     const folder = name => groups.filter({ has: page.locator('.folder-name', { hasText: name }) });
     const row = id => page.locator(`#sessionList [data-session-id="${id}"]`);
     const ids = rows => rows.evaluateAll(elements => elements.map(row => row.dataset.sessionId));
     await page.goto(`${base}/?session=${current}&tab=sessions`);
     await openSidebar();
-    await flatRows.first().waitFor();
+    await productHeader.waitFor();
     assert.equal(await list.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#createTopicFolderBtn').isVisible(), false);
-    assert.deepEqual(await ids(flatRows), [latest, current]);
-    assert.deepEqual(await ids(feishuRows), [newFeishu, old]);
-    assert.equal(await feishuHeader.locator('.folder-name').textContent(), mobile ? '飞书' : 'Feishu');
-    assert.equal(await feishuHeader.locator('.folder-count').textContent(), '2');
-    if (mobile) await feishuHeader.tap();
-    else await feishuHeader.press('Space');
-    assert.equal(await feishuHeader.getAttribute('aria-expanded'), 'false');
-    assert.equal(await feishuRows.first().isVisible(), false);
-    assert.ok(await flatRows.first().isVisible());
+    assert.deepEqual(await ids(projectRows('Product')), [latest, old], 'same project combines Web and Feishu');
+    assert.deepEqual(await ids(projectRows('Research')), [newFeishu], 'Feishu topics are not bucketed together by source');
+    assert.deepEqual(await ids(projectRows('Operations')), [current]);
+    assert.equal(await productHeader.locator('.folder-count').textContent(), '2');
+    if (mobile) await productHeader.tap();
+    else await productHeader.press('Space');
+    assert.equal(await productHeader.getAttribute('aria-expanded'), 'false');
+    assert.equal(await projectRows('Product').first().isVisible(), false);
+    assert.ok(await projectRows('Research').first().isVisible());
     assert.ok(await page.locator(`.pinned-section [data-session-id="${pin}"]`).isVisible());
     await page.reload();
     await openSidebar();
-    await feishuHeader.waitFor();
-    assert.equal(await feishuHeader.getAttribute('aria-expanded'), 'false');
-    await feishuHeader.click();
-    assert.ok(await feishuRows.first().isVisible());
+    await productHeader.waitFor();
+    assert.equal(await productHeader.getAttribute('aria-expanded'), 'false');
+    await productHeader.click();
+    assert.ok(await projectRows('Product').first().isVisible());
     const sourceBadge = page.locator(`[data-session-id="${old}"] .session-source-badge`);
     assert.equal(await sourceBadge.textContent(), mobile ? '飞书' : 'Feishu');
     assert.equal(await page.locator('#headerTasksBtn, #tabTasks, #myCodexButton').count(), 0);
@@ -111,6 +111,21 @@ try {
     const save = dialog.locator('button[type="submit"]');
     const createFolder = page.locator('#createTopicFolderBtn');
     await createFolder.click();
+    const geometry = await dialog.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const contents = element.querySelector('#topicFolderTitle').getBoundingClientRect();
+      const candidates = element.querySelector('#topicFolderCandidates');
+      return { left: bounds.left, right: innerWidth - bounds.right, top: bounds.top,
+        bottom: innerHeight - bounds.bottom, padding: contents.left - bounds.left,
+        horizontalOverflow: element.scrollWidth - element.clientWidth,
+        candidateOverflow: candidates.scrollWidth - candidates.clientWidth };
+    });
+    assert.ok(geometry.left >= 15 && geometry.right >= 15 && geometry.top >= 15 && geometry.bottom >= 15,
+      `dialog should have viewport gutters: ${JSON.stringify(geometry)}`);
+    assert.ok(Math.abs(geometry.left - geometry.right) <= 2 && geometry.padding >= 16,
+      `dialog should be centered with internal padding: ${JSON.stringify(geometry)}`);
+    assert.equal(geometry.horizontalOverflow, 0);
+    assert.equal(geometry.candidateOverflow, 0);
     await save.click();
     assert.ok(await page.locator('#topicFolderError').isVisible());
     await page.locator('#topicFolderName').fill('Hand picked');
@@ -119,8 +134,9 @@ try {
     await save.click();
     assert.deepEqual(await ids(folder('Hand picked').locator('[data-session-id]')), [old]);
     await list.click();
-    assert.deepEqual(await ids(feishuRows), [newFeishu]);
-    assert.deepEqual(await ids(flatRows), [latest, current]);
+    assert.deepEqual(await ids(projectRows('Research')), [newFeishu]);
+    assert.deepEqual(await ids(projectRows('Product')), [latest]);
+    assert.deepEqual(await ids(projectRows('Operations')), [current]);
     await row(current).locator('.move-to-folder').click();
     await page.locator('#topicFolderDestination').selectOption({ label: 'Hand picked' });
     await save.click();
@@ -141,7 +157,7 @@ try {
     await request(`/api/sessions/${newFeishu}`, 'PATCH', { group: 'Product' });
     await page.reload();
     await openSidebar();
-    await feishuHeader.waitFor();
+    await productHeader.waitFor();
     await folders.click();
     await page.locator('#organizeTopicFoldersBtn').click();
     assert.deepEqual(await ids(folder('Project inbox').locator('[data-session-id]')), [newFeishu]);
@@ -160,7 +176,7 @@ try {
     await page.locator('#removeTopicFolderBtn').click();
     assert.equal(await folder('Renamed inbox').count(), 0);
     await list.click();
-    assert.ok((await ids(feishuRows)).includes(old));
+    assert.ok((await ids(projectRows('Product'))).includes(old));
     assert.equal(sessionWrites, 0, 'layout and organization do not write Session metadata');
     await row(latest).click();
     await page.waitForURL(url => url.searchParams.get('session') === latest);
@@ -177,7 +193,7 @@ try {
     await request(`/api/sessions/${newFeishu}`, 'PATCH', { group: 'Research' });
   }
   assert.deepEqual(errors, []);
-  console.log('Verified in desktop and mobile Chromium: empty custom view, Feishu disclosure, manual and project additions, Move both ways and between folders, Organize and manual overrides, reload, rename/remove, pins/archive and Settings → Monitor.');
+  console.log('Verified in desktop and mobile Chromium: empty custom view, cross-source project disclosure, centered dialog without horizontal overflow, manual and project additions, Move both ways and between folders, Organize and manual overrides, reload, rename/remove, pins/archive and Settings → Monitor.');
 } finally {
   await browser?.close();
   if (server.exitCode === null && server.signalCode === null) {
