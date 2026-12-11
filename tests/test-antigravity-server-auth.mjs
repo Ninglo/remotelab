@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -10,16 +10,20 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const a = 'person_fixture_a', b = 'person_fixture_b';
 const fixture = `#!/usr/bin/python3
-import os, sys, secrets, time
+import os, sys, secrets, time, json
 from pathlib import Path
 from urllib.parse import urlencode
 file = Path.home()/'.gemini/antigravity-cli/antigravity-oauth-token'
-if sys.argv[1:] == ['usage']:
+if sys.argv[1:2] == ['usage']:
     error_file = Path(__file__).with_name('usage-stderr')
     if error_file.is_file():
         print(error_file.read_text(), file=sys.stderr)
         sys.exit(1)
-    sys.exit(0 if file.read_text().startswith('fixture-token') else 1)
+    token = file.read_text()
+    if not token.startswith('fixture-token'): sys.exit(1)
+    if '--json' in sys.argv:
+        print(json.dumps(dict(status='SUCCESS', command=dict(name='usage', data=dict(groups=[dict(name='Gemini Models', buckets=[dict(name='Five Hour Limit Remaining', remaining_fraction=0.75 if token.endswith('a') else 0.25, reset_time='2026-12-11T13:31:20Z', private=token)])])))))
+    sys.exit(0)
 print('Select login method:\\n> 1. Google OAuth', flush=True)
 input()
 url = 'https://accounts.google.com/o/oauth2/auth?' + urlencode(dict(response_type='code', code_challenge_method='S256', redirect_uri='https://antigravity.google/oauth-callback', state=secrets.token_hex(10), code_challenge='challenge'))
@@ -37,8 +41,9 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const home = await mkdtemp(join(tmpdir(), 'agy-server-test-'));
   setIsolatedTestHome(home);
   t.after(() => rm(home, { recursive: true, force: true }));
-  const { createServerAntigravityAuth, createServerAntigravityRouting, PUBLIC_ANTIGRAVITY_SLOT, antigravityProfileEnv, serverAntigravityEnabled }
-    = await import('../chat/antigravity-server-auth.mjs');
+  const { createServerAntigravityAuth, antigravityProfileEnv, serverAntigravityEnabled } = await import('../chat/antigravity-server-auth.mjs');
+  const { createPublicAntigravityAccounts, createServerAntigravityRouting, PUBLIC_ANTIGRAVITY_SLOT, parseAntigravityPublicUsage }
+    = await import('../chat/antigravity-public-accounts.mjs');
   assert.equal(serverAntigravityEnabled(a), true, 'standard browser login needs no instance flag');
   assert.equal(serverAntigravityEnabled('person_system'), false);
   const { handleAntigravityServerAuth, publicAntigravityBindingAccess } = await import('../chat/router-antigravity-server-auth.mjs');
@@ -49,8 +54,9 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const enabled = id => id === a || id === b;
   const create = () => createServerAntigravityAuth({ root, resolveCommand: () => command, allowed: enabled });
   const manager = create();
-  const shared = createServerAntigravityAuth({ root: join(home, 'shared'), resolveCommand: () => command,
-    allowed: id => id === PUBLIC_ANTIGRAVITY_SLOT });
+  const sharedRoot = join(home, 'shared');
+  const publicAccounts = () => createPublicAntigravityAccounts({ root: sharedRoot, resolveCommand: () => command });
+  const shared = publicAccounts();
   const routing = createServerAntigravityRouting({ personal: manager, shared });
   const server = http.createServer((req, res) => {
     const authSession = req.headers['x-fixture-id'] ? { personId: req.headers['x-fixture-id'], authKind: req.headers['x-fixture-kind'] } : null;
@@ -62,7 +68,7 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(async () => { await Promise.all([manager.cancel(a), manager.cancel(b), shared.cancel(PUBLIC_ANTIGRAVITY_SLOT, a)]);
+  t.after(async () => { await Promise.all([manager.cancel(a), manager.cancel(b)]);
     await new Promise(resolve => server.close(resolve)); });
   const call = async (id, action, body, extra = {}) => {
     const resp = await fetch('http://127.0.0.1:' + server.address().port + '/api/antigravity-server-auth/' + action, {
@@ -150,20 +156,44 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal((await call(a, 'public/start', {}, { authorization: 'Bearer fixture' })).code, 403);
   assert.equal((await call(a, 'public/start', {}, { 'sec-fetch-site': 'cross-site' })).code, 403);
   await rm(join(home, 'usage-stderr'));
-  assert.equal((await call(a, 'public/start', {})).code, 200, 'a designated non-admin can start login');
+  const { randomUUID } = await import('node:crypto');
+  const legacy = randomUUID();
+  const legacyDir = join(sharedRoot, PUBLIC_ANTIGRAVITY_SLOT);
+  const legacyHome = join(legacyDir, `profile-${legacy}`);
+  const tokenPath = '.gemini/antigravity-cli/antigravity-oauth-token';
+  await mkdir(dirname(join(legacyHome, tokenPath)), { recursive: true });
+  await writeFile(join(legacyHome, tokenPath), 'fixture-token-a');
+  await writeFile(join(legacyDir, 'binding.json'), JSON.stringify({ revision: legacy }));
+  const publicRev = 'public:' + legacy;
+  assert.equal(await routing.revisionFor(a, feishu), publicRev, 'legacy binding stays active without rewriting it');
+  assert.equal((await call(a, 'public/start', { label: 'Account 2' })).code, 200, 'a designated non-admin can append');
   const designatedState = await wait(a, d => d.login?.url, true);
   assert.equal(designatedState.canDisconnect, false);
-  assert.deepEqual((await call(b, 'public/status')).data, { bound: false, canManage: false, canDisconnect: false });
+  const ordinary = (await call(b, 'public/status')).data;
+  assert.equal(ordinary.accounts.length, 1);
+  assert.equal(ordinary.login, undefined);
+  assert.equal(ordinary.canManage, false);
   const otherAdmin = (await call(b, 'public/status', undefined, admin)).data;
-  assert.equal(otherAdmin.login, null, 'another administrator cannot see the OAuth link');
+  assert.equal(otherAdmin.login, undefined, 'another administrator cannot see the OAuth link');
   assert.equal(otherAdmin.occupied, true);
   assert.equal((await call(b, 'public/submit', { code: 'fixture-code-b' }, admin)).code, 409);
   assert.equal((await call(b, 'public/cancel', {}, admin)).code, 409);
-  assert.equal((await call(a, 'public/submit', { code: 'fixture-code-a' })).code, 200);
-  await wait(a, d => !d.login && d.bound, true);
-  const publicRev = await routing.revisionFor(a, feishu);
-  assert.match(publicRev, /^public:/);
-  assert.equal(await routing.revisionFor(a, { ...feishu, recordUserMessage: false }), publicRev, 'already-observed Feishu messages are still human requests');
+  assert.equal((await call(a, 'public/submit', { code: 'fixture-code-b' })).code, 200);
+  const ready = await wait(a, d => !d.login && d.accounts?.length === 2 && d.accounts.every(row => row.usage.checkedAt), true);
+  assert.deepEqual(ready.accounts.map(row => [row.label, row.usage.state, row.usage.quotas[0].remaining]),
+    [['原有公用号', 'available', 0.75], ['Account 2', 'available', 0.25]]);
+  assert.equal(ready.accounts[1].usage.quotas[0].resetAt, Date.parse('2026-12-11T13:31:20Z'));
+  assert(!JSON.stringify(ready).includes('fixture-token'));
+  assert.equal(parseAntigravityPublicUsage('{"status":"ERROR"}'), null);
+  const active = await publicAccounts().accounts();
+  const second = active[1], secondRev = `public:${second.id}:${second.revision}`;
+  const secondBody = { accountId: second.id, revision: second.revision };
+  assert.equal(await routing.revisionFor(a, { ...feishu, recordUserMessage: false }, { previousRevision: publicRev }), publicRev,
+    'already-observed Feishu messages remain human requests and old conversations keep the old login');
+  assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), secondRev);
+  const newAssignments = await Promise.all(Array.from({ length: 30 }, (_, i) => routing.revisionFor(a, feishu, { sessionId: 'topic-' + i })));
+  assert.deepEqual(new Set(newAssignments), new Set([publicRev, secondRev]));
+  assert.equal(await readFile(join(await routing.requireHome(a, secondRev), tokenPath), 'utf8'), 'fixture-token-b');
   assert.equal(await routing.revisionFor(a, { ...feishu, sourceContext: { connector: 'feishu', sender: { senderType: 'app' } } }), '');
   const publicHome = await routing.requireHome(a, publicRev);
   assert.equal(await readFile(join(publicHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'utf8'), 'fixture-token-a');
@@ -174,14 +204,21 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal(await routing.revisionFor(a, {}), '');
   assert.equal(await routing.revisionFor('', feishu), '');
   assert(!canForwardNativeRequest(request('next', a, publicRev), request('prev', a, revA)));
-  await call(a, 'public/start', {});
+  assert.equal((await call(a, 'public/start', { label: 'Account 2' })).code, 409);
+  assert.equal((await call(a, 'public/start', { label: 'not-a-team-label@example.test' })).code, 400);
+  await call(a, 'public/start', secondBody);
   await wait(a, d => d.login?.url, true);
   await call(a, 'public/submit', { code: 'fixture-unusable' });
   await wait(a, d => !d.login && d.error, true);
-  assert.equal(await routing.revisionFor(a, feishu), publicRev, 'failed rebind never changes the active shared credential');
-  assert.deepEqual((await call(b, 'public/status')).data, { bound: true, canManage: false, canDisconnect: false });
-  assert.equal((await call(a, 'public/disconnect', {})).code, 403, 'only an administrator may disconnect');
-  assert.equal((await call(b, 'public/disconnect', {}, admin)).data.bound, false);
+  assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), secondRev, 'failed renewal keeps the existing profile');
+  assert.equal((await call(b, 'public/status')).data.error, undefined);
+  assert.equal((await call(a, 'public/disconnect', secondBody)).code, 403, 'only an administrator may disconnect');
+  assert.equal((await call(b, 'public/disconnect', { ...secondBody, revision: legacy }, admin)).code, 409);
+  assert.equal((await call(b, 'public/disconnect', secondBody, admin)).data.accounts.length, 1);
+  await assert.rejects(routing.requireHome(a, secondRev), /已变化/);
+  assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), publicRev);
+  const legacyBody = { accountId: PUBLIC_ANTIGRAVITY_SLOT, revision: legacy };
+  assert.equal((await call(b, 'public/disconnect', legacyBody, admin)).data.bound, false);
   assert.equal(await routing.revisionFor(a, feishu), '');
   await assert.rejects(routing.requireHome(a, publicRev), /已变化/);
   assert.equal(await routing.revisionFor(b, feishu), revB);

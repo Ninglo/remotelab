@@ -92,7 +92,7 @@ try {
   await call('a', '/api/personal-codex/status', undefined, 403);
   if (process.platform === 'linux') {
     const publicAgy = '/api/antigravity-server-auth/public/';
-    const readOnly = { bound: false, canManage: false, canDisconnect: false };
+    const readOnly = { bound: false, accounts: [], canManage: false, canDisconnect: false };
     assert.deepEqual(await call('a', publicAgy + 'status'), readOnly);
     const binder = await call('b', publicAgy + 'status');
     assert.equal(binder.canManage, true);

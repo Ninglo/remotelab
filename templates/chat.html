@@ -510,11 +510,15 @@
                 <details class="settings-fold settings-account-public" data-account-public="google">
                   <summary data-i18n="settings.accounts.shared">Public</summary>
                   <section class="settings-group" id="settings-public-antigravity" hidden>
-                    <h3>SG Antigravity · 飞书公用</h3>
-                    <p>飞书 /agy-h、/agy-c、/agy-n 优先使用发起人自己的绑定；未绑定的人共用此 Google 账号的额度。与 /agy-us 无关。管理员和获授权人员可绑定，只有管理员可解绑。</p>
+                    <h3>SG Antigravity · 飞书公用账号</h3>
+                    <p>飞书 /agy-h、/agy-c、/agy-n 优先使用发起人的个人绑定，否则按话题使用一个公用号。与 /agy-us 无关。管理员和获授权人员可绑定，只有管理员可移出。</p>
                     <p id="agyPublicStatus" role="status"></p>
-                    <button id="agyPublicStart" type="button" class="settings-app-btn" hidden>绑定飞书公用号</button>
-                    <button id="agyPublicDisconnect" type="button" class="settings-app-btn" hidden>解除公用绑定</button>
+                    <div id="agyPublicAccounts"></div>
+                    <button id="agyPublicRefresh" type="button" class="settings-app-btn">刷新状态</button>
+                    <form id="agyPublicAdd" autocomplete="off" hidden>
+                      <label>团队备注 <input id="agyPublicLabel" type="text" maxlength="40" placeholder="例如：团队账号 2（不要填邮箱）" required></label>
+                      <button class="settings-app-btn" type="submit">新增公用账号</button>
+                    </form>
                     <button id="agyPublicCancel" type="button" class="settings-app-btn" hidden>取消授权</button>
                     <form id="agyPublicForm" autocomplete="off" hidden>
                       <p><a id="agyPublicLink" target="_blank" rel="noopener noreferrer">在 Google 授权</a>。请选择团队公用账号，把授权码贴在下面，请勿发到飞书。验证成功后启用新账号。</p>

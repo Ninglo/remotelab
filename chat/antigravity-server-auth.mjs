@@ -13,12 +13,12 @@ import { createKeyedTaskQueue } from './fs-utils.mjs';
 
 const LOGIN_TTL = 300_000;
 const codePattern = /^[A-Za-z0-9_./~+-]{8,2048}$/;
-const revisionPattern = /^[a-f0-9-]{36}$/;
+export const antigravityRevisionPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const worker = fileURLToPath(new URL('../scripts/antigravity-ssh-login.py', import.meta.url));
 const runFile = promisify(execFile);
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
-function usageFailure(error) {
+export function antigravityUsageFailure(error) {
   const stderr = typeof error.stderr === 'string' ? error.stderr.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') : '';
   // Extract only known diagnostics. Never log CLI output, exception messages or OAuth data.
   const http = stderr.match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+(?:status|error))?(?:\s+code)?|status\s+code|response\s+status)\s*[:=]?\s*([45]\d{2})\b/i)?.[1];
@@ -58,7 +58,13 @@ export function antigravityProfileEnv(home) {
     XDG_DATA_HOME: join(home, 'data'), XDG_STATE_HOME: join(home, 'state') };
 }
 
+export const runAntigravityUsage = (command, home) => runFile(command, ['usage', '--json'], {
+  cwd: home, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home) },
+  timeout: 20_000, maxBuffer: 131_072,
+});
+
 export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-antigravity'), startWorker = spawn, bindingLabel = '个人',
+  bindingPath = (_id, directory) => join(directory, 'binding.json'),
   resolveCommand = () => resolveToolCommandPathAsync('agy'), allowed = serverAntigravityEnabled,
   checkUsage = async (command, cwd, env) => {
     await runFile(command, ['usage'], { cwd, env, timeout: 20_000, maxBuffer: 131_072 });
@@ -70,11 +76,11 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     if (!allowed(id) || !validSourcePerson(id)) throw fail('当前账号未开放服务器 Antigravity 绑定。', 403);
     return join(root, id);
   };
-  const pointer = id => join(personDir(id), 'binding.json');
+  const pointer = id => bindingPath(id, personDir(id));
   const readBinding = async id => {
     const saved = await readRecord(pointer(id));
-    if (saved !== null && !revisionPattern.test(saved?.revision || '')) throw new Error('Antigravity 绑定记录无效。');
-    return saved?.revision || '';
+    if (saved !== null && !antigravityRevisionPattern.test(saved?.revision || '')) throw new Error('Antigravity 绑定记录无效。');
+    return saved;
   };
   const profile = (id, rev) => join(personDir(id), `profile-${rev}`);
   const token = home => join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
@@ -89,9 +95,9 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     job.child.stdin.end();
   }
   async function status(id, actor = id) {
-    const revision = await readBinding(id);
+    const binding = await readBinding(id);
     const job = jobs.get(id);
-    return { bound: Boolean(revision), login: job && job.actor === actor ? { phase: job.submitted ? 'verifying' : job.url ? 'authorize' : 'starting',
+    return { bound: Boolean(binding), login: job && job.actor === actor ? { phase: job.submitted ? 'verifying' : job.url ? 'authorize' : 'starting',
       url: job.submitted ? '' : job.url, expiresAt: job.expiresAt } : null, ...(job && job.actor !== actor ? { occupied: true } : {}), error: failures.get(id) || '' };
   }
   function actorJob(id, actor) {
@@ -114,16 +120,17 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       try { await checkUsage(job.command, job.home, job.env); }
       catch (error) {
         const reference = job.revision.slice(-12);
-        const { eligibility, ...diagnostic } = usageFailure(error);
+        const { eligibility, ...diagnostic } = antigravityUsageFailure(error);
         console.warn('[antigravity-usage] %s', JSON.stringify({ reference, ...diagnostic }));
         const message = eligibility ? 'Google 账号未通过 Antigravity 资格校验。'
           : 'Google 已返回授权，但 SG 未能通过 agy usage 验证。请检查账号和服务器连接。';
         throw fail(`${message}（诊断编号：${reference}）`);
       }
       const old = await readBinding(id);
-      await writeDurableJson(pointer(id), { revision: job.revision });
+      const label = job.label ?? old?.label;
+      await writeDurableJson(pointer(id), { revision: job.revision, ...(label ? { label } : {}) });
       committed = true;
-      if (old) await removeToken(profile(id, old));
+      if (old) await removeToken(profile(id, old.revision));
     } catch (error) {
       failures.set(id, error.status ? error.message : '无法完成 Antigravity 绑定，请重试。');
     } finally {
@@ -134,8 +141,13 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
   }
   const locked = fn => (id, ...args) => serial(id, () => fn(id, ...args));
   return {
-    status: locked(status),
-    start: locked(async (id, actor = id) => {
+    status,
+    takeFailure(id) {
+      const message = failures.get(id) || '';
+      failures.delete(id);
+      return message;
+    },
+    start: locked(async (id, actor = id, label) => {
       if (actorJob(id, actor)) return status(id, actor);
       const directory = personDir(id);
       const command = await resolveCommand();
@@ -147,7 +159,7 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color',
         SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22', ...antigravityProfileEnv(home) };
       const child = startWorker('/usr/bin/python3', ['-I', worker, command], { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
-      const job = { actor, revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + LOGIN_TTL,
+      const job = { actor, label, revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + LOGIN_TTL,
         controller: new AbortController() };
       jobs.set(id, job);
       failures.delete(id);
@@ -182,57 +194,28 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       return status(id, actor);
     }),
     disconnect: locked(async (id, actor = id) => {
-      const revision = await readBinding(id);
+      const binding = await readBinding(id);
       stop(actorJob(id, actor));
-      if (revision) {
-        await removeToken(profile(id, revision));
+      if (binding) {
+        await removeToken(profile(id, binding.revision));
         await rm(pointer(id), { force: true });
       }
       failures.delete(id);
       return status(id, actor);
     }),
-    async getRevision(id) { return allowed(id) ? readBinding(id) : ''; },
+    async getBinding(id) { return allowed(id) ? readBinding(id) : null; },
+    async getRevision(id) { return allowed(id) ? (await readBinding(id))?.revision || '' : ''; },
     async requireHome(id, expected) {
-      if (!revisionPattern.test(expected || '') || !allowed(id) || await readBinding(id) !== expected) {
+      if (!antigravityRevisionPattern.test(expected || '') || !allowed(id) || (await readBinding(id))?.revision !== expected) {
         throw fail(`这条请求使用的${bindingLabel} Antigravity 绑定已变化，请重新发送。`);
       }
       const home = profile(id, expected);
       const credential = await lstat(token(home)).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
-      if (!credential?.isFile() || !credential.size) throw fail(`${bindingLabel} Antigravity 授权已失效，请在设置页重新绑定。`);
+      if (!credential?.isFile() || !credential.size) {
+        throw Object.assign(fail(`${bindingLabel} Antigravity 授权已失效，请在设置页重新绑定。`), { code: 'AGY_CREDENTIAL_MISSING' });
+      }
       return home;
     },
   };
 }
 export const antigravityServerAuth = createServerAntigravityAuth();
-// Internal singleton key; never accepted from the browser or used as a Person.
-export const PUBLIC_ANTIGRAVITY_SLOT = 'person_agy_public_sg';
-export const publicAntigravityServerAuth = createServerAntigravityAuth({
-  root: join(CONFIG_DIR, 'server-antigravity-public'), bindingLabel: 'SG 公用',
-  allowed: id => process.platform === 'linux' && id === PUBLIC_ANTIGRAVITY_SLOT,
-});
-const publicRevisionPrefix = 'public:';
-
-export function createServerAntigravityRouting({ personal = antigravityServerAuth, shared = publicAntigravityServerAuth } = {}) {
-  return {
-    async revisionFor(personId, options) {
-      const humanFeishu = options.feishuConnectorAuthenticated === true && options.sourceContext?.connector === 'feishu'
-        && options.sourceContext.sender?.senderType === 'user';
-      if (!serverAntigravityEnabled(personId) || options.internalOperation || options.scheduleId || options.triggerId
-          || (options.recordUserMessage === false && !humanFeishu)
-          || options.automationAttribution || options.workReference || options.confirmedHandoff) return '';
-      const own = await personal.getRevision(personId);
-      if (own) return own;
-      if (!humanFeishu) return '';
-      const rev = await shared.getRevision(PUBLIC_ANTIGRAVITY_SLOT);
-      return rev ? publicRevisionPrefix + rev : '';
-    },
-    requireHome(personId, revision) {
-      if (!serverAntigravityEnabled(personId)) throw fail('需要已验证的 Antigravity 请求人。');
-      if (revision.startsWith(publicRevisionPrefix)) {
-        return shared.requireHome(PUBLIC_ANTIGRAVITY_SLOT, revision.slice(publicRevisionPrefix.length));
-      }
-      return personal.requireHome(personId, revision);
-    },
-  };
-}
-export const serverAntigravityRouting = createServerAntigravityRouting();

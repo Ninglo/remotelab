@@ -1,33 +1,82 @@
 (() => {
-  function mount(id, fieldPrefix, isPublic = false) {
-    const panel = document.getElementById(id);
+  const field = id => document.getElementById(id);
+  const text = (tag, value) => { const el = document.createElement(tag); el.textContent = value; return el; };
+  const phaseText = { starting: '正在取得 Google 授权链接…', authorize: '等待你在 Google 授权', verifying: '正在验证 SG 上的账号…' };
+  const usageText = { available: '可用', reauthorize: '需要重新授权', ineligible: '未通过 Antigravity 资格校验', unknown: '状态未知' };
+  const quotaText = { 'Gemini Models': 'Gemini 模型', 'Claude and GPT models': 'Claude / GPT 模型',
+    'Weekly Limit Remaining': '周额度', 'Five Hour Limit Remaining': '5 小时额度' };
+  const quotaLabel = key => Object.hasOwn(quotaText, key) ? quotaText[key] : key;
+  const clock = value => new Date(value).toLocaleString();
+
+  function mount(id, prefix, isPublic = false) {
+    const panel = field(id);
     if (!panel) return null;
-    const field = name => document.getElementById(fieldPrefix + name);
-    const [status, start, cancel, disconnect, form, link, code] = ['Status', 'Start', 'Cancel', 'Disconnect', 'Form', 'Link', 'Code'].map(field);
+    const get = name => field(prefix + name);
+    const [status, cancel, form, link, code] = ['Status', 'Cancel', 'Form', 'Link', 'Code'].map(get);
+    const [start, disconnect, list, add, label, refresh] = ['Start', 'Disconnect', 'Accounts', 'Add', 'Label', 'Refresh'].map(get);
     const endpoint = '/api/antigravity-server-auth/' + (isPublic ? 'public/' : '');
-    let busy = false, timer;
+    let busy = false, timer, lastRows;
+    const visible = () => !panel.hidden && !document.hidden && panel.getClientRects().length > 0;
+    function renderAccounts(data, actionsAvailable) {
+      const rows = data.accounts || [];
+      const key = JSON.stringify([rows, data.canManage, data.canDisconnect, actionsAvailable]);
+      if (key === lastRows) return;
+      lastRows = key;
+      const nodes = rows.map(({ id: accountId, revision, label: name, usage }) => {
+        const row = document.createElement('section');
+        const state = usage.checkedAt != null ? usageText[usage.state] : '尚未检查';
+        const checked = usage.checkedAt != null ? ` · 检查于 ${clock(usage.checkedAt)}` : '';
+        const progress = usage.refreshing ? ' · 正在刷新' : '';
+        row.append(text('h4', name), text('p', `${state}${checked}${progress}`));
+        if (usage.quotas.length) {
+          const quotas = document.createElement('ul');
+          for (const { group, name: window, remaining, resetAt } of usage.quotas) {
+            const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 }).format(remaining);
+            quotas.append(text('li', `${quotaLabel(group)} · ${quotaLabel(window)}：剩余 ${percent}${resetAt ? ` · ${clock(resetAt)} 重置` : ''}`));
+          }
+          row.append(quotas);
+        } else if (usage.state === 'available') row.append(text('p', 'Google 暂未返回额度。'));
+        const body = { accountId, revision };
+        function button(name, handler) {
+          const el = text('button', name);
+          el.type = 'button'; el.className = 'settings-app-btn'; el.addEventListener('click', handler);
+          row.append(el);
+        }
+        if (data.canManage && actionsAvailable) button('重新授权', () => {
+          if (window.confirm(`为「${name}」重新授权？请在 Google 选择同一个账号。要绑定另一个账号，请用「新增公用账号」。`)) void update('start', body);
+        });
+        if (data.canDisconnect && actionsAvailable) button('移出', () => {
+          if (window.confirm(`移出「${name}」？后续飞书请求将不再使用此账号，其他公用号不受影响。`)) void update('disconnect', body);
+        });
+        return row;
+      });
+      list.replaceChildren(...nodes);
+    }
     function render(data) {
       const login = data.login;
       const manageable = !isPublic || data.canManage === true;
+      const actionsAvailable = !login && !data.occupied;
       const fallback = isPublic
-        ? data.bound ? 'SG 飞书公用号已启用' : '尚未绑定公用号 · 继续沿用原有 SG 登录'
+        ? data.bound ? `已绑定 ${data.accounts.length} 个公用账号 · 页面打开时每分钟检查` : '尚未绑定公用号 · 飞书继续沿用原有 SG 登录'
         : data.bound ? '已绑定 · 选择 Antigravity 即可使用' : '未绑定';
-      status.textContent = (data.occupied ? '另一位有绑定权限的人员正在授权' : '') || data.error
-        || ({ starting: '正在取得 Google 授权链接…', authorize: '等待你在 Google 授权', verifying: '正在验证 SG 上的账号…' })[login?.phase]
-        || fallback;
-      start.textContent = isPublic
-        ? data.bound ? '更换飞书公用号' : '绑定飞书公用号'
-        : data.bound ? '重新绑定 Google 账号' : '绑定 Google 账号';
-      start.hidden = !manageable || Boolean(login || data.occupied);
-      disconnect.hidden = (isPublic && data.canDisconnect !== true) || !data.bound || Boolean(login || data.occupied);
+      status.textContent = (data.occupied ? '另一位有绑定权限的人员正在授权' : '') || data.error || phaseText[login?.phase] || fallback;
+      if (isPublic) {
+        add.hidden = !manageable || !actionsAvailable;
+        renderAccounts(data, actionsAvailable);
+      } else {
+        start.textContent = data.bound ? '重新绑定 Google 账号' : '绑定 Google 账号';
+        start.hidden = !actionsAvailable;
+        disconnect.hidden = !data.bound || !actionsAvailable;
+      }
       cancel.hidden = !manageable || !login || login.phase === 'verifying';
       form.hidden = !manageable || login?.phase !== 'authorize' || !login.url;
       if (form.hidden) link.removeAttribute('href');
       else link.href = login.url;
-      if (login || data.occupied) timer = setTimeout(() => update('status'), 1200);
+      if (login || data.occupied || data.accounts?.some(account => account.usage.refreshing)) timer = setTimeout(() => update('status'), 1200);
+      else if (isPublic) timer = setTimeout(() => update('status'), 60_000);
     }
     async function update(action, body) {
-      if (panel.hidden || busy) return;
+      if (!visible() || busy) return;
       busy = true;
       clearTimeout(timer);
       try {
@@ -35,19 +84,20 @@
           method: body ? 'POST' : 'GET', revalidate: false,
           ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
         });
+        if (isPublic && action === 'start' && body?.label) label.value = '';
         render(result);
       } catch (error) {
         status.textContent = error.message || '无法读取 Antigravity 授权状态';
-        if (action !== 'status') timer = setTimeout(() => update('status'), 1200);
+        if (action !== 'status' || isPublic) timer = setTimeout(() => update('status'), action === 'status' ? 60_000 : 5000);
       } finally {
         busy = false;
       }
     }
-    start.addEventListener('click', () => update('start', {}));
+    start?.addEventListener('click', () => update('start', {}));
+    disconnect?.addEventListener('click', () => update('disconnect', {}));
+    refresh?.addEventListener('click', () => update('status'));
+    add?.addEventListener('submit', event => { event.preventDefault(); void update('start', { label: label.value.trim() }); });
     cancel.addEventListener('click', () => { code.value = ''; void update('cancel', {}); });
-    disconnect.addEventListener('click', () => {
-      if (!isPublic || window.confirm('解除后，未绑定个人号的飞书请求会恢复使用原有 SG 登录。确定解除？')) void update('disconnect', {});
-    });
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (busy) return;
@@ -55,6 +105,9 @@
       code.value = '';
       void update('submit', { code: value });
     });
+    panel.closest('details[data-account-public]')?.addEventListener('toggle', () => update('status'));
+    panel.closest('details.settings-account-provider')?.addEventListener('toggle', () => update('status'));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void update('status'); });
     return {
       init(auth) {
         panel.hidden = auth?.features?.serverAntigravityBinding !== true;

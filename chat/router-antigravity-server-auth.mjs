@@ -1,6 +1,9 @@
 import { readBody } from '../lib/utils.mjs';
 import { validSourcePerson } from '../lib/model-source-scope.mjs';
-import { antigravityServerAuth, publicAntigravityServerAuth, PUBLIC_ANTIGRAVITY_SLOT, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
+import { antigravityServerAuth, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
+import { publicAntigravityAccounts } from './antigravity-public-accounts.mjs';
+
+const publicBodyKeys = { start: ['label', 'accountId', 'revision'], submit: ['code'], cancel: [], disconnect: ['accountId', 'revision'] };
 
 export function publicAntigravityBindingAccess({ personId, browser, restricted, administrator },
   binderIds = process.env.REMOTELAB_PUBLIC_ANTIGRAVITY_BINDER_PERSON_IDS || '') {
@@ -10,7 +13,7 @@ export function publicAntigravityBindingAccess({ personId, browser, restricted, 
 }
 
 export async function handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson,
-  manager = antigravityServerAuth, shared = publicAntigravityServerAuth, enabled = serverAntigravityEnabled,
+  manager = antigravityServerAuth, shared = publicAntigravityAccounts, enabled = serverAntigravityEnabled,
   publicAccess = () => ({ canManage: false, canDisconnect: false }) }) {
   const prefix = '/api/antigravity-server-auth/';
   if (!pathname.startsWith(prefix)) return false;
@@ -23,13 +26,10 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
   const route = pathname.slice(prefix.length);
   const isPublic = route.startsWith('public/');
   const action = isPublic ? route.slice('public/'.length) : route;
-  const account = isPublic ? PUBLIC_ANTIGRAVITY_SLOT : personId;
-  const binding = isPublic ? shared : manager;
   const access = isPublic ? publicAccess(req, authSession) : { canManage: true, canDisconnect: true };
   try {
     if (action === 'status' && req.method === 'GET') {
-      const status = access.canManage ? await binding.status(account, personId)
-        : { bound: Boolean(await binding.getRevision(account)) };
+      const status = isPublic ? await shared.status(personId, access) : await manager.status(personId);
       writeJson(res, 200, { ...status, ...access });
       return true;
     }
@@ -44,11 +44,15 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
       }
       let body;
       try { body = JSON.parse(await readBody(req, 4096) || '{}'); } catch { body = null; }
-      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => action !== 'submit' || key !== 'code')) {
+      const keys = isPublic ? publicBodyKeys[action] : action === 'submit' ? ['code'] : [];
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !keys.includes(key))
+          || (isPublic && action === 'start' && (Object.hasOwn(body, 'accountId')
+            ? Object.hasOwn(body, 'label') : Object.hasOwn(body, 'revision')))) {
         writeJson(res, 400, { error: '无效的授权请求。' });
         return true;
       }
-      const result = action === 'submit' ? await binding.submit(account, body.code, personId) : await binding[action](account, personId);
+      const result = isPublic ? await shared.mutate(action, body, personId, access)
+        : action === 'submit' ? await manager.submit(personId, body.code) : await manager[action](personId);
       writeJson(res, 200, { ...result, ...access });
       return true;
     }
