@@ -133,6 +133,12 @@ export async function main() {
   } catch {
     content = { incomplete: true, error: 'CONTENT_SYNC_UNAVAILABLE' };
   }
+  if (process.env.REMOTELAB_US_CLAUDE_BINDINGS) {
+    content.usClaude = await (async () => {
+      const { syncUsClaudeContent } = await import(pathToFileURL(join(CONTENT_ROOT, 'scripts/us-claude-content.mjs')));
+      return { accounts: await syncUsClaudeContent() };
+    })().catch(() => ({ incomplete: true, error: 'US_CONTENT_SYNC_UNAVAILABLE' }));
+  }
   const summary = { at: new Date().toISOString(), accounts: report, content };
   await mkdir(dirname(REPORT), { recursive: true, mode: 0o700 });
   await writeFile(REPORT, JSON.stringify(summary, null, 1) + '\n', { mode: 0o600 });

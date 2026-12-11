@@ -12,7 +12,7 @@ import { buildLangSmithCaseNavigationHref, buildSessionNavigationHref } from '..
 import { getLangSmithCaseStatus, readLangSmithCaseConfig } from '../lib/langsmith-case-link.mjs';
 import { loadSessionsMeta } from './session-meta-store.mjs';
 import { sessionReferenceOwner, sgCodexReferences } from './sg-codex-references.mjs';
-import { feishuSearchGroup, sameSearchGroup, searchSgCodexContent } from './sg-codex-content-search.mjs';
+import { feishuSearchGroup, sameSearchGroup, searchSgCodexContent, searchUsClaudeContent } from './sg-codex-content-search.mjs';
 import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { requests } from './requests.mjs';
 
@@ -109,6 +109,7 @@ export function createSessionLogSearch({
   caseHref = id => buildLangSmithCaseNavigationHref(id, { requireAbsolute: true }),
   codexReferences = sgCodexReferences,
   codexContent = searchSgCodexContent,
+  usClaudeContent = searchUsClaudeContent,
   companyTenant = SG_CODEX_COMPANY_TENANT,
   authDirectory = getAuthReadSnapshot,
   readSourceRequest = requests.byRequest,
@@ -311,9 +312,10 @@ export function createSessionLogSearch({
       selected = selected.filter(sessionAccessFilter(webRuntimeOwner, document));
     }
     const contentGroup = !companyTenant || feishuMember ? group : null;
-    const codex = codexContent({ principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory, allowContent,
+    const sourceScope = { principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory, allowContent,
       companyReader: Boolean(directMember || runtimeMember || (privateSource && feishuMember)), personalOnly: personalContext,
-      match: row => {
+    };
+    const matchReference = site => row => {
         const titleHits = matchingTerms(row.title, tokenSet).size;
         const hits = row.segments.map(segment => ({ segment, hits: matchingTerms(segment.text, tokenSet).size }))
           .filter(item => item.hits).sort((a, b) => b.hits - a.hits || b.segment.seq - a.segment.seq);
@@ -324,12 +326,18 @@ export function createSessionLogSearch({
             seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
           }));
           const claude = row.source === 'claudemuka';
+          const us = site === 'US';
           const id = claude ? row.threadId.slice(CLAUDEMUKA_PREFIX.length) : row.threadId;
-          return { source: claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
+          return { source: us ? 'us-claude' : claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
             updatedAt: row.updatedAt, archived: row.archived, excerpt: matches[0]?.excerpt || '',
-            matches, resume: claude ? `claudemuka resume ${id}` : `codex resume ${id}` };
+            matches, resume: us ? `muka us resume ${id}` : claude ? `claudemuka resume ${id}` : `codex resume ${id}` };
         } };
-      } }).catch(() => ({ rows: [], incomplete: true, available: true }));
+    };
+    const unavailable = () => ({ rows: [], incomplete: true, available: true });
+    const codex = codexContent({ ...sourceScope, match: matchReference('SG') }).catch(unavailable);
+    const usClaude = usClaudeContent
+      ? usClaudeContent({ ...sourceScope, match: matchReference('US') }).catch(unavailable)
+      : { rows: [], incomplete: false };
     let { docs, incomplete } = await refresh(selected, tokenSet, !global);
     incomplete ||= groupFilterFailed;
     const averageLength = docs.reduce((sum, doc) => sum + doc.length, 0) / Math.max(1, docs.length) || 1;
@@ -390,13 +398,14 @@ export function createSessionLogSearch({
         langsmithKind: snapshot?.kind || '',
         langsmithStatus: snapshot?.url ? 'available' : unavailable ? 'unavailable' : snapshot?.status || 'missing' };
     }));
-    const body = await codex;
+    const [body, usBody] = await Promise.all([codex, usClaude]);
+    const sharedRows = [...body.rows, ...usBody.rows];
     const legacy = (!companyTenant || personalContext) && (!body.available || body.claudemukaOnly) && codexOwner
       ? await matchingCodexTitles(codexOwner, tokens) : null;
-    incomplete ||= body.incomplete || Boolean(legacy?.incomplete);
-    const seenReferences = new Set(body.rows.map(row => `${row.source}:${row.id}`));
-    const references = [...body.rows, ...(legacy?.rows || []).filter(row => !seenReferences.has(`${row.source}:${row.id}`))];
-    return { sessions: [...sessions.filter(session => !group || session.matches.length), ...body.rows],
+    incomplete ||= body.incomplete || usBody.incomplete || Boolean(legacy?.incomplete);
+    const seenReferences = new Set(sharedRows.map(row => `${row.source}:${row.id}`));
+    const references = [...sharedRows, ...(legacy?.rows || []).filter(row => !seenReferences.has(`${row.source}:${row.id}`))];
+    return { sessions: [...sessions.filter(session => !group || session.matches.length), ...sharedRows],
       ...(!global && !group ? { codexReferences: references } : {}),
       incomplete, ...coverage };
   };

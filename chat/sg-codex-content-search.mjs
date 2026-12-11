@@ -4,6 +4,7 @@ import { routingPilotCardScope } from '../lib/group-routing-pilot.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import {
   boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readSgCodexBindings,
+  US_CLAUDE_BINDINGS_FILE, US_CLAUDE_CONTENT_DIR,
   SG_CODEX_COMPANY_TENANT, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, SG_CODEX_PROJECTION_VERSION,
 } from '../lib/sg-codex-content-store.mjs';
 import { loadReferenceContentFilter } from './request-access-guard.mjs';
@@ -38,6 +39,7 @@ async function internalFeishuGroup(group) {
 export function createSgCodexContentSearch({
   root = SG_CODEX_CONTENT_DIR, loadBindings = readSgCodexBindings,
   loadFilter = () => loadReferenceContentFilter(process.env.REMOTELAB_REQUEST_ACCESS_GUARD || SG_CODEX_GUARD_FILE),
+  requiresSnapshot = () => Boolean(process.env.REMOTELAB_SG_CODEX_BINDINGS),
   registeredGroup = routingPilotCardScope,
   internalGroup = internalFeishuGroup, companySharing = Boolean(SG_CODEX_COMPANY_TENANT),
   restrictedRuntime = () => runtimeHrPolicy()?.restrictedRuntime,
@@ -58,7 +60,7 @@ export function createSgCodexContentSearch({
         // import without a committed manifest has unknown coverage.
         response.incomplete = await lstat(root).then(() => true, error => {
           if (error.code !== 'ENOENT') throw error;
-          return Boolean(process.env.REMOTELAB_SG_CODEX_BINDINGS);
+          return requiresSnapshot();
         });
         return response;
       }
@@ -128,3 +130,8 @@ export function createSgCodexContentSearch({
 }
 
 export const searchSgCodexContent = createSgCodexContentSearch();
+
+export const searchUsClaudeContent = US_CLAUDE_BINDINGS_FILE && SG_CODEX_COMPANY_TENANT
+  ? createSgCodexContentSearch({ root: US_CLAUDE_CONTENT_DIR, requiresSnapshot: () => true,
+    loadBindings: () => readSgCodexBindings(US_CLAUDE_BINDINGS_FILE) })
+  : null;

@@ -157,3 +157,7 @@ The authenticated Feishu connector marks its independently configured `recruitin
 ### Authoritative HR policy
 
 When `hrPolicyRegistry` is configured, the guard resolves the authenticated person against the current business policy. Shared HR browser requests use the fixed job projection; unknown HR users never enter the general executor. HR1 administration is enforced by the structured management endpoint. Legacy exact automation grants and denial receipts remain. See [HR access](platform-skills/hr-access.md) for configuration, failure behavior and migration.
+
+## Claude session references
+
+SG and US session imports use the same reference projection rules. The US exporter accepts only the rule set pinned by its release and applies it before sending text to Index. It receives the reference patterns over SSH and keeps identity pairs and other authorization records on Index. See [US Claude setup](platform-skills/sg-codex-content.md#us-claude-接入).

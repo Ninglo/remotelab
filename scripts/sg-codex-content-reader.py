@@ -380,8 +380,9 @@ def main():
     account = pwd.getpwuid(uid)
     path = Path(account.pw_dir)
     mode = os.fstat(1).st_mode
-    if (not uid or uid != os.geteuid() or len(sys.argv) != 2 or account.pw_name != sys.argv[1]
-            or path.parent != Path('/data/home') or path.name != account.pw_name
+    us = len(sys.argv) == 3 and sys.argv[2] == '--us'
+    if (not uid or uid != os.geteuid() or (not us and len(sys.argv) != 2) or account.pw_name != sys.argv[1]
+            or path.parent != Path('/home' if us else '/data/home') or path.name != account.pw_name
             or account.pw_name in ('hr', 'index', 'muka') or account.pw_name.startswith('cdxrepro')
             or not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode))):
         raise ValueError('source UID required')
@@ -389,10 +390,15 @@ def main():
     limit = options['maxBytes']
     if type(limit) is not int or not 0 < limit <= 512 * 1024 * 1024:
         raise ValueError('invalid read limit')
-    # /data/home is searchable by ordinary accounts but cannot be listed.
-    with opened(None, '/', TRAVERSE) as root, opened(root, 'data', TRAVERSE) as data:
-        with opened(data, 'home', TRAVERSE) as parent, opened(parent, account.pw_name, DIR, uid) as home:
-            collect(home, path, uid, limit, options.get('claudemukaOnly') is True)
+    # Open the anchored home path without following links.
+    with opened(None, '/', TRAVERSE) as root:
+        if us:
+            with opened(root, 'home', TRAVERSE) as parent, opened(parent, account.pw_name, DIR, uid) as home:
+                collect(home, path, uid, limit, claudemuka_only=True)
+        else:
+            with opened(root, 'data', TRAVERSE) as data, opened(data, 'home', TRAVERSE) as parent:
+                with opened(parent, account.pw_name, DIR, uid) as home:
+                    collect(home, path, uid, limit, options.get('claudemukaOnly') is True)
 
 
 if __name__ == '__main__':

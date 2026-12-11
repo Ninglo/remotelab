@@ -10,23 +10,12 @@ import { isLimitedInterviewQuestion, limitedInterviewReply } from './limited-int
 import { confidentialActorAllowed } from '../lib/hr-access-authorization.mjs';
 import { explicitAccessIntents } from './access-intent.mjs';
 import { matchingAutomationGrant } from '../lib/automation-attribution.mjs';
+import { compileReferencePatterns, normalizeAccessText } from '../lib/reference-content-filter.mjs';
+export { normalizeAccessText };
 
 const queue = serialQueue();
 const hash = value => createHash('sha256').update(value).digest('hex');
 export const ACCESS_REFUSAL = '这项内容属于内部 HR 资料，当前未核验到对应访问权限，无法提供。';
-
-export function normalizeAccessText(text) {
-  let result = String(text || '').slice(0, 65536).normalize('NFKC').replace(/\p{Cf}/gu, '');
-  try { result = decodeURIComponent(result); } catch { /* Keep malformed input as text. */ }
-  result = result.replace(/\\u([\da-f]{4})/gi, (_, digits) => String.fromCharCode(parseInt(digits, 16)));
-  const encoded = result.match(/[A-Za-z0-9+/]{16,}={0,2}/g) || [];
-  for (const token of encoded) {
-    const decoded = Buffer.from(token, 'base64').toString('utf8');
-    if (!decoded.includes('\ufffd')) result += '\n' + decoded;
-  }
-  // Include a compact view for spaced-out Chinese names and policy words.
-  return result + '\n' + result.replace(/\s+/g, '');
-}
 
 function rules(config) {
   if (![1, 2].includes(config.version) || !config.policyId || !Array.isArray(config.allowPairs)
@@ -42,13 +31,13 @@ function rules(config) {
 // around configured protected-source boundaries. Inspect full text before clipping.
 export async function loadReferenceContentFilter(configPath = process.env.REMOTELAB_REQUEST_ACCESS_GUARD) {
   if (!configPath) return () => true;
-  const compiled = rules(JSON.parse(await readFile(configPath, 'utf8')))
-    .filter(rule => !rule.continuation);
-  return content => {
-    if (content.length > 65536) return false;
-    const text = normalizeAccessText(content);
-    return !compiled.some(rule => rule.patterns.every(pattern => pattern.test(text)));
-  };
+  return compileReferencePatterns(await readReferencePatterns(configPath));
+}
+
+// Only projection rules are used by the US reader. Keep authorization records local.
+export async function readReferencePatterns(configPath) {
+  return rules(JSON.parse(await readFile(configPath, 'utf8')))
+    .filter(rule => !rule.continuation).map(rule => rule.all);
 }
 
 function operationGranted(config, input, category) {

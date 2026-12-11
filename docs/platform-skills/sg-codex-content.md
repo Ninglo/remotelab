@@ -34,3 +34,13 @@ Index 设置 `REMOTELAB_SG_CODEX_COMPANY_TENANT` 后启用 SG 默认共享。登
 3. 仅在 SG Index 装入已确认的公司飞书租户配置，按 [服务管理规范](service-access.md) 发布和重启。验证非所有者查到两种来源的正文、内部群和话题命中，以及外部群、未登记群、无来源服务和 HR 保护内容返回零条 SG 结果。维护者可用覆盖回执和 `incomplete` 跟踪大小、解析与访问校验缺口。查询逐份检查快照及清单哈希，耗时随已授权正文量增长。
 
 回退时还原旧 Index 版本、systemd 同步配置、正文目录和登录提示。源会话继续由 SG 用户持有。
+
+## US Claude 接入
+
+给维护 Index 的 Agent：用同一正文同步和检索流程接入 US Claude。先拿到 US 开通回执和本人 Linux 账号 UID，再核对公司 Person 绑定与 US ED25519 主机指纹。全程使用假会话验收。仅在获准上线时切换 Index 和定时同步版本。
+
+- 为 Index 及既有同步 oneshot 配置 `REMOTELAB_US_CLAUDE_BINDINGS`，指向独立的 root 自有绑定文件。同 SG 的 `schema:1` 结构，只登记已经核实的 US Linux 用户名、UID 和对应 `personId`。同目录预建 `assignment.lock`，用户绑定增删沿分配锁进行。
+- 为同步 oneshot 配置 `REMOTELAB_US_CLAUDE_SSH_CONFIG`，指向可信 SSH 配置。配置 `Host muka-us-export`、US 地址、已登记的 ED25519 known_hosts 和现有 Index 连接身份。同步命令以 `ubuntu` 运行 US 的 `sudo -n /usr/local/sbin/muka-user export-sessions 用户名 UID`，SSH 强制核对主机密钥。
+- 使用同一 `REMOTELAB_REQUEST_ACCESS_GUARD`。Index 只将正文规则经 SSH 传给 US 导出器。US 先验证开通版本固定的规则摘要，再过滤 CWD 与全文。规则为空或摘要变化时导出失败。规则更新时与 US 发布者一起更新该摘要，Index 查询继续使用当前规则。
+- 以生产同步身份运行 `node scripts/us-claude-content.mjs dry-run [ACCOUNT]`，确认统计、缺口和排除情况。正式同步写入私有 `us-claude-content`，US 和 SG 使用独立快照及账号绑定。同一默认共享入口返回 `us-claude`，续聊命令为 `muka us resume UUID`。
+- 验收覆盖已绑定非原作者、已登记内部群、外部群、无来源服务、HR 工作目录与合成 HR 正文、工具输出和凭据样式文本。回退时移除 US 的两项环境配置并恢复原 Index 和同步版本。US 上的原始会话由源账号保留。

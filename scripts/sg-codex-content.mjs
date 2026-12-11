@@ -85,7 +85,7 @@ function merge(frame, result, base, account, prior, allow) {
   return { row, bytesText, latest, explicitTitle: Boolean(explicitTitle) };
 }
 
-async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, allow, policyHash, claudemukaOnly }) {
+async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, allow, policyHash, claudemukaOnly, sourceOptions }) {
   const report = reportFor(account);
   const files = {}, records = {};
   const child = await openSource(account, binding, home);
@@ -99,7 +99,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
   let pending, seenScan = false, ended = false, observed = 0;
   const seen = new Set();
   try {
-    await send({ maxBytes, claudemukaOnly });
+    await send({ ...sourceOptions, maxBytes, claudemukaOnly });
     for await (const line of frames) {
       const frame = JSON.parse(line);
       if (ended) throw new Error('INVALID_SOURCE_FRAME');
@@ -224,6 +224,7 @@ export async function syncSgCodexContent({
   account, dryRun = false, claudemukaOnly = false, root = SG_CODEX_CONTENT_DIR, bindingsFile = SG_CODEX_BINDINGS_FILE,
   lockFile = join(bindingsFile, '..', 'assignment.lock'), loadBindings = () => readSgCodexBindings(bindingsFile),
   openSource = systemSource, homeFor = name => `/data/home/${name}`, maxBytes = MAX_ROLLOUT_BYTES,
+  sourceOptions, fullProjection = !claudemukaOnly,
   guardFile = process.env.REMOTELAB_REQUEST_ACCESS_GUARD || (openSource === systemSource ? SG_CODEX_GUARD_FILE : undefined),
 } = {}) {
   if (account !== undefined && !ordinarySgAccount(account)) {
@@ -251,7 +252,7 @@ export async function syncSgCodexContent({
             if (binding.id !== known.id) throw new Error('BINDING_CHANGED');
             if (!dryRun) await privateContentDirectory(join(root, name), true);
             return collectAccount({ root, account: name, binding, previous, dryRun, maxBytes, home,
-              openSource, allow, policyHash, claudemukaOnly });
+              openSource, allow, policyHash, claudemukaOnly, sourceOptions });
           });
         } catch {
           result.report.gaps.push({ reason: 'account-source-unavailable' });
@@ -280,7 +281,7 @@ export async function syncSgCodexContent({
     if (!dryRun) {
       if (!account) {
         next.claudemukaOnly = claudemukaOnly;
-        next.projectionVersion = claudemukaOnly ? null : SG_CODEX_PROJECTION_VERSION;
+        next.projectionVersion = fullProjection ? SG_CODEX_PROJECTION_VERSION : null;
       }
       await writeDurableJson(join(root, 'state.json'), next);
       await pruneSnapshots(root, next, account);

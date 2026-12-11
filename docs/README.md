@@ -249,3 +249,5 @@ occurrence status, use [request access guard](request-access-guard.md) and
 from general human access and must not be inferred from a Session owner.
 
 HR business permissions use a separate [versioned policy and management workflow](platform-skills/hr-access.md), independent of platform administrator membership. The owner can complete an existing user's verified Touma identity with `hr-access change` (`action:bind`) and reopen a registered interviewer without replacing their role or identity history.
+
+[US Claude session sync](platform-skills/sg-codex-content.md#us-claude-接入) describes the source UID, pinned reference rules, company search and source-specific resume command.

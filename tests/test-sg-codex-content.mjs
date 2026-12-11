@@ -361,3 +361,31 @@ test('company search requires a signed-in Person or verified source and an inter
   restricted = true;
   assert.deepEqual(await idsFor(needle, webOptions), []);
 });
+
+test('US Claude uses the company search gate and a US resume command', async t => {
+  const f = await fixture(t);
+  const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
+  const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
+  const searchContent = createSgCodexContentSearch({ root: f.root, companySharing: true,
+    loadBindings: f.options.loadBindings, loadFilter: async () => () => true });
+  const folder = join(f.home, '.claudemuka', 'sessions', 'projects', 'project');
+  await mkdir(folder, { recursive: true });
+  const row = { type: 'user', sessionId: ids[0], timestamp, cwd: '/example',
+    message: { role: 'user', content: [{ type: 'text', text: 'usfixtureonly' }] } };
+  await writeFile(join(folder, ids[0] + '.jsonl'), JSON.stringify(row) + '\n');
+  const report = await f.run({ account: undefined, claudemukaOnly: true, fullProjection: true });
+  assert.equal(report.sources.claudemuka, 1);
+  assert.equal(report.sources.codex, 0);
+  const hit = await searchContent({ companyReader: true, allowContent: () => true,
+    match: record => ({ score: 1, updatedAt: record.updatedAt, result: () => record }) });
+  assert.equal(hit.rows[0].segments[0].text, 'usfixtureonly');
+  assert.deepEqual((await searchContent({ principal: { authKind: 'service' } })).rows, []);
+  const search = createSessionLogSearch({
+    historyDir: join(f.dir, 'history'), indexDir: join(f.dir, 'index'), list: async () => [],
+    codexContent: async () => ({ rows: [], incomplete: false }),
+    usClaudeContent: ({ match }) => Promise.resolve({ rows: hit.rows.map(record => match(record).result()) }),
+  });
+  const result = await search('usfixtureonly', { authSession: { personId: 'person-owner' } });
+  assert.equal(result.sessions[0].source, 'us-claude');
+  assert.equal(result.sessions[0].resume, 'muka us resume ' + ids[0]);
+});
