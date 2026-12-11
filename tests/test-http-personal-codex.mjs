@@ -94,6 +94,7 @@ try {
     const publicAgy = '/api/antigravity-server-auth/public/';
     const readOnly = { bound: false, accounts: [], canManage: false, canDisconnect: false };
     assert.deepEqual(await call('a', publicAgy + 'status'), readOnly);
+    assert.deepEqual(await call('a', publicAgy + 'status?refresh=1'), readOnly);
     const binder = await call('b', publicAgy + 'status');
     assert.equal(binder.canManage, true);
     assert.equal(binder.canDisconnect, false);

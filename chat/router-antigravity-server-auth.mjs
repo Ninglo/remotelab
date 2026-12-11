@@ -29,7 +29,8 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
   const access = isPublic ? publicAccess(req, authSession) : { canManage: true, canDisconnect: true };
   try {
     if (action === 'status' && req.method === 'GET') {
-      const status = isPublic ? await shared.status(personId, access) : await manager.status(personId);
+      const refresh = isPublic && new URL(req.url || pathname, 'http://localhost').searchParams.get('refresh') === '1';
+      const status = isPublic ? await shared.status(personId, access, { refresh }) : await manager.status(personId);
       writeJson(res, 200, { ...status, ...access });
       return true;
     }

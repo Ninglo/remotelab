@@ -13,6 +13,7 @@ const slotId = id => id === PUBLIC_ANTIGRAVITY_SLOT || (typeof id === 'string' &
   && antigravityRevisionPattern.test(id.slice(PUBLIC_ANTIGRAVITY_SLOT.length + 1)));
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 const REFRESH_MS = 60_000;
+const MANUAL_REFRESH_MS = 10_000;
 
 export function parseAntigravityPublicUsage(stdout) {
   const result = JSON.parse(stdout);
@@ -81,7 +82,7 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
       void probe(row.account, row);
     }
   }
-  function syncUsage(list) {
+  function syncUsage(list, refresh) {
     const ids = new Set(list.map(account => account.id));
     for (const id of usage.keys()) if (!ids.has(id)) usage.delete(id);
     for (const account of list) {
@@ -90,7 +91,8 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
         row = { account, data: { state: 'unknown', checkedAt: null, quotas: [] } };
         usage.set(account.id, row);
       }
-      if (!row.fetching && Date.now() - (row.data.checkedAt ?? 0) >= refreshMs) row.queued = true;
+      const interval = refresh ? Math.min(refreshMs, MANUAL_REFRESH_MS) : refreshMs;
+      if (!row.fetching && (row.data.checkedAt === null || Date.now() - row.data.checkedAt >= interval)) row.queued = true;
     }
     pump();
     return list.map(account => {
@@ -116,9 +118,9 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
     }
     return {};
   }
-  async function status(actor, access) {
+  async function status(actor, access, { refresh = false } = {}) {
     const login = access.canManage ? await loginStatus(actor) : {};
-    const list = syncUsage(await accounts());
+    const list = syncUsage(await accounts(), refresh);
     return { bound: list.length > 0, accounts: list, ...login, ...(access.canManage && lastError ? { error: lastError } : {}) };
   }
   async function requireSlot(id, revision) {

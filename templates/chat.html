@@ -510,21 +510,31 @@
                 <details class="settings-fold settings-account-public" data-account-public="google">
                   <summary data-i18n="settings.accounts.shared">Public</summary>
                   <section class="settings-group" id="settings-public-antigravity" hidden>
-                    <h3>SG Antigravity · 飞书公用账号</h3>
-                    <p>飞书 /agy-h、/agy-c、/agy-n 优先使用发起人的个人绑定，否则按话题使用一个公用号。与 /agy-us 无关。管理员和获授权人员可绑定，只有管理员可移出。</p>
-                    <p id="agyPublicStatus" role="status"></p>
-                    <div id="agyPublicAccounts"></div>
-                    <button id="agyPublicRefresh" type="button" class="settings-app-btn">刷新状态</button>
+                    <div class="settings-group-header">
+                      <h3>SG Antigravity · 飞书公用账号</h3>
+                      <p>飞书优先使用个人绑定，否则按话题分配公用账号。不影响 /agy-us。</p>
+                    </div>
+                    <p id="agyPublicStatus" class="settings-section-note" role="status">正在读取公用账号…</p>
+                    <div class="settings-app-actions">
+                      <button id="agyPublicOpenAdd" type="button" class="settings-app-btn" aria-controls="agyPublicAdd" aria-expanded="false" disabled>新增公用账号</button>
+                      <button id="agyPublicRefresh" type="button" class="settings-app-btn">检查状态</button>
+                      <button id="agyPublicCancel" type="button" class="settings-app-btn" hidden>取消授权</button>
+                    </div>
+                    <p id="agyPublicReadOnly" class="settings-section-note" hidden>当前登录仅可查看。新增或重新授权须由管理员或获授权人员在本人网页登录后操作。</p>
                     <form id="agyPublicAdd" autocomplete="off" hidden>
-                      <label>团队备注 <input id="agyPublicLabel" type="text" maxlength="40" placeholder="例如：团队账号 2（不要填邮箱）" required></label>
-                      <button class="settings-app-btn" type="submit">新增公用账号</button>
+                      <div class="settings-account-form-fields">
+                        <label>账号名称 <input id="agyPublicLabel" type="text" maxlength="40" placeholder="例如：团队账号 2（不要填邮箱）" required></label>
+                        <button class="settings-app-btn" type="submit">开始 Google 授权</button>
+                      </div>
                     </form>
-                    <button id="agyPublicCancel" type="button" class="settings-app-btn" hidden>取消授权</button>
                     <form id="agyPublicForm" autocomplete="off" hidden>
-                      <p><a id="agyPublicLink" target="_blank" rel="noopener noreferrer">在 Google 授权</a>。请选择团队公用账号，把授权码贴在下面，请勿发到飞书。验证成功后启用新账号。</p>
-                      <label>Google 授权码 <input id="agyPublicCode" type="password" spellcheck="false" maxlength="2048" required></label>
-                      <button class="settings-app-btn" type="submit">验证并启用公用号</button>
+                      <p class="settings-section-note"><a id="agyPublicLink" target="_blank" rel="noopener noreferrer">在 Google 授权</a>。选择要绑定的账号，把授权码贴回此处，不要发到飞书。</p>
+                      <div class="settings-account-form-fields">
+                        <label>Google 授权码 <input id="agyPublicCode" type="password" spellcheck="false" maxlength="2048" required></label>
+                        <button class="settings-app-btn" type="submit">验证并保存</button>
+                      </div>
                     </form>
+                    <div id="agyPublicAccounts" class="settings-apps-list"></div>
                   </section>
                   <div data-source-slot="google:shared"></div>
                 </details>

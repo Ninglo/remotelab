@@ -602,14 +602,16 @@ body:not([data-app-view="sessions"]) .session-item.active {
   margin-top: 10px;
 }
 
-.settings-codex-allocation {
+.settings-codex-allocation,
+.settings-account-form-fields {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: 8px;
   margin: 10px 0;
 }
-.settings-codex-allocation label {
+.settings-codex-allocation label,
+.settings-account-form-fields label {
   display: flex;
   flex: 1 1 150px;
   min-width: 0;
@@ -617,7 +619,8 @@ body:not([data-app-view="sessions"]) .session-item.active {
   gap: 4px;
   font-size: 12px;
 }
-.settings-codex-allocation input {
+.settings-codex-allocation input,
+.settings-account-form-fields input {
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
