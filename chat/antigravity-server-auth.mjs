@@ -96,7 +96,7 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
   }
   function actorJob(id, actor) {
     const job = jobs.get(id);
-    if (job && job.actor !== actor) throw fail('另一位管理员正在授权，请等本次授权结束。');
+    if (job && job.actor !== actor) throw fail('另一位有绑定权限的人员正在授权，请等本次授权结束。');
     return job;
   }
   async function finish(id, job, exitCode) {

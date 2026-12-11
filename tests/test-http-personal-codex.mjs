@@ -58,6 +58,7 @@ async function start(previewPersonIds = 'person_a,person_b') {
   server = spawn(process.execPath, ['chat-server.mjs'], { env: { ...process.env,
     CHAT_PORT: String(port), REMOTELAB_CONFIG_DIR: config, REMOTELAB_PROJECT_ROOT: process.cwd(),
     REMOTELAB_PERSONAL_CODEX_PERSON_IDS: previewPersonIds,
+    REMOTELAB_PUBLIC_ANTIGRAVITY_BINDER_PERSON_IDS: 'person_b',
     REMOTELAB_CHAT_BASE_URL: base, REMOTELAB_MEMORY_DIR: join(home, 'memory'), REMOTELAB_WORK_ROOT_DIR: home,
     PATH: bin + ':' + process.env.PATH, SECURE_COOKIES: '0', REMOTELAB_MEMORY_WRITEBACK: 'off',
     REMOTELAB_USER_SHELL_ENV_B64: Buffer.from(JSON.stringify({ shell: '/bin/sh', mode: 'test', env: {} })).toString('base64'),
@@ -91,13 +92,22 @@ try {
   await call('a', '/api/personal-codex/status', undefined, 403);
   if (process.platform === 'linux') {
     const publicAgy = '/api/antigravity-server-auth/public/';
-    assert.deepEqual(await call('a', publicAgy + 'status'), { bound: false, canManage: false });
-    assert.equal((await call('admin', publicAgy + 'status')).canManage, true);
+    const readOnly = { bound: false, canManage: false, canDisconnect: false };
+    assert.deepEqual(await call('a', publicAgy + 'status'), readOnly);
+    const binder = await call('b', publicAgy + 'status');
+    assert.equal(binder.canManage, true);
+    assert.equal(binder.canDisconnect, false);
+    assert.equal((await call('b', '/api/auth/me')).person.administrator, false);
+    await call('b', '/api/admin/session-administrators', undefined, 403);
+    await call('b', publicAgy + 'disconnect', {}, 403);
+    assert.equal((await call('admin', publicAgy + 'status')).canDisconnect, true);
     await call('a', publicAgy + 'start', {}, 403);
     await call('service', publicAgy + 'status', undefined, 403);
-    const bearer = await fetch(base + publicAgy + 'status', { headers: { Authorization: 'Bearer ' + '3'.repeat(64) } });
-    assert.equal(bearer.status, 200);
-    assert.deepEqual(await bearer.json(), { bound: false, canManage: false });
+    for (const token of ['2', '3']) {
+      const bearer = await fetch(base + publicAgy + 'status', { headers: { Authorization: 'Bearer ' + token.repeat(64) } });
+      assert.equal(bearer.status, 200);
+      assert.deepEqual(await bearer.json(), readOnly);
+    }
   }
   await stop();
   await start();

@@ -12,14 +12,14 @@
       const fallback = isPublic
         ? data.bound ? 'SG 飞书公用号已启用' : '尚未绑定公用号 · 继续沿用原有 SG 登录'
         : data.bound ? '已绑定 · 选择 Antigravity 即可使用' : '未绑定';
-      status.textContent = (data.occupied ? '另一位管理员正在授权' : '') || data.error
+      status.textContent = (data.occupied ? '另一位有绑定权限的人员正在授权' : '') || data.error
         || ({ starting: '正在取得 Google 授权链接…', authorize: '等待你在 Google 授权', verifying: '正在验证 SG 上的账号…' })[login?.phase]
         || fallback;
       start.textContent = isPublic
         ? data.bound ? '更换飞书公用号' : '绑定飞书公用号'
         : data.bound ? '重新绑定 Google 账号' : '绑定 Google 账号';
       start.hidden = !manageable || Boolean(login || data.occupied);
-      disconnect.hidden = !manageable || !data.bound || Boolean(login || data.occupied);
+      disconnect.hidden = (isPublic && data.canDisconnect !== true) || !data.bound || Boolean(login || data.occupied);
       cancel.hidden = !manageable || !login || login.phase === 'verifying';
       form.hidden = !manageable || login?.phase !== 'authorize' || !login.url;
       if (form.hidden) link.removeAttribute('href');

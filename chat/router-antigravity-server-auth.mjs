@@ -1,8 +1,17 @@
 import { readBody } from '../lib/utils.mjs';
+import { validSourcePerson } from '../lib/model-source-scope.mjs';
 import { antigravityServerAuth, publicAntigravityServerAuth, PUBLIC_ANTIGRAVITY_SLOT, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 
+export function publicAntigravityBindingAccess({ personId, browser, restricted, administrator },
+  binderIds = process.env.REMOTELAB_PUBLIC_ANTIGRAVITY_BINDER_PERSON_IDS || '') {
+  if (!browser || restricted || !validSourcePerson(personId)) return { canManage: false, canDisconnect: false };
+  return { canManage: Boolean(administrator || binderIds.split(',').some(id => id.trim() === personId)),
+    canDisconnect: Boolean(administrator) };
+}
+
 export async function handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson,
-  manager = antigravityServerAuth, shared = publicAntigravityServerAuth, enabled = serverAntigravityEnabled, canManagePublic = () => false }) {
+  manager = antigravityServerAuth, shared = publicAntigravityServerAuth, enabled = serverAntigravityEnabled,
+  publicAccess = () => ({ canManage: false, canDisconnect: false }) }) {
   const prefix = '/api/antigravity-server-auth/';
   if (!pathname.startsWith(prefix)) return false;
   res.setHeader('Cache-Control', 'private, no-store');
@@ -16,17 +25,17 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
   const action = isPublic ? route.slice('public/'.length) : route;
   const account = isPublic ? PUBLIC_ANTIGRAVITY_SLOT : personId;
   const binding = isPublic ? shared : manager;
-  const manage = !isPublic || canManagePublic(req, authSession);
+  const access = isPublic ? publicAccess(req, authSession) : { canManage: true, canDisconnect: true };
   try {
     if (action === 'status' && req.method === 'GET') {
-      const status = manage ? await binding.status(account, personId)
+      const status = access.canManage ? await binding.status(account, personId)
         : { bound: Boolean(await binding.getRevision(account)) };
-      writeJson(res, 200, { ...status, canManage: manage });
+      writeJson(res, 200, { ...status, ...access });
       return true;
     }
     if (req.method === 'POST' && ['start', 'submit', 'cancel', 'disconnect'].includes(action)) {
-      if (!manage) {
-        writeJson(res, 403, { error: '请由现任管理员在本人网页登录后管理 SG 公用号。' });
+      if (!access.canManage || (action === 'disconnect' && !access.canDisconnect)) {
+        writeJson(res, 403, { error: action === 'disconnect' ? '仅管理员可解除 SG 公用绑定。' : '请由有绑定权限的人员在本人网页登录后操作。' });
         return true;
       }
       if (req.headers['sec-fetch-site'] === 'cross-site' || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
@@ -40,7 +49,7 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
         return true;
       }
       const result = action === 'submit' ? await binding.submit(account, body.code, personId) : await binding[action](account, personId);
-      writeJson(res, 200, { ...result, canManage: true });
+      writeJson(res, 200, { ...result, ...access });
       return true;
     }
     writeJson(res, 404, { error: '不存在的授权操作。' });

@@ -41,7 +41,7 @@ test('SG browser binding executes the official SSH handoff and isolates account 
     = await import('../chat/antigravity-server-auth.mjs');
   assert.equal(serverAntigravityEnabled(a), true, 'standard browser login needs no instance flag');
   assert.equal(serverAntigravityEnabled('person_system'), false);
-  const { handleAntigravityServerAuth } = await import('../chat/router-antigravity-server-auth.mjs');
+  const { handleAntigravityServerAuth, publicAntigravityBindingAccess } = await import('../chat/router-antigravity-server-auth.mjs');
   const { canForwardNativeRequest } = await import('../chat/native-request-dispatch.mjs');
   const command = join(home, 'fake-agy');
   await writeFile(command, fixture, { mode: 0o700 });
@@ -55,7 +55,9 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const server = http.createServer((req, res) => {
     const authSession = req.headers['x-fixture-id'] ? { personId: req.headers['x-fixture-id'], authKind: req.headers['x-fixture-kind'] } : null;
     return handleAntigravityServerAuth({ req, res, pathname: req.url, authSession, manager, enabled, shared,
-      canManagePublic: req => req.headers['x-fixture-admin'] === '1',
+      publicAccess: (request, actor) => publicAntigravityBindingAccess({ personId: actor.personId,
+        browser: !request.headers.authorization, restricted: request.headers['x-fixture-restricted'] === '1',
+        administrator: request.headers['x-fixture-admin'] === '1' }, a),
       writeJson(response, status, body) { response.statusCode = status; response.end(JSON.stringify(body)); } });
   });
   server.listen(0, '127.0.0.1');
@@ -73,7 +75,7 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const admin = { 'x-fixture-admin': '1' };
   async function wait(id, pred, isPublic = false) {
     for (let i = 0; i < 100; i++) {
-      const { data } = await call(id, isPublic ? 'public/status' : 'status', undefined, isPublic ? admin : {});
+      const { data } = await call(id, isPublic ? 'public/status' : 'status');
       if (pred(data)) return data;
       await delay(40);
     }
@@ -142,19 +144,22 @@ test('SG browser binding executes the official SSH handoff and isolates account 
 
   const feishu = { feishuConnectorAuthenticated: true, sourceContext: { connector: 'feishu', sender: { senderType: 'user' } } };
   assert.equal(await routing.revisionFor(a, feishu), '', 'legacy SG login remains the default before setup');
-  assert.equal((await call(a, 'public/start', {})).code, 403, 'members may not bind a team credential');
-  assert.equal((await call(a, 'public/start', {}, { ...admin, 'x-fixture-kind': 'service' })).code, 403);
-  assert.equal((await call(a, 'public/start', {}, { ...admin, 'sec-fetch-site': 'cross-site' })).code, 403);
+  assert.equal((await call(b, 'public/start', {})).code, 403, 'ordinary members may not bind a team credential');
+  assert.equal((await call(a, 'public/start', {}, { 'x-fixture-kind': 'service' })).code, 403);
+  assert.equal((await call(a, 'public/start', {}, { 'x-fixture-restricted': '1' })).code, 403);
+  assert.equal((await call(a, 'public/start', {}, { authorization: 'Bearer fixture' })).code, 403);
+  assert.equal((await call(a, 'public/start', {}, { 'sec-fetch-site': 'cross-site' })).code, 403);
   await rm(join(home, 'usage-stderr'));
-  assert.equal((await call(a, 'public/start', {}, admin)).code, 200);
-  await wait(a, d => d.login?.url, true);
-  assert.deepEqual((await call(b, 'public/status')).data, { bound: false, canManage: false });
+  assert.equal((await call(a, 'public/start', {})).code, 200, 'a designated non-admin can start login');
+  const designatedState = await wait(a, d => d.login?.url, true);
+  assert.equal(designatedState.canDisconnect, false);
+  assert.deepEqual((await call(b, 'public/status')).data, { bound: false, canManage: false, canDisconnect: false });
   const otherAdmin = (await call(b, 'public/status', undefined, admin)).data;
   assert.equal(otherAdmin.login, null, 'another administrator cannot see the OAuth link');
   assert.equal(otherAdmin.occupied, true);
   assert.equal((await call(b, 'public/submit', { code: 'fixture-code-b' }, admin)).code, 409);
   assert.equal((await call(b, 'public/cancel', {}, admin)).code, 409);
-  assert.equal((await call(a, 'public/submit', { code: 'fixture-code-a' }, admin)).code, 200);
+  assert.equal((await call(a, 'public/submit', { code: 'fixture-code-a' })).code, 200);
   await wait(a, d => !d.login && d.bound, true);
   const publicRev = await routing.revisionFor(a, feishu);
   assert.match(publicRev, /^public:/);
@@ -169,13 +174,14 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal(await routing.revisionFor(a, {}), '');
   assert.equal(await routing.revisionFor('', feishu), '');
   assert(!canForwardNativeRequest(request('next', a, publicRev), request('prev', a, revA)));
-  await call(a, 'public/start', {}, admin);
+  await call(a, 'public/start', {});
   await wait(a, d => d.login?.url, true);
-  await call(a, 'public/submit', { code: 'fixture-unusable' }, admin);
+  await call(a, 'public/submit', { code: 'fixture-unusable' });
   await wait(a, d => !d.login && d.error, true);
   assert.equal(await routing.revisionFor(a, feishu), publicRev, 'failed rebind never changes the active shared credential');
-  assert.deepEqual((await call(b, 'public/status')).data, { bound: true, canManage: false });
-  assert.equal((await call(a, 'public/disconnect', {}, admin)).data.bound, false);
+  assert.deepEqual((await call(b, 'public/status')).data, { bound: true, canManage: false, canDisconnect: false });
+  assert.equal((await call(a, 'public/disconnect', {})).code, 403, 'only an administrator may disconnect');
+  assert.equal((await call(b, 'public/disconnect', {}, admin)).data.bound, false);
   assert.equal(await routing.revisionFor(a, feishu), '');
   await assert.rejects(routing.requireHome(a, publicRev), /已变化/);
   assert.equal(await routing.revisionFor(b, feishu), revB);

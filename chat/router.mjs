@@ -97,7 +97,7 @@ import { handleCodexAuthRoutes } from './router-codex-auth-routes.mjs';
 import { handlePersonalAntigravityRoutes, handlePersonalAntigravityDeviceRoutes } from './router-personal-antigravity.mjs';
 import { personalAntigravityEnabled } from './personal-antigravity.mjs';
 import { handlePersonalCodexRoutes } from './router-personal-codex-routes.mjs';
-import { handleAntigravityServerAuth } from './router-antigravity-server-auth.mjs';
+import { handleAntigravityServerAuth, publicAntigravityBindingAccess } from './router-antigravity-server-auth.mjs';
 import { serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 import { handleModelSourceRoutes } from './router-model-source-routes.mjs';
 import { isPersonalCodexAvailable } from './personal-codex-access.mjs';
@@ -1477,8 +1477,10 @@ export async function handleRequest(req, res) {
   if (await handleHrAccessRoutes({req,res,pathname,authSession,writeJson})) return;
   if (await handlePersonalAntigravityRoutes({ req, res, pathname, authSession, writeJson })) return;
   if (await handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson,
-    canManagePublic: (request, actor) => !request.headers.authorization && Boolean(getSessionToken(request))
-      && isSessionAdministrator(actor) && !hrBrowserRestricted(actor),
+    publicAccess: (request, actor) => publicAntigravityBindingAccess({
+      browser: !request.headers.authorization && Boolean(getSessionToken(request)),
+      personId: actor?.personId, administrator: isSessionAdministrator(actor), restricted: hrBrowserRestricted(actor),
+    }),
   })) return;
   if (await handlePersonalCodexRoutes({ req, res, pathname, authSession, writeJson })) return;
   if (await handleModelSourceRoutes({ req, res, pathname, authSession, writeJson })) return;
