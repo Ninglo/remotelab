@@ -134,11 +134,12 @@
     google.dataset.hasSources = String(googleSources);
     const googleBindingVisible = ['settings-personal-antigravity', 'settings-server-antigravity']
       .some(id => document.getElementById(id)?.hidden === false);
-    google.hidden = !googleBindingVisible && !googleSources;
+    const googlePublicVisible = document.getElementById('settings-public-antigravity')?.hidden === false;
+    google.hidden = !googleBindingVisible && !googlePublicVisible && !googleSources;
     for (const [key, slot] of slots) {
       if (!root.contains(slot) || slot.childNodes.length) continue;
       const [provider, scope] = key.split(':');
-      if (scope === 'shared' && providers.includes(provider) && provider !== 'google') continue;
+      if (scope === 'shared' && providers.includes(provider) && (provider !== 'google' || googlePublicVisible)) continue;
       if (scope === 'personal' && ((provider === 'codex' && codex.canBind && bindingScope === 'personal')
         || (provider === 'google' && googleBindingVisible))) continue;
       const empty = element('p', tr('empty')); empty.className = 'settings-section-note'; slot.append(empty);

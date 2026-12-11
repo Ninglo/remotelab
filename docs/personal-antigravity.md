@@ -8,6 +8,16 @@ Click **绑定 Google 账号**, open the Google link, and paste the Google autho
 
 Choose the existing **Antigravity** harness. In Feishu, send `/harness antigravity` in the existing topic, then send the task normally. The verified sender's binding is used only for interactive requests; failures do not silently switch that request to the shared login. As with Codex, browser binding selects an account profile, not a new execution environment: the existing server runner, workspace and tools remain in use. Rebinding and disconnecting prevent new turns from reusing the old authorization. Runs that have already started may finish.
 
+## SG shared login for Feishu
+
+> Add a team Google account to this Index instance for standard Antigravity in Feishu. Keep personal logins and `/agy-us` unchanged. Verify the new account before enabling it.
+
+In Index **Settings → Accounts → Google / Antigravity → Public → SG Antigravity · 飞书公用** (`/?tab=settings#settings-public-antigravity`), an existing administrator using their own browser session can start the Google authorization. Open the official Google link, select the approved team account, and return the code to the private form. The new login becomes active only after `agy usage` succeeds. Never send the code to a Feishu chat. Ordinary signed-in People can see binding status but cannot manage the login.
+
+An admitted human Feishu request to standard Antigravity (including `/agy-h`, `/agy-c`, or `/agy-n` on Index) uses the sender’s personal binding first, then this shared binding, then the legacy host login **if no managed binding is configured**. A selected binding that fails is not silently replaced. Existing Bot access still applies. Web requests, automated work, and `/agy-us` keep their existing account selection. Multiple shared logins and quota rotation are not provided by this flow.
+
+Verify with an admitted Feishu sender who hasn't bound a personal account, in a new topic. The public login remains on SG in a separate credential profile; members share its quota, not the authorization code. A failed replacement keeps the running binding. Removing the public binding restores the existing host login for new eligible requests. Changing the active account does not resume its predecessor’s provider conversation. Grant invocation only on a trusted instance: this setting is not OS isolation for processes that share the service user.
+
 ## Legacy local-device pairing
 
 The legacy option remains separate because it can read local files and access old local sessions; these are not moved to the server by Google login.

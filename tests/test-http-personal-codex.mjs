@@ -89,6 +89,16 @@ try {
   await start('');
   assert.equal((await call('a', '/api/auth/me')).features.personalCodexBinding, false);
   await call('a', '/api/personal-codex/status', undefined, 403);
+  if (process.platform === 'linux') {
+    const publicAgy = '/api/antigravity-server-auth/public/';
+    assert.deepEqual(await call('a', publicAgy + 'status'), { bound: false, canManage: false });
+    assert.equal((await call('admin', publicAgy + 'status')).canManage, true);
+    await call('a', publicAgy + 'start', {}, 403);
+    await call('service', publicAgy + 'status', undefined, 403);
+    const bearer = await fetch(base + publicAgy + 'status', { headers: { Authorization: 'Bearer ' + '3'.repeat(64) } });
+    assert.equal(bearer.status, 200);
+    assert.deepEqual(await bearer.json(), { bound: false, canManage: false });
+  }
   await stop();
   await start();
   assert.equal((await call('a', '/api/auth/me')).features.personalCodexBinding, true);

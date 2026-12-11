@@ -1,7 +1,7 @@
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity, personalAntigravityEnabled } from './personal-antigravity.mjs';
-import { antigravityServerAuth } from './antigravity-server-auth.mjs';
+import { serverAntigravityRouting } from './antigravity-server-auth.mjs';
 import { refreshRuntimeHrPolicy, runtimeHrPolicy, resolveHrActor, hrActorNotice } from '../lib/hr-policy.mjs';
 import { evaluateRequestAccess } from './request-access-guard.mjs';
 import { FEISHU_REPLY_UNASSIGNED, observeRecentError } from '../lib/recent-errors.mjs';
@@ -3480,7 +3480,7 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
       if (personId !== manifest.modelSourcePersonId || record.options.antigravityBindingRevision !== manifest.antigravityBindingRevision) {
         throw new Error('这条追加消息不能使用其他人的 Antigravity 绑定。');
       }
-      await antigravityServerAuth.requireHome(personId, manifest.antigravityBindingRevision);
+      await serverAntigravityRouting.requireHome(personId, manifest.antigravityBindingRevision);
     }
     await enforceModelSourceAccess(manifest.tool, personId, { managed: definition?.managedProviderSource });
     await enforceUsageQuota({ tool: manifest.tool, personId,
@@ -3785,9 +3785,7 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
   delete options.antigravityBindingRevision;
   if (runtimeSelection.tool === 'antigravity') {
     const revision = priorRequest ? priorRequest.options.antigravityBindingRevision
-      : sourcePersonId && !options.internalOperation && !options.scheduleId && !options.triggerId
-        && options.recordUserMessage !== false && !options.automationAttribution && !options.workReference && !options.confirmedHandoff
-        ? await antigravityServerAuth.getRevision(sourcePersonId) : '';
+      : await serverAntigravityRouting.revisionFor(sourcePersonId, options);
     if (revision) options.antigravityBindingRevision = revision;
     if (!priorRequest && options.nativeQuestionId && (revision || '') !== (activeRequest?.options?.antigravityBindingRevision || '')) {
       throw Object.assign(new Error('这道问题绑定了不同的 Antigravity 账号，回答未应用。'), { code: 'QUESTION_EXPIRED' });

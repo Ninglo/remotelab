@@ -32,7 +32,7 @@ import {
   PUBLIC_PAGES_DIR,
 } from '../lib/config.mjs';
 import {
-  getAuthSession, listPeopleForClient, refreshAuthSession,
+  getAuthSession, getSessionToken, listPeopleForClient, refreshAuthSession,
 } from '../lib/auth.mjs';
 import { normalizeInstallHandoffToken } from '../lib/install-handoffs.mjs';
 import { getAvailableToolsAsync, saveSimpleToolAsync } from '../lib/tools.mjs';
@@ -1476,7 +1476,10 @@ export async function handleRequest(req, res) {
   const authSession = getAuthSession(req);
   if (await handleHrAccessRoutes({req,res,pathname,authSession,writeJson})) return;
   if (await handlePersonalAntigravityRoutes({ req, res, pathname, authSession, writeJson })) return;
-  if (await handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson })) return;
+  if (await handleAntigravityServerAuth({ req, res, pathname, authSession, writeJson,
+    canManagePublic: (request, actor) => !request.headers.authorization && Boolean(getSessionToken(request))
+      && isSessionAdministrator(actor) && !hrBrowserRestricted(actor),
+  })) return;
   if (await handlePersonalCodexRoutes({ req, res, pathname, authSession, writeJson })) return;
   if (await handleModelSourceRoutes({ req, res, pathname, authSession, writeJson })) return;
   res.setHeader('Cache-Control', 'private, no-store');

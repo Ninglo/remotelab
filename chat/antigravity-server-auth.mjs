@@ -58,7 +58,7 @@ export function antigravityProfileEnv(home) {
     XDG_DATA_HOME: join(home, 'data'), XDG_STATE_HOME: join(home, 'state') };
 }
 
-export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-antigravity'), startWorker = spawn,
+export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-antigravity'), startWorker = spawn, bindingLabel = '个人',
   resolveCommand = () => resolveToolCommandPathAsync('agy'), allowed = serverAntigravityEnabled,
   checkUsage = async (command, cwd, env) => {
     await runFile(command, ['usage'], { cwd, env, timeout: 20_000, maxBuffer: 131_072 });
@@ -88,11 +88,16 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     job.child.kill();
     job.child.stdin.end();
   }
-  async function status(id) {
+  async function status(id, actor = id) {
     const revision = await readBinding(id);
     const job = jobs.get(id);
-    return { bound: Boolean(revision), login: job ? { phase: job.submitted ? 'verifying' : job.url ? 'authorize' : 'starting',
-      url: job.submitted ? '' : job.url, expiresAt: job.expiresAt } : null, error: failures.get(id) || '' };
+    return { bound: Boolean(revision), login: job && job.actor === actor ? { phase: job.submitted ? 'verifying' : job.url ? 'authorize' : 'starting',
+      url: job.submitted ? '' : job.url, expiresAt: job.expiresAt } : null, ...(job && job.actor !== actor ? { occupied: true } : {}), error: failures.get(id) || '' };
+  }
+  function actorJob(id, actor) {
+    const job = jobs.get(id);
+    if (job && job.actor !== actor) throw fail('另一位管理员正在授权，请等本次授权结束。');
+    return job;
   }
   async function finish(id, job, exitCode) {
     if (jobs.get(id) !== job) return;
@@ -130,8 +135,8 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
   const locked = fn => (id, ...args) => serial(id, () => fn(id, ...args));
   return {
     status: locked(status),
-    start: locked(async id => {
-      if (jobs.has(id)) return status(id);
+    start: locked(async (id, actor = id) => {
+      if (actorJob(id, actor)) return status(id, actor);
       const directory = personDir(id);
       const command = await resolveCommand();
       if (!command) throw fail('服务器没有安装 Antigravity CLI。');
@@ -142,7 +147,7 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color',
         SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22', ...antigravityProfileEnv(home) };
       const child = startWorker('/usr/bin/python3', ['-I', worker, command], { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
-      const job = { revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + LOGIN_TTL,
+      const job = { actor, revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + LOGIN_TTL,
         controller: new AbortController() };
       jobs.set(id, job);
       failures.delete(id);
@@ -157,45 +162,77 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
         try { const { url } = JSON.parse(line); if (typeof url === 'string' && officialLink(url)) job.url = url; }
         catch { /* Ignore malformed worker data. */ }
       });
-      return status(id);
+      return status(id, actor);
     }),
-    submit: locked(async (id, code) => {
+    submit: locked(async (id, code, actor = id) => {
       personDir(id);
       if (typeof code !== 'string' || !codePattern.test(code)) throw fail('请输入 Google 页面显示的授权码。', 400);
-      const job = jobs.get(id);
+      const job = actorJob(id, actor);
       if (!job?.url || job.submitted || job.controller.signal.aborted || Date.now() >= job.expiresAt) {
         throw fail('没有待完成的授权，请重新开始。');
       }
       job.url = '';
       job.submitted = true;
       job.child.stdin.write(code + '\n');
-      return status(id);
+      return status(id, actor);
     }),
-    cancel: locked(async id => {
+    cancel: locked(async (id, actor = id) => {
       personDir(id);
-      stop(jobs.get(id));
-      return status(id);
+      stop(actorJob(id, actor));
+      return status(id, actor);
     }),
-    disconnect: locked(async id => {
+    disconnect: locked(async (id, actor = id) => {
       const revision = await readBinding(id);
-      stop(jobs.get(id));
+      stop(actorJob(id, actor));
       if (revision) {
         await removeToken(profile(id, revision));
         await rm(pointer(id), { force: true });
       }
       failures.delete(id);
-      return status(id);
+      return status(id, actor);
     }),
     async getRevision(id) { return allowed(id) ? readBinding(id) : ''; },
     async requireHome(id, expected) {
       if (!revisionPattern.test(expected || '') || !allowed(id) || await readBinding(id) !== expected) {
-        throw fail('这条请求使用的个人 Antigravity 绑定已变化，请重新发送。');
+        throw fail(`这条请求使用的${bindingLabel} Antigravity 绑定已变化，请重新发送。`);
       }
       const home = profile(id, expected);
       const credential = await lstat(token(home)).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
-      if (!credential?.isFile() || !credential.size) throw fail('个人 Antigravity 授权已失效，请在设置页重新绑定。');
+      if (!credential?.isFile() || !credential.size) throw fail(`${bindingLabel} Antigravity 授权已失效，请在设置页重新绑定。`);
       return home;
     },
   };
 }
 export const antigravityServerAuth = createServerAntigravityAuth();
+// Internal singleton key; never accepted from the browser or used as a Person.
+export const PUBLIC_ANTIGRAVITY_SLOT = 'person_agy_public_sg';
+export const publicAntigravityServerAuth = createServerAntigravityAuth({
+  root: join(CONFIG_DIR, 'server-antigravity-public'), bindingLabel: 'SG 公用',
+  allowed: id => process.platform === 'linux' && id === PUBLIC_ANTIGRAVITY_SLOT,
+});
+const publicRevisionPrefix = 'public:';
+
+export function createServerAntigravityRouting({ personal = antigravityServerAuth, shared = publicAntigravityServerAuth } = {}) {
+  return {
+    async revisionFor(personId, options) {
+      const humanFeishu = options.feishuConnectorAuthenticated === true && options.sourceContext?.connector === 'feishu'
+        && options.sourceContext.sender?.senderType === 'user';
+      if (!serverAntigravityEnabled(personId) || options.internalOperation || options.scheduleId || options.triggerId
+          || (options.recordUserMessage === false && !humanFeishu)
+          || options.automationAttribution || options.workReference || options.confirmedHandoff) return '';
+      const own = await personal.getRevision(personId);
+      if (own) return own;
+      if (!humanFeishu) return '';
+      const rev = await shared.getRevision(PUBLIC_ANTIGRAVITY_SLOT);
+      return rev ? publicRevisionPrefix + rev : '';
+    },
+    requireHome(personId, revision) {
+      if (!serverAntigravityEnabled(personId)) throw fail('需要已验证的 Antigravity 请求人。');
+      if (revision.startsWith(publicRevisionPrefix)) {
+        return shared.requireHome(PUBLIC_ANTIGRAVITY_SLOT, revision.slice(publicRevisionPrefix.length));
+      }
+      return personal.requireHome(personId, revision);
+    },
+  };
+}
+export const serverAntigravityRouting = createServerAntigravityRouting();
