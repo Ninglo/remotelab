@@ -204,6 +204,31 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal(await routing.revisionFor(a, {}), '');
   assert.equal(await routing.revisionFor('', feishu), '');
   assert(!canForwardNativeRequest(request('next', a, publicRev), request('prev', a, revA)));
+  const legacyBody = { accountId: PUBLIC_ANTIGRAVITY_SLOT, revision: legacy };
+  const setRouting = (body, patch) => call(b, 'public/routing', { ...body, ...patch }, admin);
+  assert.equal((await call(a, 'public/routing', { ...secondBody, priority: 1 })).code, 403, 'binding delegation does not grant routing management');
+  assert.equal((await setRouting(secondBody, { maxConcurrent: 0 })).code, 400);
+  const settings = await setRouting(secondBody, { priority: 1, maxConcurrent: 1, label: 'Team Gemini' });
+  assert.equal(settings.code, 200);
+  assert.equal(settings.data.accounts[1].label, 'Team Gemini');
+  assert.equal((await publicAccounts().accounts())[1].maxConcurrent, 1);
+  assert.equal(await routing.revisionFor(a, feishu, { sessionId: 'new-topic' }), secondRev);
+  assert.equal(await routing.revisionFor(a, feishu, { previousRevision: publicRev }), publicRev, 'existing affinity outranks priority');
+  const oneSlot = await routing.acquirePublicSlot(secondRev, { runId: 'fixture-one', waitMs: 0 });
+  try {
+    assert.equal((await call(b, 'public/status')).data.accounts[1].activeExecutions, 1);
+    assert.equal(await routing.revisionFor(a, feishu, { sessionId: 'new-topic' }), publicRev, 'new topics prefer an account with capacity');
+    await assert.rejects(routing.acquirePublicSlot(secondRev, { runId: 'fixture-two', waitMs: 0 }), /并发已满/);
+    assert.equal((await setRouting(secondBody, { enabled: false })).code, 200);
+    assert.equal((await call(b, 'public/status')).data.accounts[1].activeExecutions, 1, 'disable leaves active work alone');
+    assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), publicRev);
+    await assert.rejects(routing.acquirePublicSlot(secondRev, { runId: 'fixture-two', waitMs: 0 }), /已暂停/);
+    assert.equal((await setRouting(legacyBody, { enabled: false })).code, 200);
+    await assert.rejects(routing.revisionFor(a, feishu), /均已暂停/);
+    assert.equal(await routing.revisionFor(b, feishu), revB);
+    assert.equal((await setRouting(legacyBody, { enabled: true })).code, 200);
+    assert.equal((await setRouting(secondBody, { enabled: true, label: 'Account 2' })).code, 200);
+  } finally { await oneSlot.release(); }
   assert.equal((await call(a, 'public/start', { label: 'Account 2' })).code, 409);
   assert.equal((await call(a, 'public/start', { label: 'not-a-team-label@example.test' })).code, 400);
   await call(a, 'public/start', secondBody);
@@ -217,7 +242,6 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   assert.equal((await call(b, 'public/disconnect', secondBody, admin)).data.accounts.length, 1);
   await assert.rejects(routing.requireHome(a, secondRev), /已变化/);
   assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), publicRev);
-  const legacyBody = { accountId: PUBLIC_ANTIGRAVITY_SLOT, revision: legacy };
   assert.equal((await call(b, 'public/disconnect', legacyBody, admin)).data.bound, false);
   assert.equal(await routing.revisionFor(a, feishu), '');
   await assert.rejects(routing.requireHome(a, publicRev), /已变化/);

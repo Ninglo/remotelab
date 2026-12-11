@@ -12,7 +12,8 @@ const [template, css, js] = await Promise.all(['templates/chat.html', 'static/ch
   'static/chat/antigravity-server-auth.js'].map(load));
 const section = template.match(/<section[^>]+id="settings-public-antigravity"[^>]*>[\s\S]*?<\/section>/)?.[0];
 assert.ok(section);
-const row = (label, id, remaining = .8) => ({ label, id, revision: `fixture-${id}`, usage: {
+const row = (label, id, remaining = .8) => ({ label, id, revision: `fixture-${id}`, enabled: true, priority: 10, maxConcurrent: null,
+  activeExecutions: 0, usage: {
   state: 'available', checkedAt: Date.now(), refreshing: false,
   quotas: [{ group: 'Gemini Models', name: 'Weekly Limit Remaining', remaining, resetAt: Date.now() + 3600000 }],
 } });
@@ -41,6 +42,12 @@ try {
         pending = body.label;
         login = { phase: 'authorize', url: 'https://accounts.google.com/o/oauth2/auth' };
       }
+      if (action === 'routing') {
+        const { accountId, revision, ...settings } = body;
+        const account = accounts.find(row => row.id === accountId && row.revision === revision);
+        assert.ok(account);
+        Object.assign(account, settings);
+      }
       if (action === 'submit') {
         assert.equal(body.code, 'fixture-only-code');
         accounts.push(row(pending, '3')); login = null;
@@ -62,10 +69,25 @@ try {
     const check = page.waitForResponse(r => new URL(r.url()).searchParams.get('refresh') === '1');
     await page.getByRole('button', { name: '检查状态' }).click();
     await (await check).finished();
+    if (role === 'admin') {
+      const second = page.locator('#agyPublicAccounts .settings-app-card').nth(1);
+      await second.getByLabel('账号名称').fill('团队 Gemini');
+      await second.getByLabel('并发上限').fill('2');
+      await second.getByLabel('优先级（数字越小越优先）').fill('1');
+      await second.getByRole('button', { name: '保存设置' }).click();
+      await second.getByText('团队 Gemini', { exact: true }).waitFor();
+      assert.match(await second.innerText(), /正在运行：0 \/ 2.*优先级 1/);
+      await second.getByRole('button', { name: '暂时禁用 · 团队 Gemini' }).click();
+      await second.getByText(/已暂停/).waitFor();
+      assert.deepEqual(calls.filter(call => call.action === 'routing').map(call => call.body), [
+        { accountId: '2', revision: 'fixture-2', label: '团队 Gemini', maxConcurrent: 2, priority: 1 },
+        { accountId: '2', revision: 'fixture-2', enabled: false },
+      ]);
+    } else assert.equal(await page.getByText('并发上限', { exact: true }).count(), 0);
     if (role !== 'viewer') {
       await add.click();
       assert.equal(await add.getAttribute('aria-expanded'), 'true');
-      await page.getByLabel('账号名称').fill('团队账号 3');
+      await page.locator('#agyPublicLabel').fill('团队账号 3');
       await page.getByRole('button', { name: '开始 Google 授权' }).click();
       await page.getByRole('link', { name: '在 Google 授权' }).waitFor();
       assert.deepEqual(calls.find(call => call.action === 'start')?.body, { label: '团队账号 3' });

@@ -599,7 +599,7 @@ async function main() {
     });
   };
 
-  let providerRuntimeLease = null;
+  let providerRuntimeLease = null, antigravityPublicLease = null;
   let scheduledAgentStarted = false;
 
   const observePersonalHandoff = async (invocation, startHost) => {
@@ -750,6 +750,7 @@ async function main() {
       onProcess: async proc => {
         activeProc = proc;
         await providerRuntimeLease?.setToolProcessId(proc.pid);
+        await antigravityPublicLease?.setToolProcessId(proc.pid);
         await codexAccount?.lease.setToolProcessId(proc.pid);
         const toolProcessIdentity = await readProcessIdentity(proc.pid);
         await updateRun(runId, current => ({ ...current, toolProcessId: proc.pid, toolProcessIdentity }));
@@ -825,6 +826,7 @@ async function main() {
     });
 
     await providerRuntimeLease?.setToolProcessId(proc.pid);
+    await antigravityPublicLease?.setToolProcessId(proc.pid);
     await codexAccount?.lease.setToolProcessId(proc.pid);
     const toolProcessIdentity = await readProcessIdentity(proc.pid);
     await updateRun(runId, (current) => ({
@@ -935,6 +937,12 @@ async function main() {
 
   try {
     await acquireProviderLease();
+    if (manifest.tool === 'antigravity') {
+      antigravityPublicLease = await serverAntigravityRouting.acquirePublicSlot(manifest.antigravityBindingRevision, {
+        runId, sessionId: manifest.sessionId, isCancelled,
+        onWait: () => logSidecarDiagnostic(runId, '等待 Antigravity 公用账号并发名额'),
+      });
+    }
 
     if (initialInvocation.isCodexFamily || pooledPi) {
       codexAccount = await codexAccounts.acquireForRun({ runId, sessionId: manifest.sessionId,
@@ -1178,6 +1186,7 @@ async function main() {
     await piRuntime?.close().catch(error => logSidecarDiagnostic(runId, 'Pi runtime cleanup failed', { code: error.code }));
     await handoffSlot?.lease.release();
     await codexAccount?.lease.release();
+    await antigravityPublicLease?.release();
     await releaseProviderLease();
   }
 

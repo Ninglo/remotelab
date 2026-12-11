@@ -31,7 +31,11 @@
       const key = JSON.stringify([rows, data.canManage, data.canDisconnect, actionsAvailable]);
       if (key === lastRows) return;
       lastRows = key;
-      const nodes = rows.map(({ id: accountId, revision, label: name, usage }) => {
+      const focused = list.contains(document.activeElement) ? document.activeElement : null;
+      const drafts = new Map([...list.querySelectorAll('[data-agy-account]')].flatMap(input =>
+        input.value !== input.defaultValue ? [[`${input.dataset.agyAccount}:${input.name}`, input.value]] : []));
+      const nodes = rows.map(({ id: accountId, revision, label: name, usage, enabled = true, activeExecutions = 0,
+        priority = 10, maxConcurrent = null }) => {
         const row = document.createElement('section');
         row.className = 'settings-app-card';
         const header = document.createElement('div');
@@ -44,7 +48,10 @@
         const detail = text('div', [usage.checkedAt != null ? `检查于 ${clock(usage.checkedAt)}` : '',
           usage.refreshing ? '正在检查' : ''].filter(Boolean).join(' · '));
         detail.className = 'settings-app-description';
-        row.append(header, detail);
+        const full = maxConcurrent !== null && activeExecutions >= maxConcurrent;
+        const routing = text('div', `${enabled ? '已启用' : '已暂停'} · 正在运行：${activeExecutions} / ${maxConcurrent ?? '不限'}${enabled && full ? ' · 并发已满' : ''} · 优先级 ${priority}`);
+        routing.className = 'settings-app-description';
+        row.append(header, detail, routing);
         if (usage.quotas.length) {
           const quotas = document.createElement('div');
           quotas.className = 'settings-app-description';
@@ -55,24 +62,67 @@
           row.append(quotas);
         } else if (usage.state === 'available') detail.append(' · Google 暂未返回额度');
         const body = { accountId, revision };
+        if (data.canDisconnect) {
+          const settings = document.createElement('form');
+          settings.className = 'settings-codex-allocation';
+          function input(name, title, value, min) {
+            const label = text('label', title);
+            const el = document.createElement('input');
+            el.name = name;
+            el.dataset.agyAccount = accountId;
+            el.defaultValue = String(value);
+            el.value = drafts.get(`${accountId}:${name}`) ?? el.defaultValue;
+            if (min !== undefined) { el.type = 'number'; el.min = min; el.step = 1; }
+            label.append(el); settings.append(label);
+            return el;
+          }
+          const accountLabel = input('label', '账号名称', name);
+          accountLabel.required = true; accountLabel.maxLength = 40;
+          const cap = input('maxConcurrent', '并发上限', maxConcurrent ?? '', 1);
+          cap.placeholder = '不限';
+          const order = input('priority', '优先级（数字越小越优先）', priority, 0);
+          order.required = true;
+          const save = text('button', '保存设置');
+          save.className = 'settings-app-btn'; save.type = 'submit';
+          settings.append(save);
+          settings.addEventListener('submit', event => {
+            event.preventDefault();
+            const changes = {};
+            if (accountLabel.value !== accountLabel.defaultValue) changes.label = accountLabel.value.trim();
+            if (cap.value !== cap.defaultValue) changes.maxConcurrent = cap.value === '' ? null : Number(cap.value);
+            if (order.value !== order.defaultValue) changes.priority = Number(order.value);
+            if (Object.keys(changes).length) void update('routing', { ...body, ...changes });
+          });
+          row.append(settings);
+        }
         const actions = document.createElement('div');
         actions.className = 'settings-app-actions';
-        function button(action, handler) {
+        function button(action, handler, disabled = false) {
           const el = text('button', action);
-          el.type = 'button'; el.className = 'settings-app-btn'; el.addEventListener('click', handler);
+          el.type = 'button'; el.className = 'settings-app-btn'; el.disabled = disabled; el.addEventListener('click', handler);
           el.setAttribute('aria-label', `${action} · ${name}`);
           actions.append(el);
         }
         if (data.canManage && actionsAvailable) button('重新授权', () => {
           if (window.confirm(`为「${name}」重新授权？请在 Google 选择同一个账号。要绑定另一个账号，请用「新增公用账号」。`)) void update('start', body);
         });
-        if (data.canDisconnect && actionsAvailable) button('移出', () => {
-          if (window.confirm(`移出「${name}」？后续飞书请求将不再使用此账号，其他公用号不受影响。`)) void update('disconnect', body);
-        });
+        if (data.canDisconnect) {
+          button('开启使用', () => update('routing', { ...body, enabled: true }), enabled);
+          button('暂时禁用', () => {
+            if (rows.some(other => other.id !== accountId && other.enabled) || window.confirm('这是最后一个启用的公用号。禁用后，未绑定个人号的新飞书请求将无法使用公用池；已运行任务不停止。确定禁用？')) {
+              void update('routing', { ...body, enabled: false });
+            }
+          }, !enabled);
+          if (actionsAvailable) button('移出', () => {
+            if (window.confirm(`移出「${name}」？后续飞书请求将不再使用此账号，其他公用号不受影响。`)) void update('disconnect', body);
+          });
+        }
         if (actions.childElementCount) row.append(actions);
         return row;
       });
       list.replaceChildren(...nodes);
+      if (focused?.dataset.agyAccount) [...list.querySelectorAll('[data-agy-account]')].find(input =>
+        input.dataset.agyAccount === focused.dataset.agyAccount && input.name === focused.name)?.focus({ preventScroll: true });
     }
     function render(data) {
       const login = data.login;

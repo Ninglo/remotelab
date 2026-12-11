@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir, rmdir } from 'node:fs/promises';
+import { readdir, rm, rmdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
 import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
-import { serialQueue } from '../lib/durable-records.mjs';
+import { readRecord, serialQueue, writeDurableJson } from '../lib/durable-records.mjs';
+import { withFileLock } from '../lib/file-lock.mjs';
+import { acquireCodexRunSlot as acquireRunSlot, readCodexRunSlots as readRunSlots } from '../lib/codex-run-slots.mjs';
 import { antigravityRevisionPattern, antigravityServerAuth, antigravityUsageFailure, createServerAntigravityAuth,
   runAntigravityUsage, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 
@@ -14,6 +17,10 @@ const slotId = id => id === PUBLIC_ANTIGRAVITY_SLOT || (typeof id === 'string' &
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 const REFRESH_MS = 60_000;
 const MANUAL_REFRESH_MS = 10_000;
+const settingsDefaults = { enabled: true, priority: 10, maxConcurrent: null };
+const validLabel = value => typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} _().-]{0,39}$/u.test(value);
+const validPriority = value => Number.isSafeInteger(value) && value >= 0;
+const validCap = value => value === null || (Number.isSafeInteger(value) && value >= 1);
 
 export function parseAntigravityPublicUsage(stdout) {
   const result = JSON.parse(stdout);
@@ -38,13 +45,24 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
     bindingPath: (id, directory) => id === PUBLIC_ANTIGRAVITY_SLOT ? join(directory, 'binding.json') : join(active, `${id}.json`),
     allowed: id => process.platform === 'linux' && slotId(id) });
   const serialize = serialQueue();
+  const routeFile = id => join(root, 'routing', `${id}.json`);
+  const activeExecutions = async id => (await readRunSlots(root, id)).length;
+  async function readSettings(id) {
+    const settings = await readRecord(routeFile(id));
+    if (settings === null) return settingsDefaults;
+    if (typeof settings?.enabled !== 'boolean' || !validPriority(settings.priority) || !validCap(settings.maxConcurrent)
+      || (settings.label !== undefined && !validLabel(settings.label))) throw new Error('Invalid Antigravity routing settings');
+    return settings;
+  }
   const usage = new Map();
   let workers = 0;
   let pending, lastError = '';
 
   async function readSlot(id) {
     const binding = await auth.getBinding(id);
-    return binding ? { id, revision: binding.revision, label: binding.label || '原有公用号' } : null;
+    if (!binding) return null;
+    const { label, ...routing } = await readSettings(id);
+    return { id, revision: binding.revision, label: label || binding.label || '原有公用号', ...routing };
   }
   async function accounts() {
     const names = await readdir(active).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -121,7 +139,8 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
   async function status(actor, access, { refresh = false } = {}) {
     const login = access.canManage ? await loginStatus(actor) : {};
     const list = syncUsage(await accounts(), refresh);
-    return { bound: list.length > 0, accounts: list, ...login, ...(access.canManage && lastError ? { error: lastError } : {}) };
+    const withLoad = await Promise.all(list.map(async row => ({ ...row, activeExecutions: await activeExecutions(row.id) })));
+    return { bound: list.length > 0, accounts: withLoad, ...login, ...(access.canManage && lastError ? { error: lastError } : {}) };
   }
   async function requireSlot(id, revision) {
     if (!slotId(id) || typeof revision !== 'string') throw fail('请选择列表中的公用号。', 400);
@@ -130,19 +149,38 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
     return row;
   }
   return {
-    accounts, readSlot, status,
+    accounts, readSlot, status, activeExecutions,
     requireHome: auth.requireHome,
+    async acquire(id, revision, { runId, sessionId, isCancelled = () => false, onWait, waitMs = 60_000 }) {
+      const deadline = Date.now() + waitMs;
+      let reported = false;
+      while (true) {
+        if (await isCancelled()) throw fail('已取消等待公用账号。');
+        const lease = await withFileLock(routeFile(id), async () => {
+          const account = await requireSlot(id, revision);
+          if (!account.enabled) throw fail('此 Antigravity 公用账号已暂停。请重新发送。');
+          if (account.maxConcurrent !== null && await activeExecutions(id) >= account.maxConcurrent) return null;
+          await auth.requireHome(id, revision);
+          // Reserve even with no limit so the live count and later limit changes include this run.
+          return acquireRunSlot(root, id, { runId, sessionId, isCancelled });
+        });
+        if (lease) return lease;
+        if (!reported) { await onWait?.(); reported = true; }
+        if (Date.now() >= deadline) throw fail('公用账号并发已满，请稍后重试。');
+        await delay(500);
+      }
+    },
     mutate(action, body, actor, access) {
       return serialize(async () => {
         const state = await loginStatus(actor);
-        if (state.occupied && action !== 'disconnect') throw fail('另一位有绑定权限的人员正在授权，请等本次授权结束。');
+        if (state.occupied && ['start', 'submit', 'cancel'].includes(action)) throw fail('另一位有绑定权限的人员正在授权，请等本次授权结束。');
         if (action === 'start') {
           if (state.login) throw fail('请先完成或取消当前授权。');
           let id, label;
           if (Object.hasOwn(body, 'accountId')) id = (await requireSlot(body.accountId, body.revision)).id;
           else {
             label = typeof body.label === 'string' ? body.label.trim() : '';
-            if (!/^[\p{L}\p{N}][\p{L}\p{N} _().-]{0,39}$/u.test(label)) throw fail('请输入 1–40 字的团队备注，不要填写 Google 邮箱。', 400);
+            if (!validLabel(label)) throw fail('请输入 1–40 字的团队名称，不要填写 Google 邮箱。', 400);
             if ((await accounts()).some(row => row.label.toLowerCase() === label.toLowerCase())) throw fail('这个备注已存在；如需续签，请从对应账号操作。');
             id = `${PUBLIC_ANTIGRAVITY_SLOT}_${randomUUID()}`;
           }
@@ -153,11 +191,28 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
           if (!state.login || !pending) throw fail('没有待完成的授权，请重新开始。');
           if (action === 'submit') await auth.submit(pending.id, body.code, actor);
           else await auth.cancel(pending.id, actor);
-        } else if (action === 'disconnect') {
+        } else if (action === 'disconnect' || action === 'routing') {
           const { id } = await requireSlot(body.accountId, body.revision);
-          if (id === pending?.id) throw fail('这个账号正在授权，请等授权结束后再移出。');
-          await auth.disconnect(id, actor);
-          usage.delete(id);
+          await withFileLock(routeFile(id), async () => {
+            await requireSlot(id, body.revision);
+            if (action === 'disconnect') {
+              if (id === pending?.id) throw fail('这个账号正在授权，请等授权结束后再移出。');
+              await auth.disconnect(id, actor);
+              await rm(routeFile(id), { force: true });
+              usage.delete(id);
+              return;
+            }
+            const next = { ...await readSettings(id) };
+            for (const key of ['enabled', 'priority', 'maxConcurrent', 'label']) {
+              if (Object.hasOwn(body, key)) next[key] = body[key];
+            }
+            if (typeof next.enabled !== 'boolean' || !validPriority(next.priority) || !validCap(next.maxConcurrent)
+              || (next.label !== undefined && !validLabel(next.label))) throw fail('账号名称、优先级或并发上限无效。', 400);
+            if (next.label && (await accounts()).some(account => account.id !== id && account.label.toLowerCase() === next.label.toLowerCase())) {
+              throw fail('这个账号名称已存在。');
+            }
+            await writeDurableJson(routeFile(id), next);
+          });
         }
         return status(actor, access);
       });
@@ -191,16 +246,22 @@ export function createServerAntigravityRouting({ personal = antigravityServerAut
       const previous = publicReference(previousRevision);
       if (previous) {
         const existing = await shared.readSlot(previous.id);
-        if (existing) return referenceFor(existing);
+        // Keep existing provider conversations on the assigned account, even if it must wait for a slot.
+        if (existing?.enabled) return referenceFor(existing);
       }
       const pool = await shared.accounts();
-      // Assign new conversations deterministically; never rotate a failed request to use another quota.
-      let winner, best = '';
-      for (const account of pool) {
-        const score = createHash('sha256').update(`${sessionId || personId}:${account.id}`).digest('hex');
-        if (score > best) { winner = account; best = score; }
-      }
-      return winner ? referenceFor(winner) : '';
+      if (!pool.length) return '';
+      const enabled = pool.filter(account => account.enabled);
+      if (!enabled.length) throw fail('所有 Antigravity 公用账号均已暂停，请启用一个或绑定个人账号。');
+      const ranked = await Promise.all(enabled.map(async account => ({ account,
+        full: account.maxConcurrent !== null && await shared.activeExecutions(account.id) >= account.maxConcurrent,
+        score: createHash('sha256').update(`${sessionId || personId}:${account.id}`).digest('hex') })));
+      ranked.sort((a, b) => Number(a.full) - Number(b.full) || a.account.priority - b.account.priority || b.score.localeCompare(a.score));
+      return referenceFor(ranked[0].account);
+    },
+    acquirePublicSlot(revision, options) {
+      const ref = publicReference(revision);
+      return ref ? shared.acquire(ref.id, ref.rev, options) : null;
     },
     requireHome(personId, revision) {
       if (!serverAntigravityEnabled(personId)) throw fail('需要已验证的 Antigravity 请求人。');

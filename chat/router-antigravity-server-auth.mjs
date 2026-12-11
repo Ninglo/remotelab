@@ -3,7 +3,8 @@ import { validSourcePerson } from '../lib/model-source-scope.mjs';
 import { antigravityServerAuth, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 import { publicAntigravityAccounts } from './antigravity-public-accounts.mjs';
 
-const publicBodyKeys = { start: ['label', 'accountId', 'revision'], submit: ['code'], cancel: [], disconnect: ['accountId', 'revision'] };
+const publicBodyKeys = { start: ['label', 'accountId', 'revision'], submit: ['code'], cancel: [], disconnect: ['accountId', 'revision'],
+  routing: ['accountId', 'revision', 'label', 'priority', 'maxConcurrent', 'enabled'] };
 
 export function publicAntigravityBindingAccess({ personId, browser, restricted, administrator },
   binderIds = process.env.REMOTELAB_PUBLIC_ANTIGRAVITY_BINDER_PERSON_IDS || '') {
@@ -34,9 +35,10 @@ export async function handleAntigravityServerAuth({ req, res, pathname, authSess
       writeJson(res, 200, { ...status, ...access });
       return true;
     }
-    if (req.method === 'POST' && ['start', 'submit', 'cancel', 'disconnect'].includes(action)) {
-      if (!access.canManage || (action === 'disconnect' && !access.canDisconnect)) {
-        writeJson(res, 403, { error: action === 'disconnect' ? '仅管理员可解除 SG 公用绑定。' : '请由有绑定权限的人员在本人网页登录后操作。' });
+    if (req.method === 'POST' && (['start', 'submit', 'cancel', 'disconnect'].includes(action) || (isPublic && action === 'routing'))) {
+      const adminOnly = isPublic && ['disconnect', 'routing'].includes(action);
+      if (!access.canManage || (adminOnly && !access.canDisconnect)) {
+        writeJson(res, 403, { error: adminOnly ? '仅管理员可管理公用账号分配或移出账号。' : '请由有绑定权限的人员在本人网页登录后操作。' });
         return true;
       }
       if (req.headers['sec-fetch-site'] === 'cross-site' || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
