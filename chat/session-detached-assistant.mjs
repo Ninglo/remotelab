@@ -8,6 +8,8 @@ import { appendUsageLedgerRecord, buildDetachedUsageLedgerRecord } from './usage
 import { captureBackgroundPrompt } from './prompt-review.mjs';
 
 const DEFAULT_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+const shutdown = new AbortController();
+export function stopDetachedAssistantPrompts() { shutdown.abort(); }
 
 function appendDetachedPromptUsage(sessionMeta, usageEvent, usageTracking = {}, state = 'completed') {
   if (!usageTracking || !usageEvent) return false;
@@ -29,6 +31,8 @@ function appendDetachedPromptUsage(sessionMeta, usageEvent, usageTracking = {}, 
 }
 
 export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = {}) {
+  const { signal } = shutdown;
+  signal.throwIfAborted();
   await captureBackgroundPrompt(sessionMeta, prompt, options.usageTracking?.operation).catch(() => console.error('[prompt-review] Background prompt capture failed'));
   const {
     folder,
@@ -65,7 +69,8 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     runtimeFamily: invocation.runtimeFamily,
   });
   const account = invocation.runtimeFamily === 'codex-json'
-    ? await codexAccounts.acquireForRun({ sessionId: sessionMeta.id || '', model: options.model ?? model, waitTimeoutMs: timeoutMs }) : null;
+    ? await codexAccounts.acquireForRun({ sessionId: sessionMeta.id || '', model: options.model ?? model,
+      waitTimeoutMs: timeoutMs, isCancelled: () => signal.aborted }) : null;
   if (account) {
     env.CODEX_HOME = account.home;
     env.CODEX_SQLITE_HOME = account.sqliteHome;
@@ -74,9 +79,11 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
 
   let proc;
   try {
+    signal.throwIfAborted();
     proc = spawn(resolvedCmd, invocation.args, {
       cwd: resolvedFolder,
       env,
+      signal,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (error) { await account?.lease.release(); throw error; }

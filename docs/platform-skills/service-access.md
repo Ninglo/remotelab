@@ -33,9 +33,13 @@ and automatically learned methods are not current permission evidence.
 Confirm the exact affected services, their `WorkingDirectory`, current
 `/api/build-info`, clean source and relevant local validation. Preserve concurrent edits
 and inactive services. A coupled update must cover each necessary connector
-as well as the core; restarting the core alone does not update separately
-managed connectors. Do not use `kill` or launch a second consumer as a
-permission workaround.
+as well as the core; do not assume restarting the core loads connector code. On
+systemd, when deploying to both units on the same host and the registered
+route permits it, submit both names in one `systemctl restart` transaction.
+With `After=` the connector starts after the core's start job. Do not follow a
+core restart with a second connector restart if the core already pulls its
+connector into the transaction: that can cancel an in-flight `ExecStartPre`.
+Do not use `kill` or launch a second consumer as a permission workaround.
 
 Execute the chosen command through the existing service manager only when
 the current task authorizes those targets. Loopback SSH is an alternate

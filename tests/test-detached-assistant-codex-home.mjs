@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const repoRoot = dirname(fileURLToPath(import.meta.url));
 const tempHome = mkdtempSync(join(tmpdir(), 'remotelab-detached-codex-home-'));
@@ -17,6 +18,8 @@ const machineCodexHome = join(tempHome, '.codex');
 mkdirSync(tempBin, { recursive: true });
 mkdirSync(tempConfig, { recursive: true });
 mkdirSync(tempMemory, { recursive: true });
+mkdirSync(machineCodexHome, { recursive: true });
+writeFileSync(join(machineCodexHome, 'auth.json'), '{"tokens":{}}', { mode: 0o600 });
 
 const fakeCodexPath = join(tempBin, 'fake-detached-codex');
 writeFileSync(
@@ -31,6 +34,11 @@ if (outputPath) {
 if (!codexHome) {
   console.error('CODEX_HOME missing');
   process.exit(1);
+}
+if (process.env.REMOTELAB_TEST_BLOCKED_PROMPT) {
+  fs.writeFileSync(process.env.REMOTELAB_TEST_BLOCKED_PROMPT, String(process.pid));
+  setInterval(() => {}, 60000);
+  return;
 }
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fake-thread' }));
 console.log(JSON.stringify({ type: 'turn.started' }));
@@ -86,6 +94,8 @@ delete process.env.CODEX_HOME;
 const detached = await import(pathToFileURL(join(repoRoot, 'chat', 'session-detached-assistant.mjs')).href);
 
 const { runDetachedAssistantPrompt } = detached;
+const { codexAccounts } = await import('../lib/codex-accounts.mjs');
+await codexAccounts.mutate(data => { data.accounts[0].account = { type: 'chatgpt', email: 'fixture@example.invalid' }; });
 const response = await runDetachedAssistantPrompt(
   {
     id: 'session_detached',
@@ -99,12 +109,42 @@ const capturedCodexHome = readFileSync(envCapturePath, 'utf8').trim();
 assert.equal(response, 'Detached helper ok');
 assert.equal(capturedCodexHome, machineCodexHome, 'detached assistant Codex runs should use the machine Codex home');
 
-const { codexAccounts } = await import(pathToFileURL(join(repoRoot, 'lib', 'codex-accounts.mjs')).href);
 process.env.REMOTELAB_TEST_OVERSIZED_SPAWN_ENV = 'x'.repeat(150000);
 try {
   await assert.rejects(runDetachedAssistantPrompt({ id: 'session_detached', folder: tempHome, tool: fakeToolId }, 'Launch failure'), /E2BIG/);
 } finally { delete process.env.REMOTELAB_TEST_OVERSIZED_SPAWN_ENV; }
 assert.equal(await codexAccounts.inUse(await codexAccounts.account()), false, 'failed helper launches release liveness');
+
+const marker = join(tempHome, 'blocked-child');
+process.env.REMOTELAB_TEST_BLOCKED_PROMPT = marker;
+const { createRequestCompletion } = await import('../chat/request-completion.mjs');
+let clock = 0;
+let record = { key: 'fixture', postCompletionPending: true };
+const store = { get: async () => record, mutate: async (_, fn) => { record = fn(record); }, archiveFinished: async () => {} };
+const complete = createRequestCompletion({ store, now: () => clock });
+const session = { id: 'session_detached', folder: tempHome, tool: fakeToolId };
+await complete(record, { memoryWriteback: () => runDetachedAssistantPrompt(session, 'blocked') }, { wait: false });
+let pid;
+const deadline = Date.now() + 5000;
+while (Date.now() < deadline && !pid) {
+  try { pid = Number(readFileSync(marker, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!pid) await delay(20);
+}
+assert.ok(pid, 'prompt process must be running before shutdown');
+assert.equal(record.completionEffects.memoryWriteback.state, 'running');
+detached.stopDetachedAssistantPrompts();
+await complete.idle();
+assert.equal(record.completionEffects.memoryWriteback.state, 'failed', 'shutdown drains the interrupted attempt receipt');
+assert.equal(record.postCompletionPending, true, 'interrupted review stays pending for ordinary recovery');
+await assert.rejects(runDetachedAssistantPrompt(session, 'late work'), { name: 'AbortError' });
+clock = record.completionEffects.memoryWriteback.retryAt;
+await createRequestCompletion({ store, now: () => clock })(record, { memoryWriteback: async () => {} });
+assert.equal(record.completionEffects.memoryWriteback.state, 'done', 'a new controller can finish the pending review');
+assert.equal(record.completionEffects.memoryWriteback.attempts, 2);
+const leaseDeadline = Date.now() + 2000;
+while (Date.now() < leaseDeadline && await codexAccounts.inUse(await codexAccounts.account())) await delay(20);
+assert.equal(await codexAccounts.inUse(await codexAccounts.account()), false, 'shutdown cancels the prompt and releases liveness');
+assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 
 rmSync(tempHome, { recursive: true, force: true });
 

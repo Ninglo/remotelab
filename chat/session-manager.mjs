@@ -223,6 +223,7 @@ import {
   maybeApplyAssistantWorkSummary,
 } from './session-assistant-followups.mjs';
 import { runDetachedAssistantPrompt } from './session-detached-assistant.mjs';
+export { stopDetachedAssistantPrompts } from './session-detached-assistant.mjs';
 import { loadCompletedTurnContext, loadTurnSourceRequest } from './session-turn-context.mjs';
 import {
   buildFeishuAmbientIncompleteWorkNotice,

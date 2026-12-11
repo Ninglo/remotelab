@@ -134,6 +134,9 @@ async function shutdown() {
   server.close();
   server.closeIdleConnections?.();
   console.log('Shutting down chat server...');
+  // Drain completion receipts, not background model calls. Unfinished reviews
+  // retain their persisted retry state; foreground runners are separate.
+  sessionManager.stopDetachedAssistantPrompts();
   if (mailWorker) mailWorker.stop();
   if (indxSiteReader) {
     await new Promise(resolve => {

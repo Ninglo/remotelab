@@ -32,6 +32,7 @@ When the control plane shuts down during an active run:
 
 - the browser loses its current socket / page continuity
 - the detached runner keeps writing `execution.json`, `spool.jsonl`, and `result.json`
+- the controller cancels optional background memory-review model calls, including their account-capacity wait, then drains the completion receipts; pending reviews follow existing recovery and attempt limits
 - after restart, the request runtime resumes projection from durable files; HTTP reads return the resulting state
 
 ### 2. Operational sequence
