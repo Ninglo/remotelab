@@ -62,6 +62,79 @@ export function createMeetingCli(runtime) {
     return result.data;
   };
 }
+function documentReadAttempt(errors) {
+  return async (stage, operation) => {
+    try { return await operation(); }
+    catch (error) { errors.push({ stage, ...materialError(error) }); return null; }
+  };
+}
+
+async function resolveMeetingDocumentLinks(meetingId, base, { api, cli, attempt, lookupNote, known = {} }) {
+  const artifacts = await attempt('artifacts', () => api({ method: 'GET',
+    url: `/open-apis/vc/v1/meetings/${meetingId}`, params: { query_mode: 1 } }));
+  const related = artifacts?.related_artifacts || {};
+  const docUrl = token => tokenPattern.test(token || '') && artifactToken(`${base}/docx/${token}`, 'docx')
+    ? `${base}/docx/${token}` : '';
+  let summaryDocUrl = known.summaryDocUrl || docUrl(related.note_doc_token);
+  let verbatimDocUrl = known.verbatimDocUrl || docUrl(related.verbatim_doc_token);
+  let noteArtifacts, noteId;
+  // Bot meeting metadata can expose note_id even while related_artifacts is empty.
+  // The user-only Note metadata fallback requires the existing policy opt-in.
+  if (lookupNote && (!summaryDocUrl || !verbatimDocUrl || lookupNote === 'read_original')) {
+    const metadata = await attempt('meeting_note_id', () => api({ method: 'GET',
+      url: `/open-apis/vc/v1/meetings/${meetingId}`, params: { query_mode: 0 } }));
+    noteId = metadata?.meeting?.note_id;
+    if (/^\d{10,30}$/.test(noteId || '')) {
+      const data = await attempt('note_metadata', async () => {
+        const data = await cli(['note', '+detail', '--note-id', noteId], 'user');
+        if (data?.note?.note_id !== noteId) throw new Error('Note metadata identity mismatch');
+        return data;
+      });
+      noteArtifacts = data?.note;
+      summaryDocUrl ||= docUrl(noteArtifacts?.note_doc_token);
+      verbatimDocUrl ||= docUrl(noteArtifacts?.verbatim_doc_token);
+    } else noteId = '';
+  }
+  if (summaryDocUrl === verbatimDocUrl) verbatimDocUrl = '';
+  return { summaryDocUrl, verbatimDocUrl, noteArtifacts, noteId };
+}
+
+function documentStatus({ summaryDocUrl, verbatimDocUrl, noteArtifacts }, errors) {
+  const reason = (...stages) => {
+    const failure = errors.find(error => stages.includes(error.stage));
+    return failure?.code ? `飞书接口返回 ${failure.code}`
+      : failure ? '飞书文档读取失败' : '飞书未返回独立文档链接';
+  };
+  const metadataStages = ['note_metadata', 'meeting_note_id', 'artifacts'];
+  return { summaryDocUrl, verbatimDocUrl,
+    summaryDocReason: summaryDocUrl ? '' : reason(...metadataStages),
+    verbatimDocReason: verbatimDocUrl ? '' : noteArtifacts?.note_display_type === 'unified'
+      ? '飞书提供一体式纪要，未返回独立逐字稿文档' : reason('verbatim_document', ...metadataStages) };
+}
+
+// Finalization checks only the missing document slots. It neither re-exports
+// Minutes nor overwrites the original source bundle.
+export async function refreshMeetingDigestDocuments(runtime, meetingId, policy, known, options = {}) {
+  const api = options.api || (args => meetingApi(runtime, args));
+  const cli = options.cli || createMeetingCli(runtime);
+  const errors = [];
+  const attempt = documentReadAttempt(errors);
+  const links = await resolveMeetingDocumentLinks(meetingId, policy.documentBaseUrl, {
+    api, cli, attempt, known, lookupNote: policy.userNoteLookup === true,
+  });
+  if (!links.verbatimDocUrl && links.summaryDocUrl && links.noteArtifacts?.note_display_type !== 'unified') {
+    const note = await attempt('note_document', () => cli(['docs', '+fetch', '--doc', links.summaryDocUrl]));
+    const url = transcriptLink(note?.document?.content || '');
+    if (url && url !== links.summaryDocUrl) {
+      const data = await attempt('verbatim_document', () => cli(['docs', '+fetch', '--doc', url]));
+      if (hasStandaloneTranscript(data?.document?.content)) links.verbatimDocUrl = url;
+    }
+  }
+  return { ...documentStatus(links, errors), errors };
+}
+
+const hasStandaloneTranscript = content => content && !content.includes('<vc-transcribe-tab') && /\d{2}:\d{2}:\d{2}/.test(content);
+
 export function createMeetingMaterialReader(runtime, options = {}) {
   const api = options.api || (args => meetingApi(runtime, args));
   const cli = options.cli || createMeetingCli(runtime);
@@ -89,53 +162,22 @@ export function createMeetingMaterialReader(runtime, options = {}) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const evidence = { meetingId: state.meetingId, readAt: new Date().toISOString(), identity: 'bot', errors: [],
       sourceRefs: hints.sourceRefs || [], minuteUrl: hints.minuteUrl || '', noteUrl: hints.noteUrl || '', transcriptUrl: '' };
-    const attempt = async (name, operation) => {
-      try { return await operation(); }
-      catch (error) { evidence.errors.push({ stage: name, ...materialError(error) }); return null; }
-    };
+    const attempt = documentReadAttempt(evidence.errors);
     const recording = await attempt('recording', () => api({ method: 'GET',
       url: `/open-apis/vc/v1/meetings/${state.meetingId}/recording` }));
     if (artifactToken(recording?.recording?.url, 'minutes')) evidence.minuteUrl ||= recording.recording.url;
-    const artifacts = await attempt('artifacts', () => api({ method: 'GET',
-      url: `/open-apis/vc/v1/meetings/${state.meetingId}`, params: { query_mode: 1 } }));
-    const related = artifacts?.related_artifacts || {};
-    // Tokens returned by the provider are identifiers, never arbitrary paths.
-    const base = policy.documentBaseUrl || (hints.noteUrl ? new URL(hints.noteUrl).origin : '');
-    const docUrl = token => tokenPattern.test(token || '') && artifactToken(`${base}/docx/${token}`, 'docx')
-      ? `${base}/docx/${token}` : '';
-    evidence.noteUrl ||= docUrl(related.note_doc_token);
-    let summaryDocUrl = docUrl(related.note_doc_token);
-    let verbatimDocUrl = docUrl(related.verbatim_doc_token);
     let transcript = '';
     const minuteToken = artifactToken(evidence.minuteUrl, 'minutes');
     if (minuteToken) transcript = await attempt('minutes_transcript', () => exportTranscript(minuteToken)) || '';
     if (transcript.trim()) evidence.transcriptUrl = evidence.minuteUrl;
-    let noteArtifacts;
-    // Some tenants expose note_id in meeting metadata while hiding the
-    // query_mode=1 artifact fields. The Note API is user-only: use an existing
-    // authorized identity only when this instance explicitly opts in. Normal
-    // content reads and all group writes remain Bot operations; unified text
-    // has its own explicit userNoteTranscript opt-in below.
-    if ((!transcript.trim() || (includeDigestDocuments && (!summaryDocUrl || !verbatimDocUrl)))
-        && policy.userNoteLookup === true) {
-      const metadata = await attempt('meeting_note_id', () => api({ method: 'GET',
-        url: `/open-apis/vc/v1/meetings/${state.meetingId}`, params: { query_mode: 0 } }));
-      const noteId = metadata?.meeting?.note_id;
-      if (/^\d{10,30}$/.test(noteId || '')) {
-        evidence.noteLookup = { noteId, identity: 'user', profile: runtime.config.sourceRouteId || 'default' };
-        const data = await attempt('note_metadata', async () => {
-          const data = await cli(['note', '+detail', '--note-id', noteId], 'user');
-          if (data?.note?.note_id !== noteId) throw new Error('Note metadata identity mismatch');
-          return data;
-        });
-        noteArtifacts = data?.note;
-        evidence.noteLookup.displayType = noteArtifacts?.note_display_type || '';
-        evidence.noteUrl ||= docUrl(noteArtifacts?.note_doc_token);
-        summaryDocUrl ||= docUrl(noteArtifacts?.note_doc_token);
-        verbatimDocUrl ||= docUrl(noteArtifacts?.verbatim_doc_token);
-      }
-    }
-    if (verbatimDocUrl === summaryDocUrl) verbatimDocUrl = '';
+    const base = policy.documentBaseUrl || (hints.noteUrl ? new URL(hints.noteUrl).origin : '');
+    const links = await resolveMeetingDocumentLinks(state.meetingId, base, { api, cli, attempt,
+      lookupNote: policy.userNoteLookup === true && (!transcript.trim() ? 'read_original' : includeDigestDocuments) });
+    const { summaryDocUrl, noteArtifacts, noteId } = links;
+    let { verbatimDocUrl } = links;
+    evidence.noteUrl ||= summaryDocUrl;
+    if (noteId) evidence.noteLookup = { noteId, identity: 'user', profile: runtime.config.sourceRouteId || 'default',
+      displayType: noteArtifacts?.note_display_type || '' };
     if (!transcript.trim() && noteArtifacts?.note_display_type === 'unified' && policy.userNoteTranscript === true) {
       const original = await attempt('unified_transcript', async () => {
         const filename = `unified-${randomUUID()}.txt`;
@@ -167,7 +209,7 @@ export function createMeetingMaterialReader(runtime, options = {}) {
         const content = data?.document?.content || '';
         // Unified notes are not a standalone transcript. Keep the missing
         // capability explicit rather than analysing the summary tab.
-        if (content && !content.includes('<vc-transcribe-tab') && /\d{2}:\d{2}:\d{2}/.test(content)) {
+        if (hasStandaloneTranscript(content)) {
           verbatimDocUrl ||= url;
           if (!transcript.trim()) { transcript = content; evidence.transcriptUrl = url; }
         }
@@ -182,19 +224,8 @@ export function createMeetingMaterialReader(runtime, options = {}) {
       evidence.sha256 = createHash('sha256').update(transcript).digest('hex');
       evidence.status = 'readable_transcript';
     } else evidence.status = evidence.errors.some(denied) ? 'permission_denied' : 'waiting_material';
-    if (includeDigestDocuments) {
-      const documentFailure = (...stages) => {
-        const failure = evidence.errors.find(error => stages.includes(error.stage));
-        return failure?.code ? `飞书接口返回 ${failure.code}`
-          : failure ? '飞书文档读取失败' : '飞书未返回独立文档链接';
-      };
-      evidence.summaryDocUrl = summaryDocUrl;
-      evidence.verbatimDocUrl = verbatimDocUrl;
-      if (!summaryDocUrl) evidence.summaryDocReason = documentFailure('note_metadata', 'meeting_note_id', 'artifacts');
-      if (!verbatimDocUrl) evidence.verbatimDocReason = noteArtifacts?.note_display_type === 'unified'
-        ? '飞书提供一体式纪要，未返回独立逐字稿文档'
-        : documentFailure('verbatim_document', 'note_metadata', 'meeting_note_id', 'artifacts');
-    }
+    if (includeDigestDocuments) Object.assign(evidence,
+      documentStatus({ summaryDocUrl, verbatimDocUrl, noteArtifacts }, evidence.errors));
     await writeDurableJson(join(dir, 'source.json'), evidence);
     return { ...evidence, sourcePath: join(dir, 'source.json'), minuteToken };
   };

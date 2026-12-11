@@ -243,10 +243,15 @@ answer and intake record.
 The initial root reserves the last line while analysis runs. The Harness
 writes `group-todos.json` with `{"todos":["short action"]}`, in review order,
 in the existing material bundle. A completed review with no proposed actions
-writes an empty array. At final publication the Connector reads the original
-Bot-owned root, edits its action line and verifies it by reading the message
-back. `group-digest-receipt.json` records the outcome. A failed edit is called
-out in the topic answer. The output contains one final topic post with the
+writes an empty array. At final publication the Connector rechecks meeting
+scope and resolves any missing standalone Docx links from the same meeting
+using the existing metadata routes. It updates those links together with the
+actions on the original Bot-owned root and reads the edited message back.
+Already resolved links are retained; slots still unavailable show the current
+reason. This step does not re-export Minutes, change sharing or start another
+retry worker. `group-digest-receipt.json` records the outcome and the planned
+edit so an uncertain Feishu response can be checked without resending the
+root. A failed edit is called out in the topic answer. The output contains one final topic post with the
 existing analysis and inline native images. Other attachments link to the
 original RemoteLab assets through the configured public address. Publication errors, including a
 Feishu size limit, remain visible in delivery state. An uncertain root create

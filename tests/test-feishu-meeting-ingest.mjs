@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createFeishuMeetingIngest, meetingIngestKey } from '../connectors/feishu/meeting-ingest.mjs';
 import { meetingDigestFiles, renderMeetingDigest, updateMeetingDigestRoot } from '../connectors/feishu/meeting-digest.mjs';
 import { createFeishuMeetingObserver } from '../connectors/feishu/meeting-observer.mjs';
-import { createMeetingMaterialReader, transcriptLink, artifactToken } from '../connectors/feishu/meeting-materials.mjs';
+import { createMeetingMaterialReader, refreshMeetingDigestDocuments, transcriptLink, artifactToken } from '../connectors/feishu/meeting-materials.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'meeting-ingest-'));
@@ -258,7 +258,21 @@ try {
   assert.match(unavailable.verbatimDocReason, /未返回独立文档/);
 
   const meetingId = '123456789025';
-  const digestPolicy = { ...p, deliveryFormat: 'meeting_digest', deliveryNotBefore: new Date(Number(discovery(meetingId).endedAt) * 1000).toISOString() };
+  const digestPolicy = { ...p, userNoteLookup: true, deliveryFormat: 'meeting_digest', deliveryNotBefore: new Date(Number(discovery(meetingId).endedAt) * 1000).toISOString() };
+  let documentsReady = false, loseEditResponse = false, documentReads = 0;
+  const lookupLateDocuments = (id, policy, known) => refreshMeetingDigestDocuments(runtime, id, policy, known, {
+    api: async ({ url, params }) => {
+      assert.ok(url.endsWith(`/meetings/${meetingId}`), 'only lookup artifacts for the target meeting');
+      documentReads++;
+      return params.query_mode === 1 ? { related_artifacts: {} }
+        : { meeting: { note_id: documentsReady ? '123456789099' : undefined } };
+    },
+    cli: async (args, identity) => {
+      assert.deepEqual(args, ['note', '+detail', '--note-id', '123456789099']);
+      assert.equal(identity, 'user');
+      return { note: { note_id: '123456789099', note_doc_token: 'note', verbatim_doc_token: 'transcript' } };
+    },
+  });
   await writeDurableJson(policyPath, digestPolicy);
   const digestApi = async args => {
     if (args.url.endsWith(`/meetings/${meetingId}`)) return { meeting: {
@@ -275,6 +289,7 @@ try {
     if (args.method === 'PUT') {
       calls.push(args);
       messages.find(item => args.url.endsWith(item.message_id)).body.content = args.data.content;
+      if (loseEditResponse) { loseEditResponse = false; throw Error('edit response lost'); }
       return {};
     }
     return api(args);
@@ -282,7 +297,7 @@ try {
   const digestWorker = make({ api: digestApi, resolveParticipantName: id => ({ ou_a: '陈晨', ou_b: '李安' })[id],
     readMaterials: async (d, hints, policy, options) => {
       assert.equal(options.includeDigestDocuments, true);
-      return { ...material(d.meetingId), ...digestMaterial };
+      return { ...material(d.meetingId), summaryDocUrl: '', verbatimDocUrl: '' };
     } });
   workers.push(digestWorker);
   failAdmission = true;
@@ -294,8 +309,8 @@ try {
   const headline = JSON.parse(messages.at(-1).body.content).text;
   assert.equal(headline, [
     '【2026-12-07 14:07】【数据对齐（演示）】',
-    '会议纪要：https://tenant.feishu.cn/docx/note',
-    '会议原文：https://tenant.feishu.cn/docx/transcript',
+    '会议纪要：暂无（飞书未返回独立文档链接）',
+    '会议原文：暂无（飞书未返回独立文档链接）',
     '参会人员：陈晨，李安（部分姓名待核实）',
     '会议时长：29分钟',
     '会后todo：暂无（待基础分析）',
@@ -305,21 +320,33 @@ try {
   assert.equal(digestTarget.sourceKind, 'feishu_meeting_digest');
   const digestFiles = meetingDigestFiles(root, meetingId);
   const finalize = () => updateMeetingDigestRoot(runtime, digestTarget, {
-    api: digestApi, getJob: id => state(digestWorker, id),
+    api: digestApi, getJob: id => state(digestWorker, id), authorize: digestWorker.authorizeDigestUpdate,
+    refreshDocuments: lookupLateDocuments,
   });
   assert.equal((await finalize()).status, 'failed', 'missing analysis never becomes an empty list');
   await writeDurableJson(digestFiles.todos, { todos: ['核对数据清单', '补齐统计口径'] });
+  await writeDurableJson(policyPath, { ...digestPolicy, notBefore: '2099-01-01T00:00:00Z' });
+  assert.equal((await finalize()).status, 'failed', 'recheck admission before late reads or edits');
+  assert.equal(documentReads, 0);
+  await writeDurableJson(policyPath, digestPolicy);
   assert.equal((await finalize()).status, 'verified');
-  assert.equal((await readRecord(digestFiles.receipt)).status, 'verified');
+  assert.match(JSON.parse(messages.at(-1).body.content).text, /会议纪要：暂无.*\n会议原文：暂无/);
+  documentsReady = true;
+  loseEditResponse = true;
+  assert.equal((await finalize()).status, 'failed', 'an uncertain edit is not yet a verified result');
+  assert.match(JSON.parse(messages.at(-1).body.content).text,
+    /会议纪要：https:\/\/tenant\.feishu\.cn\/docx\/note\n会议原文：https:\/\/tenant\.feishu\.cn\/docx\/transcript/);
   assert.match(JSON.parse(messages.at(-1).body.content).text, /会后todo：1\. 核对数据清单；2\. 补齐统计口径$/);
   assert.equal((await finalize()).status, 'verified');
-  assert.equal(calls.filter(call => call.method === 'PUT').length, 1, 'retry observes the existing update');
+  assert.equal((await readRecord(digestFiles.receipt)).status, 'verified');
+  assert.equal(documentReads, 4, 'an already planned pair of links is not fetched again');
+  assert.equal(calls.filter(call => call.method === 'PUT').length, 2, 'retry observes the existing update');
   clock += 5001;
   await run(digestWorker);
   assert.equal((await state(digestWorker, meetingId)).status, 'analysis_accepted');
   assert.equal(messages.length, priorMessageCount + 1, 'updated root is reused after a lost admission receipt');
   assert.match(renderMeetingDigest({ ...digestJob.meetingDigest, endedAt: '1796628085', verbatimDocUrl: '',
     verbatimDocReason: '飞书接口返回 99991672' }, []), /会议原文：暂无（飞书接口返回 99991672）[\s\S]+会议时长：1小时14分\n会后todo：暂无$/);
-  console.log('meeting digest: verified display fields, native documents despite Minutes export, draft-action update and idempotent readback passed');
+  console.log('meeting digest: verified display fields, native documents despite Minutes export, late document and draft-action updates with idempotent readback passed');
   console.log('meeting ingest: scope, observer handoff, subsequent event, retry, restart, material aliases, ambiguous send readback, durable admission, pause, limits and ACL fallback passed');
 } finally { for (const w of workers) w.stop(); await rm(root, { recursive: true, force: true }); }

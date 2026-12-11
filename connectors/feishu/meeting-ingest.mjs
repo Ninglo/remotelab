@@ -114,6 +114,8 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
     if (text === record.outboundText) return true;
     // A final can update the same root before the submission receipt reaches
     // this worker. Reuse the proven root when recovering that admission.
+    const receipt = await readRecord(meetingDigestFiles(runtime.config.storageDir, record.meetingId).receipt);
+    if (receipt?.messageId === record.messageId && text === receipt.plan?.text) return true;
     const todos = await readMeetingDigestTodos(runtime.config.storageDir, record.meetingId).catch(() => null);
     return todos !== null && text === renderMeetingDigest(record.meetingDigest, todos);
   }
@@ -332,5 +334,6 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
     await commands();
   }
   function stop() { closed = true; watcher?.close(); inbox.stop(); }
-  return { accept, start, stop, idle: inbox.idle, tick: inbox.tick, store: inbox.store, commands, root };
+  return { accept, start, stop, idle: inbox.idle, tick: inbox.tick, store: inbox.store, commands, root,
+    authorizeDigestUpdate: enabledFor };
 }

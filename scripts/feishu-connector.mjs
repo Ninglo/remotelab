@@ -1580,7 +1580,7 @@ async function sendFeishuMeetingReply(runtime, summary, delivery, sendText) {
     if (receipt.status !== 'verified') throw Error(receipt.error?.message || '主线回读未通过');
   } catch (error) {
     console.warn(`[feishu-meeting-ingest] digest root update: ${error.message}`);
-    text += '\n\n主线会后待办回填未完成，本条保留当前分析与拟行动。';
+    text += '\n\n主线会议链接或待办回填未完成，本条保留当前分析与拟行动。';
   }
   return sendText(runtime, summary, text, delivery.id);
 }
@@ -2832,6 +2832,7 @@ async function main() {
   });
   runtime.updateMeetingDigestRoot = target => updateMeetingDigestRoot(runtime, target, {
     getJob: id => meetingIngest.store.get(meetingIngestKey(id)),
+    authorize: meetingIngest.authorizeDigestUpdate,
   });
   const meetingObserver = createFeishuMeetingObserver(runtime, { onEnded: meetingIngest.accept });
   const wsClient = new Lark.WSClient({

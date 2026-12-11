@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { readRecord, writeDurableJson } from '../../lib/durable-records.mjs';
-import { artifactToken, materialError, meetingApi } from './meeting-materials.mjs';
+import { artifactToken, materialError, meetingApi, refreshMeetingDigestDocuments } from './meeting-materials.mjs';
 
 const time = value => /^\d+$/.test(String(value || '')) ? Number(value) * 1000 : Date.parse(value);
 const line = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
@@ -77,10 +77,11 @@ export function readDigestMessageText(item, { chatId, appId }) {
 }
 
 // Only the final delivery of the original synthetic request can update its
-// root. The analysis supplies structured actions, never provider IDs or text
-// to edit. The update is idempotent across delivery retries and restart.
+// root. Analysis supplies structured actions; the Connector resolves any late
+// document links from the same scoped meeting, never from the reply text.
 export async function updateMeetingDigestRoot(runtime, target, {
-  api = args => meetingApi(runtime, args), getJob,
+  api = args => meetingApi(runtime, args), getJob, authorize,
+  refreshDocuments = (id, policy, known) => refreshMeetingDigestDocuments(runtime, id, policy, known, { api }),
 } = {}) {
   if (!/^\d{10,30}$/.test(target.meetingId || '') || !/^om_[A-Za-z0-9]+$/.test(target.messageId || ''))
     throw Error('Invalid meeting digest target');
@@ -93,24 +94,43 @@ export async function updateMeetingDigestRoot(runtime, target, {
     throw Error('Meeting digest target is outside current policy');
   const files = meetingDigestFiles(storage, target.meetingId);
   const receipt = { meetingId: target.meetingId, messageId: target.messageId, checkedAt: new Date().toISOString() };
+  const prior = await readRecord(files.receipt);
+  let plan = prior?.messageId === target.messageId ? prior.plan : undefined;
   let status;
   try {
     const todos = job.processingMode === 'transcribe_archive' ? [] : await readMeetingDigestTodos(storage, target.meetingId);
     if (!todos) throw Error('Missing or invalid meeting action summary');
-    const text = renderMeetingDigest(job.meetingDigest, todos);
+    const currentPolicy = await authorize(job);
+    if (!usesMeetingDigest(currentPolicy, job.discovery)) throw Error('Meeting digest policy changed');
+    const digest = { ...job.meetingDigest, ...plan?.documents };
+    const documents = {};
+    const fields = [['summaryDocUrl', 'summaryDocReason'], ['verbatimDocUrl', 'verbatimDocReason']];
+    const missing = fields.filter(([key]) => !artifactToken(digest[key], 'docx'));
+    const refreshed = missing.length ? await refreshDocuments(target.meetingId, currentPolicy, digest) : {};
+    for (const [key, reason] of fields) {
+      documents[key] = artifactToken(digest[key], 'docx') ? digest[key] : refreshed[key] || '';
+      documents[reason] = documents[key] ? '' : refreshed[reason] || digest[reason] || '';
+    }
+    const text = renderMeetingDigest({ ...digest, ...documents }, todos);
     const url = `/open-apis/im/v1/messages/${target.messageId}`;
     const read = async () => readDigestMessageText(
       (await api({ method: 'GET', url })).items?.find(item => item.message_id === target.messageId),
-      { chatId: job.chatId, appId: policy.appId });
+      { chatId: job.chatId, appId: currentPolicy.appId });
     const current = await read();
     if (current !== text) {
-      if (!current || current !== job.outboundText) throw Error('Meeting digest root changed or could not be verified');
+      const accepted = [job.outboundText, renderMeetingDigest(job.meetingDigest, todos),
+        renderMeetingDigest({ ...digest, ...documents }), plan?.text, plan?.previousText];
+      if (!current || !accepted.includes(current)) throw Error('Meeting digest root changed or could not be verified');
+      // Keep both sides of the edit durable before calling Feishu. A lost PUT
+      // response or process restart can then read and reuse the same root.
+      plan = { text, previousText: current, documents };
+      await writeDurableJson(files.receipt, { ...receipt, status: 'updating', plan });
       await api({ method: 'PUT', url, data: { msg_type: 'text', content: JSON.stringify({ text }) } });
       if (await read() !== text) throw Error('Meeting digest root update could not be verified');
     }
-    status = { ...receipt, status: 'verified' };
+    status = { ...receipt, status: 'verified', plan: { text, documents }, documentErrors: refreshed.errors || [] };
   } catch (error) {
-    status = { ...receipt, status: 'failed', error: materialError(error) };
+    status = { ...receipt, status: 'failed', plan, error: materialError(error) };
   }
   await writeDurableJson(files.receipt, status);
   return status;
