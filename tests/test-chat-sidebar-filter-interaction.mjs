@@ -59,7 +59,9 @@ function harness({ origin = '__all__' } = {}) {
     ACTIVE_SESSION_SPACE_STORAGE_KEY: 'activeSessionSpace', COLLAPSED_GROUPS_STORAGE_KEY: 'collapsed',
     SESSION_SPACE_ALL_VALUE: '__all_spaces__', SESSION_SPACE_LOOSE_VALUE: '__loose_space__',
     activeSessionSpace: '__all_spaces__', sessionSearchQuery: '', collapsedFolders: {},
+    sidebarTopicToolbar: null, topicSidebarLayout: 'list',
     normalizeSidebarTab: value => value || 'sessions',
+    getInitialSidebarTab: () => 'sessions',
     normalizeSessionRecord: value => value, getComparableSessionStateSignature: JSON.stringify,
     esc: value => String(value ?? ''), renderUiIcon: () => '', getShortFolder: value => value,
     getSessionDisplayName: s => s.name, getFilteredSessionEmptyText: () => 'No matching sessions',
@@ -161,6 +163,9 @@ test('Store is the source of truth for list filtering; Space and search compose 
   h.context.activeSessionSpace = 'Product'; h.context.sessionSearchQuery = 'Pinned';
   h.context.renderSessionList();
   assert.deepEqual(h.rows(), ['pin']);
+  h.context.topicSidebarLayout = 'folders';
+  h.context.renderSessionList();
+  assert.deepEqual(h.rows(), ['pin'], 'folder mode applies the same source, Space and search filters');
   h.context.sessionSearchQuery = '';
   h.choose('feishu');
   assert.equal(h.context.activeSessionSpace, '__all_spaces__', 'invalid Space resets under new origin');

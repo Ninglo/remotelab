@@ -76,7 +76,7 @@ const archive = new Node('archived-section');
 root.append(archive);
 const context = vm.createContext({
   console, Map, Set, Date, CSS: { escape: (value) => value }, sessionList: root,
-  activeSessionSpace: 'all',
+  activeSessionSpace: 'all', sessionListUsesFolders: () => true,
   requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
   getVisibleActiveSessions: () => records.filter((entry) => !entry.hidden && !entry.pinned && !entry.archived)
     .sort((a, b) => Date.parse(b.lastEventAt) - Date.parse(a.lastEventAt)),
@@ -141,6 +141,23 @@ const rendersBeforeSpaceFallback = fullRenders;
 frames.shift()();
 assert.equal(fullRenders, rendersBeforeSpaceFallback + 1,
   'removing the selected Space must refresh rows for the fallback All selection');
+
+// Restore the normal switcher behavior after the forced fallback above.
+context.renderSessionSpaceSwitcher = () => {};
+const flat = new Node('topic-list-items');
+root.children = [];
+archive.parentNode = null;
+root.append(flat);
+root.append(archive);
+context.sessionListUsesFolders = () => false;
+for (const record of context.getVisibleActiveSessions()) flat.append(makeRow(record));
+const flatA = row('a');
+const rendersBeforeFlatUpdate = fullRenders;
+update('c', { group: 'M', lastEventAt: '2026-10-09T06:00:00Z' });
+frames.shift()();
+assert.equal(fullRenders, rendersBeforeFlatUpdate, 'a reclassification need not rebuild the flat list');
+assert.deepEqual(flat.children.map(node => node.dataset.sessionId), ['a', 'c'], 'flat order follows activity across projects');
+assert.equal(row('a'), flatA, 'unaffected flat row is retained');
 
 // Identity lookup must avoid copying the directory once per session, and a
 // refreshed directory must invalidate the index rather than retain old owners.

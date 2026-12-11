@@ -136,6 +136,7 @@ vm.runInNewContext(
     getProjectGroupLatestActivityTimeSource,
     compareProjectGroupsByLatestActivitySource,
     sortProjectGroupsByLatestActivitySource,
+    extractFunctionSource(sessionListUiSource, 'getSidebarProjectGroups'),
     renderProjectsViewSource,
   ].join('\n'),
   context,
@@ -249,6 +250,7 @@ function createElement() {
     innerHTML: '',
     children: [],
     addEventListener() {},
+    setAttribute() {},
     appendChild(child) {
       this.children.push(child);
     },

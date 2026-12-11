@@ -1,0 +1,122 @@
+// node scripts/run-with-clean-instance-env.mjs node tests/test-chat-sidebar-topic-layout-browser.mjs <Playwright module> [Chromium executable]
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+
+const [modulePath, executablePath] = process.argv.slice(2);
+assert.ok(modulePath, 'Pass the Playwright module path');
+const { chromium } = await import(pathToFileURL(resolve(modulePath)));
+const home = await mkdtemp(join(tmpdir(), 'topic-layout-browser-'));
+setIsolatedTestHome(home);
+const config = join(home, '.config/remotelab');
+await mkdir(config, { recursive: true });
+await writeFile(join(config, 'auth.json'), JSON.stringify({ token: 'fixture-token' }));
+await writeFile(join(config, 'auth-sessions.json'), JSON.stringify({ fixture: { role: 'owner', expiry: Date.now() + 3600000 } }));
+const port = 44000 + Math.floor(Math.random() * 10000);
+const base = `http://127.0.0.1:${port}`;
+const server = spawn(process.execPath, ['chat-server.mjs'], {
+  env: { ...process.env, CHAT_PORT: String(port), REMOTELAB_CONFIG_DIR: config, SECURE_COOKIES: '0' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let logs = '', browser;
+try {
+  await new Promise((resolveReady, reject) => {
+    const timer = setTimeout(() => reject(Error(`Startup timed out: ${logs}`)), 15000);
+    server.stderr.on('data', chunk => { logs += chunk; });
+    server.stdout.on('data', chunk => {
+      logs += chunk;
+      if (logs.includes('Chat server listening')) { clearTimeout(timer); resolveReady(); }
+    });
+    server.once('exit', code => { clearTimeout(timer); reject(Error(`Server exited ${code}: ${logs}`)); });
+  });
+  const request = async (path, method, body) => {
+    const response = await fetch(base + path, { method, headers: {
+      Cookie: 'session_token=fixture', 'Content-Type': 'application/json',
+    }, body: JSON.stringify(body) });
+    const data = await response.json();
+    assert.ok(response.ok, `${method} ${path}: ${JSON.stringify(data)}`);
+    return data;
+  };
+  const create = async (name, group) => (await request('/api/sessions', 'POST', { name, group, tool: 'codex', folder: home })).session.id;
+  const old = await create('Older frontend work', 'Product');
+  const current = await create('Other work', 'Operations');
+  const latest = await create('Latest frontend work', 'Product');
+  const pin = await create('Pinned work', 'Operations');
+  const archive = await create('Archived work', 'Product');
+  await request(`/api/sessions/${pin}`, 'PATCH', { pinned: true });
+  await request(`/api/sessions/${archive}`, 'PATCH', { archived: true });
+
+  browser = await chromium.launch({ headless: true, executablePath, args: ['--no-sandbox'] });
+  const errors = [];
+  for (const viewport of [{ width: 1120, height: 820 }, { width: 390, height: 844 }]) {
+    const mobile = viewport.width < 768;
+    const context = await browser.newContext({ viewport, locale: mobile ? 'zh-CN' : 'en-US', hasTouch: mobile,
+      colorScheme: mobile ? 'dark' : 'light' });
+    await context.addCookies([{ name: 'session_token', value: 'fixture', url: base }]);
+    await context.addInitScript(lang => localStorage.setItem('remotelab.locale', lang), mobile ? 'zh-CN' : 'en');
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', error => errors.push(error.message));
+    let sessionWrites = 0;
+    page.on('request', req => { if (req.method() === 'PATCH' && /\/api\/sessions\//.test(req.url())) sessionWrites++; });
+    const openSidebar = async () => { if (mobile) await page.locator('#menuBtn').click(); };
+    const toolbar = page.locator('#sidebarTopicToolbar');
+    const folders = toolbar.getByRole('button', { name: mobile ? '文件夹' : 'Folders', exact: true });
+    const list = toolbar.getByRole('button', { name: mobile ? '列表' : 'List', exact: true });
+    const flatRows = page.locator('.topic-list-items [data-session-id]');
+    const project = page.getByRole('button', { name: /^Product\s+2$/ });
+    const productRows = page.locator('[data-group-key="group:Product"] .folder-group-items [data-session-id]');
+    const ids = rows => rows.evaluateAll(elements => elements.map(row => row.dataset.sessionId));
+    await page.goto(`${base}/?session=${current}&tab=sessions`);
+    await openSidebar();
+    await flatRows.first().waitFor();
+    assert.equal(await list.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await ids(flatRows), [latest, current, old]);
+    assert.deepEqual(await ids(page.locator('.pinned-section [data-session-id]')), [pin]);
+    assert.match(await page.locator('#archivedSection .folder-count').textContent(), /1/);
+
+    await folders.click();
+    await project.waitFor();
+    assert.equal(await folders.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await ids(productRows), [latest, old]);
+    assert.deepEqual(await ids(page.locator('.pinned-section [data-session-id]')), [pin]);
+    assert.equal(await page.locator('.folder-group .session-item.active').getAttribute('data-session-id'), current);
+    assert.equal(await project.getAttribute('aria-expanded'), 'true');
+    if (mobile) await project.tap();
+    else await project.press('Space');
+    assert.equal(await project.getAttribute('aria-expanded'), 'false');
+    assert.equal(await productRows.first().isVisible(), false);
+    await list.click();
+    assert.deepEqual(await ids(flatRows), [latest, current, old]);
+    await folders.click();
+    assert.equal(await project.getAttribute('aria-expanded'), 'false');
+
+    await page.reload();
+    await openSidebar();
+    await project.waitFor();
+    assert.equal(await folders.getAttribute('aria-pressed'), 'true');
+    assert.equal(await project.getAttribute('aria-expanded'), 'false');
+    await project.click();
+    assert.equal(await productRows.first().isVisible(), true);
+    assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth), 'layout controls fit inside the sidebar');
+    assert.equal(sessionWrites, 0, 'layout changes do not write Session metadata');
+    await productRows.first().click();
+    await page.waitForURL(url => url.searchParams.get('session') === latest);
+    await context.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log('Topic layout verified in Chromium: desktop and touch mobile, English and Chinese, light/dark, keyboard disclosure, reload, Session selection and no metadata writes.');
+} finally {
+  await browser?.close();
+  if (server.exitCode === null && server.signalCode === null) {
+    const stopped = once(server, 'exit');
+    server.kill();
+    await stopped;
+  }
+  await rm(home, { recursive: true, force: true });
+}

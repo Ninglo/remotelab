@@ -89,7 +89,7 @@ models and efforts come from the server settings described in
 
 These should stay in render/UI code and should not leak into the shared shell state model:
 
-- collapsed folder UI
+- Topics sidebar layout (chronological list or collapsible project folders) and folder disclosure state; `bootstrap.js` restores these browser-local preferences. Both views consume the same filtered Session catalog and never write Session metadata.
 - code-copy button state
 - lazy body hydration flags
 - local textarea sizing

@@ -85,6 +85,17 @@
       <div class="sidebar-filters" id="sidebarFilters">
         <select class="sidebar-filter-select" id="personFilterSelect" aria-label="Filter sessions by person" data-i18n-aria-label="sidebar.filter.person"></select>
       </div>
+      <div class="sidebar-topic-toolbar" id="sidebarTopicToolbar" hidden>
+        <span class="sidebar-topic-label" data-i18n="sidebar.topics">Topics</span>
+        <div class="sidebar-topic-layout" role="group" aria-label="Topic view" data-i18n-aria-label="sidebar.topicView">
+          <button type="button" data-topic-layout="list" aria-controls="sessionList" aria-pressed="true">
+            <span data-icon="list" aria-hidden="true"></span><span data-i18n="sidebar.topicList">List</span>
+          </button>
+          <button type="button" data-topic-layout="folders" aria-controls="sessionList" aria-pressed="false">
+            <span data-icon="folder" aria-hidden="true"></span><span data-i18n="sidebar.topicFolders">Folders</span>
+          </button>
+        </div>
+      </div>
       <div class="sidebar-list" id="sessionList"></div>
       <nav class="sidebar-action-nav" aria-label="Quick actions" data-i18n-aria-label="nav.quickActions">
         <button class="sidebar-nav-button new-session-btn" id="newSessionBtn" type="button">

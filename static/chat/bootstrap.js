@@ -304,6 +304,7 @@ const sidebarFilters = document.getElementById("sidebarFilters");
 const sidebarSearch = document.getElementById("sidebarSearch");
 const sessionSearchInput = document.getElementById("sessionSearchInput");
 const sidebarSpaceSwitcher = document.getElementById("sidebarSpaceSwitcher");
+const sidebarTopicToolbar = document.getElementById("sidebarTopicToolbar");
 const sessionList = document.getElementById("sessionList");
 const settingsSessionPresentationList = document.getElementById("settingsSessionPresentationList");
 const uiLanguageSelect = document.getElementById("uiLanguageSelect");
@@ -1172,6 +1173,9 @@ let toolsList = [];
 let isDesktop = window.matchMedia("(min-width: 768px)").matches;
 const ADD_MORE_TOOL_VALUE = "__add_more__";
 const COLLAPSED_GROUPS_STORAGE_KEY = "collapsedSessionGroups";
+const TOPIC_SIDEBAR_LAYOUT_STORAGE_KEY = "topicSidebarLayout";
+let topicSidebarLayout = readStoredJsonValue(TOPIC_SIDEBAR_LAYOUT_STORAGE_KEY, "list") === "folders"
+  ? "folders" : "list";
 const ACTIVE_SESSION_SPACE_STORAGE_KEY = "activeSessionSpace";
 const SESSION_SPACE_ALL_VALUE = "__all_spaces__";
 const SESSION_SPACE_LOOSE_VALUE = "__loose_space__";

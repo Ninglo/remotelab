@@ -81,6 +81,8 @@ const context = vm.createContext({
   matchesSessionSpace: () => true,
   renderSourceFilterOptions() {},
   renderSessionSpaceSwitcher() {},
+  sidebarTopicToolbar: { hidden: false, querySelectorAll: () => [] },
+  topicSidebarLayout: 'folders',
   getVisiblePinnedSessions: () => [],
   getVisibleActiveSessions: () => scope === '__group_feed__' ? []
     : active.filter((session) => session.groupFeed !== true && (scope === '__all__'
@@ -108,7 +110,7 @@ const names = [
 vm.runInContext([
   'let lastMineSessionId = null;',
   ...names.map((name) => extractFunction(catalog, name)),
-  extractFunction(list, 'renderSessionList'),
+  ...['sessionListUsesFolders', 'syncSidebarTopicToolbar', 'renderSessionList'].map(name => extractFunction(list, name)),
 ].join('\n'), context);
 
 assert.equal(vm.runInContext('getSessionCountForPersonFilter("person_mine")', context), 1);
@@ -121,6 +123,7 @@ assert.deepEqual(personFilterSelect.children.map((option) => option.value),
   ['__all__', 'person_mine', 'person_other', '__group_feed__']);
 vm.runInContext('renderSessionList()', context);
 assert.deepEqual(rendered, [['personal', ['mine']], ['archive']]);
+assert.equal(context.sidebarTopicToolbar.hidden, false);
 
 rendered.length = 0;
 personFilterSelect.value = '__group_feed__';
@@ -128,6 +131,7 @@ vm.runInContext('commitPersonFilterSelection()', context);
 assert.equal(scope, '__group_feed__');
 assert.equal(attached, 'group');
 assert.deepEqual(rendered.at(-1), ['group', ['group']]);
+assert.equal(context.sidebarTopicToolbar.hidden, true);
 assert.equal(vm.runInContext('matchesPersonFilter(getActiveSessions()[0])', context), true);
 assert.equal(vm.runInContext('matchesCurrentFilters(getActiveSessions()[1])', context), false);
 
@@ -135,6 +139,7 @@ personFilterSelect.value = 'person_mine';
 vm.runInContext('commitPersonFilterSelection()', context);
 assert.equal(scope, 'person_mine');
 assert.equal(attached, 'mine');
+assert.equal(context.sidebarTopicToolbar.hidden, false, 'returning to topics restores the layout switcher');
 console.log('test-chat-group-feed-navigation: ok');
 
 const automation = { id: 'automated-run', internalRole: 'scheduled_execution', sessionCollection: 'automations' };

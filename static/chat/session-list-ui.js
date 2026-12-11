@@ -33,7 +33,7 @@ function flushSessionSidebarUpdates() {
       if (revision !== sessionSidebarRenderRevision) return;
     }
     if (updates.length) {
-      reorderSessionSidebarGroups();
+      if (sessionListUsesFolders()) reorderSessionSidebarGroups();
       const previousSpace = activeSessionSpace;
       renderSessionSpaceSwitcher();
       // Classification can remove the last session in the selected Space.
@@ -69,8 +69,10 @@ function updateSessionSidebarRow(session, previous) {
   const visible = session.pinned ? getVisiblePinnedSessions() : getVisibleActiveSessions();
   const next = visible.find((entry) => entry.id === session.id);
   if (!row && !next) return;
+  const grouped = sessionListUsesFolders() && !session.pinned;
+  const groupKey = grouped ? getSessionGroupInfo(session).key : null;
   if (!row || !next || session.pinned !== previous.pinned
-    || getSessionGroupInfo(session).key !== getSessionGroupInfo(previous).key) {
+    || (grouped && groupKey !== getSessionGroupInfo(previous).key)) {
     renderSessionList();
     return;
   }
@@ -84,25 +86,28 @@ function updateSessionSidebarRow(session, previous) {
   } finally {
     sessionListRenderDepth -= 1;
   }
-  const groupKey = getSessionGroupInfo(next).key;
   reconcileSessionSidebarOrder(parent, visible
-    .filter((entry) => next.pinned || getSessionGroupInfo(entry).key === groupKey)
+    .filter((entry) => !grouped || getSessionGroupInfo(entry).key === groupKey)
     .map((entry) => entry.id));
   refocusActiveSessionRenameInput();
 }
 
-function reorderSessionSidebarGroups() {
+function getSidebarProjectGroups(sessions) {
   const groups = new Map();
-  for (const session of getVisibleActiveSessions()) {
+  for (const session of sessions) {
     const info = getSessionGroupInfo(session);
     if (!groups.has(info.key)) groups.set(info.key, { ...info, sessions: [] });
     groups.get(info.key).sessions.push(session);
   }
+  return sortProjectGroupsByLatestActivity([...groups.values()]);
+}
+
+function reorderSessionSidebarGroups() {
   const nodes = new Map([...sessionList.children]
     .filter((node) => node.classList.contains("folder-group"))
     .map((node) => [node.dataset.groupKey, node]));
   let cursor = [...nodes.values()][0] || null;
-  for (const group of sortProjectGroupsByLatestActivity([...groups.values()])) {
+  for (const group of getSidebarProjectGroups(getVisibleActiveSessions())) {
     const node = nodes.get(group.key);
     if (!node) continue;
     if (node !== cursor) sessionList.insertBefore(node, cursor);
@@ -212,6 +217,18 @@ function renderSessionSpaceSwitcher() {
   sidebarSpaceSwitcher.hidden = false;
 }
 
+function sessionListUsesFolders(personScope = getCurrentPersonFilter()) {
+  return personScope === "__automations__" || topicSidebarLayout === "folders";
+}
+
+function syncSidebarTopicToolbar(personScope) {
+  if (!sidebarTopicToolbar) return;
+  sidebarTopicToolbar.hidden = personScope === GROUP_FEED_FILTER_VALUE || personScope === "__automations__";
+  for (const button of sidebarTopicToolbar.querySelectorAll("[data-topic-layout]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.topicLayout === topicSidebarLayout));
+  }
+}
+
 function renderSessionList() {
   sessionSidebarRenderRevision += 1;
   pendingSessionSidebarUpdates.clear();
@@ -219,7 +236,9 @@ function renderSessionList() {
   try {
     sessionList.innerHTML = "";
     renderSessionSpaceSwitcher();
-    if (getCurrentPersonFilter() === GROUP_FEED_FILTER_VALUE) {
+    const personScope = getCurrentPersonFilter();
+    syncSidebarTopicToolbar(personScope);
+    if (personScope === GROUP_FEED_FILTER_VALUE) {
       renderGroupFeedSection(getActiveSessions().filter((session) => session.groupFeed === true
         && matchesSearchQuery(session)));
       return;
@@ -247,7 +266,14 @@ function renderSessionList() {
       sessionList.appendChild(section);
     }
 
-    renderProjectsView(visibleSessions);
+    if (sessionListUsesFolders(personScope)) {
+      renderProjectsView(visibleSessions);
+    } else if (visibleSessions.length > 0) {
+      const items = document.createElement("div");
+      items.className = "topic-list-items";
+      for (const session of visibleSessions) items.appendChild(createActiveSessionItem(session));
+      sessionList.appendChild(items);
+    }
 
     if (pinnedSessions.length === 0 && visibleSessions.length === 0) {
       const empty = document.createElement("div");
@@ -316,45 +342,36 @@ function renderGroupFeedSection(activeSessions) {
 }
 
 function renderProjectsView(visibleSessions) {
-  const groups = new Map();
-  for (const s of visibleSessions) {
-    const groupInfo = getSessionGroupInfo(s);
-    if (!groups.has(groupInfo.key)) {
-      groups.set(groupInfo.key, { ...groupInfo, sessions: [] });
-    }
-    groups.get(groupInfo.key).sessions.push(s);
-  }
-
-  for (const groupEntry of sortProjectGroupsByLatestActivity([...groups.values()])) {
-    const groupKey = groupEntry.key;
-    const folderSessions = groupEntry.sessions;
+  const searching = Boolean(sessionSearchQuery);
+  for (const [index, entry] of getSidebarProjectGroups(visibleSessions).entries()) {
     const group = document.createElement("div");
     group.className = "folder-group";
-    group.dataset.groupKey = groupKey;
-
-    const header = document.createElement("div");
-    header.className =
-      "folder-group-header" +
-      (collapsedFolders[groupKey] ? " collapsed" : "");
-
-    header.innerHTML = `<span class="folder-chevron">${renderUiIcon("chevron-down")}</span>
-      <span class="folder-name" title="${esc(groupEntry.title)}">${esc(groupEntry.label)}</span>
-      <span class="folder-count">${folderSessions.length}</span>`;
-    header.addEventListener("click", (e) => {
-      header.classList.toggle("collapsed");
-      collapsedFolders[groupKey] = header.classList.contains("collapsed");
-      localStorage.setItem(
-        COLLAPSED_GROUPS_STORAGE_KEY,
-        JSON.stringify(collapsedFolders),
-      );
-    });
+    group.dataset.groupKey = entry.key;
 
     const items = document.createElement("div");
+    items.id = `sidebarFolderItems-${index}`;
     items.className = "folder-group-items";
+    items.hidden = !searching && Boolean(collapsedFolders[entry.key]);
+    for (const session of entry.sessions) items.appendChild(createActiveSessionItem(session));
 
-    for (const s of folderSessions) {
-      items.appendChild(createActiveSessionItem(s));
-    }
+    const header = document.createElement("button");
+    header.type = "button";
+    header.className = "folder-group-header";
+    header.setAttribute("aria-controls", items.id);
+    header.setAttribute("aria-expanded", String(!items.hidden));
+    header.innerHTML = `<span class="folder-chevron">${renderUiIcon("chevron-down")}</span>
+      <span class="folder-symbol">${renderUiIcon("folder")}</span>
+      <span class="folder-name" title="${esc(entry.title)}">${esc(entry.label)}</span>
+      <span class="folder-count">${entry.sessions.length}</span>`;
+    header.addEventListener("click", () => {
+      items.hidden = !items.hidden;
+      header.setAttribute("aria-expanded", String(!items.hidden));
+      if (!searching) {
+        if (items.hidden) collapsedFolders[entry.key] = true;
+        else delete collapsedFolders[entry.key];
+        writeStoredJsonValue(COLLAPSED_GROUPS_STORAGE_KEY, collapsedFolders);
+      }
+    });
 
     group.appendChild(header);
     group.appendChild(items);

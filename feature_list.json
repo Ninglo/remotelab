@@ -67,6 +67,12 @@
     "verification_plan": "Create/reuse/classify/reload direct sessions and forks; preserve manual names and thread routing; full isolated regression suite."
   },
   {
+    "id": "sidebar-topic-folders",
+    "description": "Switch between a chronological topic list and collapsible project folders, without changing Session metadata or permissions.",
+    "pass": true,
+    "verification_plan": "Real Chromium desktop/mobile switching, disclosure keyboard controls, persistence after reload, Session selection and pin/archive behavior; targeted filtering and incremental reorder checks."
+  },
+  {
     "id": "chronological-session-list",
     "description": "Order sessions and groups by latest activity; read state and status badges never move rows.",
     "pass": true,

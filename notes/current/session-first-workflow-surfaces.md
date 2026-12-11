@@ -97,15 +97,11 @@ Not:
 A workflow view = separate task system that happens to link to sessions
 ```
 
-### One Sidebar Hierarchy
+### List and Folder Views
 
-The owner sidebar uses one organization path:
+The Topics toolbar switches the same sidebar Sessions between **List** (the default; `Space → Session`) and **Folders** (`Space → Project group → Session`). Folders reuse the viewer's projected project groups, falling back to the existing working-directory grouping when a Session has no project label. The browser remembers the layout and collapsed folders locally. This is a display preference, not an Inbox or a new place to store Sessions; it doesn't move files, modify Session metadata, or change access. Pinned and archived Sections stay separate, filters apply in either layout, and Feishu group feeds and Automations keep their separate scopes and layouts.
 
-```text
-Space → Project group → Session
-```
-
-There is no parallel Inbox/Projects mode switch. Space already provides the broad context boundary, while Project groups provide workstream recovery inside it. Attention signals appear as lightweight row status. Reading or selecting a Session must not change its position or its Project group position.
+Attention signals appear as lightweight row status. Reading or selecting a Session must not change its position or its Project group's position.
 
 ---
 

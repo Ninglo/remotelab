@@ -263,6 +263,15 @@ if (sessionSearchInput) {
 }
 
 // ---- Session list actions ----
+sidebarTopicToolbar?.addEventListener("click", (event) => {
+  const layout = event.target.closest("button[data-topic-layout]")?.dataset.topicLayout;
+  if ((layout !== "list" && layout !== "folders") || layout === topicSidebarLayout) return;
+  topicSidebarLayout = layout;
+  writeStoredJsonValue(TOPIC_SIDEBAR_LAYOUT_STORAGE_KEY, layout);
+  renderSessionList();
+  sessionList.scrollTop = 0;
+});
+
 if (sortSessionListBtn) {
   sortSessionListBtn.addEventListener("click", () => {
     void createSortSessionListShortcut();

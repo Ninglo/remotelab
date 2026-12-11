@@ -41,6 +41,14 @@ const REMOTELAB_ICONS = Object.freeze({
     viewBox: "0 0 16 16",
     body: '<path d="M4 1.5C3.17157 1.5 2.5 2.17157 2.5 3V13C2.5 13.8284 3.17157 14.5 4 14.5H12C12.8284 14.5 13.5 13.8284 13.5 13V5.5L9.5 1.5H4ZM9 2.70711L12.2929 6H9V2.70711ZM4 2.5H8V6.5C8 6.77614 8.22386 7 8.5 7H12.5V13C12.5 13.2761 12.2761 13.5 12 13.5H4C3.72386 13.5 3.5 13.2761 3.5 13V3C3.5 2.72386 3.72386 2.5 4 2.5ZM5 8C4.72386 8 4.5 8.22386 4.5 8.5C4.5 8.77614 4.72386 9 5 9H11C11.2761 9 11.5 8.77614 11.5 8.5C11.5 8.22386 11.2761 8 11 8H5ZM5 10C4.72386 10 4.5 10.2239 4.5 10.5C4.5 10.7761 4.72386 11 5 11H11C11.2761 11 11.5 10.7761 11.5 10.5C11.5 10.2239 11.2761 10 11 10H5Z"/>'
   },
+  list: {
+    viewBox: "0 0 16 16",
+    body: '<path d="M4.5 4h9m-9 4h9m-9 4h9M2.5 4h.01M2.5 8h.01m-.01 4h.01" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>'
+  },
+  folder: {
+    viewBox: "0 0 16 16",
+    body: '<path d="M1.75 11.5v-7A1.25 1.25 0 0 1 3 3.25h3.25l1.5 1.5H13A1.25 1.25 0 0 1 14.25 6v5.5A1.25 1.25 0 0 1 13 12.75H3a1.25 1.25 0 0 1-1.25-1.25Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>'
+  },
   keyboard: {
     viewBox: "0 0 16 16",
     body: '<rect x="1.5" y="3.5" width="13" height="9" rx="2" fill="none" stroke="currentColor"/><path d="M4 6h1m2 0h1m2 0h1M4 8h1m2 0h1m2 0h1M5 10h6" fill="none" stroke="currentColor" stroke-linecap="round"/>'
