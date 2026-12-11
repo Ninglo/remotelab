@@ -29,10 +29,11 @@ try {
   let denyProvider = false;
   let usAvailable = false;
   catalog['agy-us'] = { defaultModel: 'gemini-4-hydrogen-xhigh', models: ['gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-carbon-high', 'gemini-4-neon-xhigh'].map(id => ({ id })) };
+  catalog['antigravity'] = catalog['agy-us'];
   const request = async (path, options = {}) => {
     calls.push({ path, ...options });
     let json;
-    if (path === '/api/tools') json = { tools: [{ id: 'codex', available: true }, { id: 'pi', available: true }, { id: 'claude', available: claudeAvailable }, { id: 'claude-provider', available: true }, { id: 'agy-us', available: usAvailable }, { id: 'missing', available: false }] };
+    if (path === '/api/tools') json = { tools: [{ id: 'codex', available: true }, { id: 'pi', available: true }, { id: 'claude', available: claudeAvailable }, { id: 'claude-provider', available: true }, { id: 'antigravity', available: true }, { id: 'agy-us', available: usAvailable }, { id: 'missing', available: false }] };
     else if (path === '/api/model-sources/check') {
       assert.equal(options.body.sourceContext.sourceRouteId, 'bot-2');
       if (denyProvider) return { response: { ok: false, status: 403 }, json: { code: 'MODEL_SOURCE_FORBIDDEN', error: 'Restricted source' } };
@@ -335,9 +336,10 @@ try {
   assert.equal(session.feishuRuntimeSelection.tool, 'agy-us');
   assert.equal(session.feishuRuntimeSelection.model, 'gemini-4-hydrogen-xhigh');
   assert.equal(sotaSummary.messageText, 'hello');
+  // /agy-h, /agy-c and /agy-n run on the SG Antigravity harness; only /agy-us crosses to the US machine.
   for (const [shortcut, model] of [['agy-c', 'gemini-4-carbon-high'], ['agy-n', 'gemini-4-neon-xhigh'], ['agy-h', 'gemini-4-hydrogen-xhigh']]) {
-    await handleMessage(runtime, { ...summary, messageId: `us-${shortcut}`, messageText: `/${shortcut} --model x\n第二行` }, 'test', sotaHelpers);
-    assert.deepEqual([session.feishuRuntimeSelection.tool, session.feishuRuntimeSelection.model], ['agy-us', model]);
+    await handleMessage(runtime, { ...summary, messageId: `sg-${shortcut}`, messageText: `/${shortcut} --model x\n第二行` }, 'test', sotaHelpers);
+    assert.deepEqual([session.feishuRuntimeSelection.tool, session.feishuRuntimeSelection.model], ['antigravity', model]);
     assert.equal(sotaSummary.messageText, '--model x\n第二行');
   }
   assert.equal(sotaSummary.threadId, 'thread');

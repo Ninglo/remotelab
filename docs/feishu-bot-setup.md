@@ -526,8 +526,13 @@ or runtime commands, and cannot change an existing Quick Session. Unavailable
 Claude/model selections report an error before changing the Session or starting
 the task. Inbox retries reuse the saved runtime selection.
 
+Use `/agy-h <task>`, `/agy-c <task>`, or `/agy-n <task>` for standard Antigravity on
+SG. They select Gemini Hydrogen XHigh, Carbon High, or Neon XHigh respectively.
+A verified sender's personal binding takes priority over the
+[SG shared Feishu login](personal-antigravity.md#sg-shared-login-for-feishu).
+
 Use `/agy-us hello zhangyu! calculate 1+1` to send the text after the first
-separator directly to the shared US Antigravity CLI. The selected Standard
+separator directly to the separate US Antigravity CLI. The selected Standard
 Session keeps this client for follow-ups. Native conversation history is scoped
 to the original sender, bot, chat and Session. Separate topics start fresh.
 Send text, screenshots or files in the command or in a follow-up. The connector

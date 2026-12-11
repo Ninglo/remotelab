@@ -24,12 +24,19 @@ const COMMANDS = Object.freeze({
   'claude-x': { args: 'none', task: true },
 });
 
-// US Antigravity shortcuts select the strongest Thinking variant of each family.
+// Antigravity shortcuts select the strongest Thinking variant of each family.
+// Only /agy-us crosses to the US machine; the family shortcuts stay on SG.
 export const AGY_SHORTCUT_MODELS = Object.freeze({
   'agy-us': 'gemini-4-hydrogen-xhigh',
   'agy-h': 'gemini-4-hydrogen-xhigh',
   'agy-c': 'gemini-4-carbon-high',
   'agy-n': 'gemini-4-neon-xhigh',
+});
+export const AGY_SHORTCUT_HARNESSES = Object.freeze({
+  'agy-us': 'agy-us',
+  'agy-h': 'antigravity',
+  'agy-c': 'antigravity',
+  'agy-n': 'antigravity',
 });
 export const AGY_SHORTCUTS = Object.freeze(Object.keys(AGY_SHORTCUT_MODELS));
 
