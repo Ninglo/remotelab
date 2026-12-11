@@ -49,11 +49,12 @@ const buildSessionMetaPartsSource = extractFunctionSource(sessionSurfaceUiSource
 const getSessionRowStatusInfoSource = extractFunctionSource(sessionSurfaceUiSource, 'getSessionRowStatusInfo');
 const renderSessionStatusIndicatorSource = extractFunctionSource(sessionSurfaceUiSource, 'renderSessionStatusIndicator');
 
-const state = { scopeCalls: 0, statusCalls: 0 };
 const context = {
   console,
   t(key, vars = {}) {
     if (key === 'session.messagesTitle') return 'Messages in this session';
+    if (key === 'session.scope.source') return 'Session source';
+    if (key === 'sidebar.filter.source.feishu') return 'Feishu';
     if (key === 'session.messages') return `${vars.count} msg${vars.suffix || ''}`;
     if (key === 'session.rowStatus.review') return 'review';
     return key;
@@ -61,25 +62,15 @@ const context = {
   esc(value) {
     return String(value || '');
   },
-  renderSessionScopeContext() {
-    state.scopeCalls += 1;
-    return ['<span>scope</span>'];
-  },
-  getSessionReviewStatusInfo(session) {
-    return session?.reviewStatus || null;
-  },
-  getSessionStatusSummary(session) {
-    return { primary: session?.liveStatus || { key: 'idle', label: '' } };
-  },
-  renderSessionStatusHtml(statusInfo) {
-    if (!statusInfo?.label) return '';
-    state.statusCalls += 1;
-    return `<span>${statusInfo.label}</span>`;
-  },
+
+
 };
 context.globalThis = context;
+context.window = context;
+context.remotelabT = context.t;
+vm.runInNewContext(readFileSync(join(repoRoot, 'static/chat/session-state-model.js'), 'utf8'), context);
 vm.runInNewContext(
-  `${renderSessionMessageCountSource}\n${buildSessionMetaPartsSource}\n${getSessionRowStatusInfoSource}\n${renderSessionStatusIndicatorSource}\nglobalThis.renderSessionMessageCount = renderSessionMessageCount;\nglobalThis.buildSessionMetaParts = buildSessionMetaParts;\nglobalThis.getSessionRowStatusInfo = getSessionRowStatusInfo;\nglobalThis.renderSessionStatusIndicator = renderSessionStatusIndicator;`,
+  `${renderSessionMessageCountSource}\n${extractFunctionSource(sessionSurfaceUiSource, 'renderSessionSourceBadge')}\n${buildSessionMetaPartsSource}\n${getSessionRowStatusInfoSource}\n${renderSessionStatusIndicatorSource}\nglobalThis.renderSessionMessageCount = renderSessionMessageCount;\nglobalThis.buildSessionMetaParts = buildSessionMetaParts;\nglobalThis.getSessionRowStatusInfo = getSessionRowStatusInfo;\nglobalThis.renderSessionStatusIndicator = renderSessionStatusIndicator;`,
   context,
   { filename: 'static/chat/session-surface-ui.js' },
 );
@@ -90,44 +81,30 @@ assert.equal(
   'session list should show the full session message count, not the active-context count',
 );
 
-const parts = context.buildSessionMetaParts({ messageCount: 5 });
+const parts = context.buildSessionMetaParts({ messageCount: 5, sourceId: 'feishu' });
 assert.equal(
   JSON.stringify(parts),
   JSON.stringify([
+    '<span class="session-source-badge" title="Session source">Feishu</span>',
     '<span class="session-item-count" title="Messages in this session">(5)</span>',
   ]),
-  'session list metadata should keep only the compact message count in the detail line',
+  'session list metadata shows origin alongside the compact message count',
 );
-assert.equal(state.scopeCalls, 0, 'session list metadata should not render source/app/user scope labels anymore');
-assert.equal(state.statusCalls, 0, 'session list metadata should not render verbose status text');
-
-const runningStatus = { key: 'running', label: 'running' };
-const unreadStatus = { key: 'unread', label: 'new' };
+const unread = { lastAssistantMessageAt: '2026-12-11T06:00:00Z' };
 assert.equal(
-  context.getSessionRowStatusInfo({ liveStatus: runningStatus, workflowState: 'done', reviewStatus: unreadStatus }),
-  runningStatus,
-  'running should be the only live state that renders a row dot',
+  context.getSessionRowStatusInfo({ ...unread, activity: { run: { state: 'running' } } }).key,
+  'running',
+  'running takes precedence over an old review badge',
 );
 assert.equal(
-  context.getSessionRowStatusInfo({ liveStatus: { key: 'queued', label: 'queued' }, workflowState: 'active' }),
+  context.getSessionRowStatusInfo({ activity: { run: { state: 'queued' } } }),
   null,
   'queued and other transient states should not add decorative row dots',
 );
-assert.equal(
-  JSON.stringify(context.getSessionRowStatusInfo({ workflowState: 'done', reviewStatus: unreadStatus })),
-  JSON.stringify({ ...unreadStatus, label: 'review' }),
-  'completed unread work should render an explicit review status',
-);
-assert.equal(
-  JSON.stringify(context.getSessionRowStatusInfo({ workflowState: 'waiting_user', reviewStatus: unreadStatus })),
-  JSON.stringify({ ...unreadStatus, label: 'review' }),
-  'new results should remain visible for review even when workflow classification is not done',
-);
-assert.equal(
-  JSON.stringify(context.getSessionRowStatusInfo({ workflowState: '', reviewStatus: unreadStatus })),
-  JSON.stringify({ ...unreadStatus, label: 'review' }),
-  'new results should become reviewable immediately before workflow classification completes',
-);
+for (const workflowState of ['done', 'waiting_user', '']) {
+  assert.equal(context.getSessionRowStatusInfo({ ...unread, workflowState }).label, 'review',
+    'unread results show review independently of workflow classification');
+}
 assert.equal(
   context.getSessionRowStatusInfo({ workflowState: 'done' }),
   null,

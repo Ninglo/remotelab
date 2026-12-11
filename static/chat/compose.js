@@ -1236,8 +1236,6 @@ if (typeof setChatActiveTab === "function") {
 }
 
 function switchTab(tab, { syncState = true } = {}) {
-  const resolvedTabTasks = typeof tabTasks !== "undefined" ? tabTasks : null;
-  const resolvedHeaderTasksBtn = typeof headerTasksBtn !== "undefined" ? headerTasksBtn : null;
   const resolvedTabSettings = typeof tabSettings !== "undefined" ? tabSettings : null;
   const resolvedSidebarFilters = typeof sidebarFilters !== "undefined" ? sidebarFilters : null;
   const resolvedSessionList = typeof sessionList !== "undefined" ? sessionList : null;
@@ -1277,16 +1275,6 @@ function switchTab(tab, { syncState = true } = {}) {
   const showingSessions = activeTab === "sessions";
   const showingTasks = activeTab === "tasks";
   const showingSettings = activeTab === "settings";
-  if (resolvedTabTasks) {
-    resolvedTabTasks.classList.toggle("active", activeTab === "tasks");
-    if (activeTab === "tasks") resolvedTabTasks.setAttribute?.("aria-current", "page");
-    else resolvedTabTasks.removeAttribute?.("aria-current");
-  }
-  if (resolvedHeaderTasksBtn) {
-    resolvedHeaderTasksBtn.classList.toggle("active", activeTab === "tasks");
-    if (activeTab === "tasks") resolvedHeaderTasksBtn.setAttribute?.("aria-current", "page");
-    else resolvedHeaderTasksBtn.removeAttribute?.("aria-current");
-  }
   if (resolvedTabSettings) {
     resolvedTabSettings.classList.toggle("active", activeTab === "settings");
     resolvedTabSettings.setAttribute?.("aria-expanded", String(showingSettings));
@@ -1331,12 +1319,12 @@ function closeSettings() {
   if (activeTab === "settings") switchTab(settingsReturnTab);
 }
 
-if (typeof tabTasks !== "undefined" && tabTasks) {
-  tabTasks.addEventListener("click", () => switchTab("tasks"));
-}
-if (typeof headerTasksBtn !== "undefined" && headerTasksBtn) {
-  headerTasksBtn.addEventListener("click", () => switchTab("tasks"));
-}
+document.getElementById("settingsMonitorBtn")?.addEventListener("click", () => switchTab("tasks"));
+document.getElementById("monitorBackToSettings")?.addEventListener("click", () => {
+  switchTab("settings");
+  // Closing Settings after leaving its Monitor subpage returns to the conversation.
+  settingsReturnTab = "sessions";
+});
 if (typeof tabSettings !== "undefined" && tabSettings) {
   tabSettings.addEventListener("click", () => {
     if (activeTab === "settings") closeSettings();

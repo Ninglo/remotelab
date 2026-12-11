@@ -40,10 +40,6 @@
       <span data-icon="plus" aria-hidden="true"></span>
       <span class="header-quick-action-label" data-i18n="sidebar.newSession">New session</span>
     </button>
-    <button class="header-quick-action" id="headerTasksBtn" type="button" title="Monitor" aria-label="Monitor" data-i18n-title="nav.tasks" data-i18n-aria-label="nav.tasks">
-      <span data-icon="tasks" aria-hidden="true"></span>
-      <span class="header-quick-action-label" data-i18n="nav.tasks">Monitor</span>
-    </button>
   </nav>
   <button class="header-btn notification-toggle" id="notificationToggle" type="button" title="Notifications" aria-label="Notifications" aria-expanded="false" aria-controls="notificationPanel" data-i18n-title="notifications.title" data-i18n-aria-label="notifications.title">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
@@ -76,12 +72,6 @@
   <div class="sidebar-overlay" id="sidebarOverlay">
     <aside class="sidebar" id="sidebar">
       <button class="header-btn sidebar-close-btn" id="closeSidebar" title="Close sidebar" aria-label="Close sidebar" data-i18n-title="action.close" data-i18n-aria-label="action.close" data-icon="close">&#x2715;</button>
-      <nav class="sidebar-primary-nav" aria-label="Main actions" data-i18n-aria-label="nav.application">
-        <button class="sidebar-nav-button" id="tabTasks" type="button">
-          <span class="sidebar-nav-icon" data-icon="tasks" aria-hidden="true"></span>
-          <span data-i18n="nav.tasks">Monitor</span>
-        </button>
-      </nav>
       <div class="sidebar-filters" id="sidebarFilters">
         <select class="sidebar-filter-select" id="personFilterSelect" aria-label="Filter sessions by person" data-i18n-aria-label="sidebar.filter.person"></select>
       </div>
@@ -94,6 +84,7 @@
           <button type="button" data-topic-layout="folders" aria-controls="sessionList" aria-pressed="false">
             <span data-icon="folder" aria-hidden="true"></span><span data-i18n="sidebar.topicFolders">Folders</span>
           </button>
+          <button type="button" id="createTopicFolderBtn" data-icon="plus" title="New folder" aria-label="New folder" data-i18n-title="sidebar.newFolder" data-i18n-aria-label="sidebar.newFolder" hidden></button>
         </div>
       </div>
       <div class="sidebar-list" id="sessionList"></div>
@@ -105,10 +96,6 @@
         </button>
       </nav>
       <nav class="sidebar-footer-nav" aria-label="Settings" data-i18n-aria-label="nav.settings">
-        <button class="sidebar-nav-button" id="myCodexButton" type="button" aria-controls="settingsPanel" data-personal-codex-access hidden>
-          <span class="sidebar-nav-icon" data-icon="user" aria-hidden="true"></span>
-          <span data-personal-codex-title>我的 Codex</span>
-        </button>
         <button class="sidebar-nav-button" id="tabSettings" type="button" aria-controls="settingsPanel" aria-expanded="false">
           <span class="sidebar-nav-icon" data-icon="gear" aria-hidden="true"></span>
           <span data-i18n="nav.settings">Settings</span>
@@ -116,6 +103,24 @@
       </nav>
     </aside>
   </div>
+
+  <dialog id="topicFolderDialog" class="topic-folder-dialog" aria-labelledby="topicFolderTitle">
+    <form id="topicFolderForm">
+      <h2 id="topicFolderTitle"></h2>
+      <label id="topicFolderNameField"><span data-i18n="sidebar.folderName">Folder name</span>
+        <input id="topicFolderName" maxlength="80" autocomplete="off" class="settings-inline-input">
+      </label>
+      <label id="topicFolderDestinationField" hidden><span data-i18n="sidebar.folderDestination">Destination</span>
+        <select id="topicFolderDestination" class="settings-inline-input"></select>
+      </label>
+      <p id="topicFolderError" class="topic-folder-error" role="alert" hidden></p>
+      <div class="topic-folder-actions">
+        <button id="removeTopicFolderBtn" class="settings-app-btn" type="button" data-i18n="sidebar.removeFolder" hidden>Remove folder</button>
+        <button id="cancelTopicFolderBtn" class="settings-app-btn" type="button" data-i18n="action.cancel">Cancel</button>
+        <button class="settings-app-btn" type="submit" data-i18n="action.save">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <div class="app-workspace">
       <div class="settings-panel task-center-panel" id="taskCenterPanel">
@@ -125,7 +130,10 @@
             <h2 data-i18n="monitoring.title">Monitor</h2>
             <p data-i18n="monitoring.note">See what needs attention and which resources can move useful work forward.</p>
           </div>
-          <button class="task-center-primary" id="taskCenterCreateToggle" type="button" data-i18n="tasks.new">New automation</button>
+          <div class="monitoring-header-actions">
+            <button class="settings-app-btn" id="monitorBackToSettings" type="button" data-i18n="nav.settings">Settings</button>
+            <button class="task-center-primary" id="taskCenterCreateToggle" type="button" data-i18n="tasks.new">New automation</button>
+          </div>
         </header>
         <nav class="monitoring-tabs" role="tablist" aria-label="Monitor views" data-i18n-aria-label="monitoring.views">
           <button type="button" role="tab" id="monitoringOverviewTab" aria-controls="monitoringOverview" aria-selected="true" data-i18n="monitoring.overview">Overview</button>
@@ -341,6 +349,7 @@
             <a class="settings-toc-link" href="#settings-connections" data-settings-target="settings-connections" data-i18n="settings.group.connections">Connections</a>
             <a class="settings-toc-link" href="#settings-device" data-settings-target="settings-device" data-i18n="settings.group.device">This device</a>
             <a class="settings-toc-link" href="#settings-people" data-settings-target="settings-people" data-i18n="settings.group.people">People</a>
+            <button class="settings-toc-link settings-monitor-link" id="settingsMonitorBtn" type="button" data-i18n="nav.tasks">Monitor</button>
           </nav>
 
           <div class="settings-content">

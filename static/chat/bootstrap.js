@@ -313,7 +313,6 @@ const sortSessionListBtn = document.getElementById("sortSessionListBtn");
 const newSessionBtn = document.getElementById("newSessionBtn");
 const newSessionShortcutHint = document.getElementById("newSessionShortcutHint");
 const headerNewSessionBtn = document.getElementById("headerNewSessionBtn");
-const headerTasksBtn = document.getElementById("headerTasksBtn");
 const messagesEl = document.getElementById("messages");
 const messagesInner = document.getElementById("messagesInner");
 const emptyState = document.getElementById("emptyState");
@@ -377,7 +376,6 @@ window.addEventListener("remotelab:localechange", () => {
   renderHeaderSessionTitle(renderedHeaderSessionName);
 });
 const tabSessions = document.getElementById("tabSessions");
-const tabTasks = document.getElementById("tabTasks");
 const tabSettings = document.getElementById("tabSettings");
 const sourceFilterSelect = document.getElementById("sourceFilterSelect");
 const personFilterSelect = document.getElementById("personFilterSelect");

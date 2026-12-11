@@ -22,20 +22,21 @@ assert.doesNotMatch(template, /id="(?:tabAgents|agentsPanel|tabSessions)"/, "the
 assert.doesNotMatch(template, /class="sidebar-header"/, "the sidebar should not repeat the product name");
 assert.doesNotMatch(template, /id="sessionListFooter"|data-i18n-build-label/, "build metadata should not occupy sidebar space");
 assert.doesNotMatch(template, /id="inlineAgentSelect"/, "the composer should not expose an Agent picker");
-assert.match(template, /class="header-quick-actions"[\s\S]*id="headerNewSessionBtn"[\s\S]*id="headerTasksBtn"/, "mobile chrome should keep New Session and Tasks one tap away");
+assert.match(template, /class="header-quick-actions"[\s\S]*id="headerNewSessionBtn"/, "mobile chrome should keep New Session one tap away");
+assert.doesNotMatch(template, /id="(?:headerTasksBtn|tabTasks|myCodexButton)"/, "Monitor and personal Codex no longer have shell shortcuts");
+assert.match(template, /id="settingsToc"[\s\S]*id="settingsMonitorBtn"[\s\S]*<\/nav>/, "Monitor is reachable from Settings");
 
 const sidebarStart = template.indexOf('<aside class="sidebar" id="sidebar">');
 const sidebarEnd = template.indexOf("</aside>", sidebarStart);
 const sessionSidebarMarkup = template.slice(sidebarStart, sidebarEnd);
-for (const id of ["newSessionBtn", "tabTasks", "sessionList", "tabSettings"]) {
+for (const id of ["newSessionBtn", "sessionList", "tabSettings"]) {
   assert.match(sessionSidebarMarkup, new RegExp(`id="${id}"`), `${id} should live in the single Session sidebar`);
 }
 assert.ok(
-  sessionSidebarMarkup.indexOf('id="tabTasks"') < sessionSidebarMarkup.indexOf('id="personFilterSelect"')
-    && sessionSidebarMarkup.indexOf('id="personFilterSelect"') < sessionSidebarMarkup.indexOf('id="sessionList"')
+  sessionSidebarMarkup.indexOf('id="personFilterSelect"') < sessionSidebarMarkup.indexOf('id="sessionList"')
     && sessionSidebarMarkup.indexOf('id="sessionList"') < sessionSidebarMarkup.indexOf('id="newSessionBtn"')
     && sessionSidebarMarkup.indexOf('id="newSessionBtn"') < sessionSidebarMarkup.indexOf('id="tabSettings"'),
-  "the sidebar should keep Tasks at the top and place New Session beside Settings in the reachable bottom zone",
+  "the sidebar starts with topic controls and places New Session beside Settings in the reachable bottom zone",
 );
 for (const id of ["groupChatsNavBtn", "backToMineNavBtn", "headerReturnToMineBtn", "sourceFilterSelect", "sidebarSpaceSwitcher"]) {
   assert.doesNotMatch(template, new RegExp(`id="${id}"`), `${id} should not add another sidebar control`);

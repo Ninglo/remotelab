@@ -136,7 +136,8 @@ vm.runInNewContext(
     getProjectGroupLatestActivityTimeSource,
     compareProjectGroupsByLatestActivitySource,
     sortProjectGroupsByLatestActivitySource,
-    extractFunctionSource(sessionListUiSource, 'getSidebarProjectGroups'),
+    ...['customTopicFolderInfo', 'getSidebarFolderInfo', 'getSidebarProjectGroups']
+      .map(name => extractFunctionSource(sessionListUiSource, name)),
     renderProjectsViewSource,
   ].join('\n'),
   context,
@@ -268,7 +269,13 @@ context.sessionList = createElement();
 context.renderProjectsView([
   { id: 'needs-attention', attentionBand: 1 },
   { id: 'active', attentionBand: 3 },
-]);
+], null);
+
+const manual = { folders: new Map([['folder-a', 'Manual'], ['folder-b', 'Empty']]), assignments: new Map([['one', 'folder-a']]) };
+const projected = context.getSidebarProjectGroups([{ id: 'one' }, { id: 'two' }], manual);
+assert.deepEqual(Array.from(projected, group => [group.key, Array.from(group.sessions, s => s.id)]),
+  [['custom:folder-b', []], ['custom:folder-a', ['one']], ['content', ['two']]],
+  'manual folders include empty folders, override one membership, and leave automatic fallback intact');
 
 const projectHeader = context.sessionList.children[0]?.children[0];
 assert.match(projectHeader?.innerHTML || '', /class="folder-count">2<\/span>/, 'Projects view should keep the group total');

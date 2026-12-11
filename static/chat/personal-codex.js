@@ -131,7 +131,6 @@
     window.remotelabOpenSettingsTarget?.(root.id);
     void refresh();
   }
-  document.getElementById("myCodexButton")?.addEventListener("click", open);
   byId("Bind").addEventListener("click", () => void mutate("device-login"));
   byId("Unbind").addEventListener("click", () => void mutate("logout"));
   byId("Cancel").addEventListener("click", () => void mutate("cancel-login"));

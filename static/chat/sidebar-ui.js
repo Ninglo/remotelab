@@ -262,6 +262,130 @@ if (sessionSearchInput) {
   });
 }
 
+// ---- Browser-local topic folders (separate from automatic Session grouping) ----
+const topicFolderDialog = document.getElementById("topicFolderDialog");
+let topicOrganizerCache = null;
+let topicFolderEdit = null;
+
+function topicOrganizerStorageKey() {
+  return currentPerson?.id && `topicOrganizer:${currentPerson.id}`;
+}
+
+function readTopicOrganizer(key) {
+  const raw = localStorage.getItem(key);
+  const data = raw === null ? { folders: [], assignments: [] } : JSON.parse(raw);
+  if (!Array.isArray(data?.folders) || !Array.isArray(data?.assignments)) throw new Error("Invalid topic organizer");
+  return { key, folders: new Map(data.folders), assignments: new Map(data.assignments) };
+}
+
+function getVisibleTopicOrganizer(personScope = getCurrentPersonFilter()) {
+  if (topicSidebarLayout !== "folders" || personScope === GROUP_FEED_FILTER_VALUE || personScope === "__automations__") return null;
+  const key = topicOrganizerStorageKey();
+  if (!key) return null;
+  if (topicOrganizerCache?.key !== key) {
+    try { topicOrganizerCache = readTopicOrganizer(key); }
+    catch { topicOrganizerCache = { key, error: true, folders: new Map(), assignments: new Map() }; }
+  }
+  return topicOrganizerCache;
+}
+
+window.addEventListener("storage", (event) => {
+  const key = topicOrganizerStorageKey();
+  if (!key || (event.key !== null && event.key !== key)) return;
+  topicOrganizerCache = null;
+  if (getVisibleTopicOrganizer()) renderSessionList();
+});
+
+function openTopicFolderDialog(action, id = "") {
+  const organizer = getVisibleTopicOrganizer();
+  if (!organizer || topicFolderDialog.open) return;
+  const editing = action === "edit";
+  const moving = action === "move";
+  topicFolderEdit = { action, id, key: organizer.key };
+  document.getElementById("topicFolderTitle").textContent = t(moving ? "sidebar.moveToFolder" : editing ? "sidebar.editFolder" : "sidebar.newFolder");
+  document.getElementById("topicFolderNameField").hidden = moving;
+  document.getElementById("topicFolderDestinationField").hidden = !moving;
+  document.getElementById("removeTopicFolderBtn").hidden = !editing;
+  const name = document.getElementById("topicFolderName");
+  name.value = editing ? organizer.folders.get(id) || "" : "";
+  const destination = document.getElementById("topicFolderDestination");
+  if (moving) {
+    destination.replaceChildren(new Option(t("sidebar.folderAutomatic"), ""),
+      ...[...organizer.folders].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => new Option(label, value)));
+    destination.value = organizer.assignments.get(id) || "";
+  }
+  updateTopicFolderError(organizer.error ? "sidebar.folderSaveFailed" : "");
+  topicFolderDialog.showModal();
+  (moving ? destination : name).focus();
+}
+
+function updateTopicFolderError(message) {
+  const error = document.getElementById("topicFolderError");
+  error.textContent = message ? t(message) : "";
+  error.hidden = !message;
+}
+
+function saveTopicFolder(remove = false) {
+  const edit = topicFolderEdit;
+  if (!edit || edit.key !== getVisibleTopicOrganizer()?.key) return;
+  let reveal = "";
+  try {
+    // Read once on write so changes from another tab are not silently replaced.
+    const next = readTopicOrganizer(edit.key);
+    if (edit.action === "move") {
+      const value = document.getElementById("topicFolderDestination").value;
+      if (value && !next.folders.has(value)) throw new Error("Folder no longer exists");
+      if (value) next.assignments.set(edit.id, value);
+      else next.assignments.delete(edit.id);
+      reveal = value;
+    } else if (remove) {
+      next.folders.delete(edit.id);
+      for (const [sessionId, folderId] of next.assignments) {
+        if (folderId === edit.id) next.assignments.delete(sessionId);
+      }
+    } else {
+      const name = document.getElementById("topicFolderName").value.trim();
+      if (!name) { updateTopicFolderError("sidebar.folderNameRequired"); return; }
+      if ([...next.folders].some(([id, other]) => id !== edit.id && other.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+        updateTopicFolderError("sidebar.folderNameTaken"); return;
+      }
+      if (edit.action === "edit" && !next.folders.has(edit.id)) throw new Error("Folder no longer exists");
+      reveal = edit.id || crypto.randomUUID();
+      next.folders.set(reveal, name);
+    }
+    localStorage.setItem(edit.key, JSON.stringify({ folders: [...next.folders], assignments: [...next.assignments] }));
+    topicOrganizerCache = next;
+  } catch {
+    updateTopicFolderError("sidebar.folderSaveFailed");
+    return;
+  }
+  if (reveal && collapsedFolders[`custom:${reveal}`]) {
+    delete collapsedFolders[`custom:${reveal}`];
+    writeStoredJsonValue(COLLAPSED_GROUPS_STORAGE_KEY, collapsedFolders);
+  }
+  topicFolderDialog.close();
+  renderSessionList();
+  if (reveal) {
+    const header = sessionList.querySelector(`[data-group-key="custom:${CSS.escape(reveal)}"] .folder-group-header`);
+    header?.focus({ preventScroll: true });
+    header?.scrollIntoView({ block: "nearest" });
+  } else {
+    document.getElementById("createTopicFolderBtn")?.focus({ preventScroll: true });
+  }
+}
+
+if (topicFolderDialog?.showModal) {
+  document.getElementById("createTopicFolderBtn")?.addEventListener("click", () => openTopicFolderDialog("create"));
+  document.getElementById("cancelTopicFolderBtn")?.addEventListener("click", () => topicFolderDialog.close());
+  document.getElementById("removeTopicFolderBtn")?.addEventListener("click", () => {
+    if (window.confirm(t("sidebar.removeFolderConfirm"))) saveTopicFolder(true);
+  });
+  document.getElementById("topicFolderForm")?.addEventListener("submit", event => {
+    event.preventDefault();
+    saveTopicFolder();
+  });
+}
+
 // ---- Session list actions ----
 sidebarTopicToolbar?.addEventListener("click", (event) => {
   const layout = event.target.closest("button[data-topic-layout]")?.dataset.topicLayout;

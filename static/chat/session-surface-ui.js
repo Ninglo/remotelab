@@ -477,7 +477,7 @@ function isSessionCompleteAndReviewed(session) {
 }
 
 function buildSessionMetaParts(session) {
-  const parts = [];
+  const parts = [renderSessionSourceBadge(session)];
   const countHtml = renderSessionMessageCount(session);
   if (countHtml) parts.push(countHtml);
   if (session?.deliveryIssueCount > 0) {
@@ -492,16 +492,22 @@ function renderDeliveryIssues(session) {
   }
 }
 
-function renderSessionScopeContext(session) {
-  const parts = [];
-  const sourceName = typeof getEffectiveSessionSourceName === "function"
-    ? getEffectiveSessionSourceName(session)
-    : "";
-  if (sourceName) {
-    parts.push(`<span title="${esc(t("session.scope.source"))}">${esc(sourceName)}</span>`);
+function renderSessionSourceBadge(session) {
+  const id = String(session?.sourceId || "chat").trim().toLowerCase();
+  const connector = session?.conversation?.connector;
+  let source;
+  if (connector === "email" || id === "email" || id === "feishu-mail" || id === "gmail") {
+    source = t("sidebar.filter.source.email");
+  } else if (connector === "feishu" || session?.groupFeed || /^(?:feishu|lark)(?:$|[-_:])/.test(id)) {
+    source = t("sidebar.filter.source.feishu");
+  } else if (session?.sessionCollection === "automations" || id === "automation") {
+    source = t("sidebar.filter.source.automation");
+  } else if (!id || id === "chat") {
+    source = t("sidebar.source.web");
+  } else {
+    source = getEffectiveSessionSourceName(session);
   }
-
-  return parts;
+  return `<span class="session-source-badge" title="${esc(t("session.scope.source"))}">${esc(source)}</span>`;
 }
 
 function getFilteredSessionEmptyText({ archived = false } = {}) {
@@ -551,7 +557,7 @@ function getSessionRowStatusInfo(session) {
   return window.RemoteLabSessionStateModel.getSessionRowStatusInfo(session);
 }
 
-function createActiveSessionItem(session) {
+function createActiveSessionItem(session, { canMove = false } = {}) {
   const statusInfo = getSessionMetaStatusInfo(session);
   const displayStatusInfo = getSessionRowStatusInfo(session);
   const completeRead = isSessionCompleteAndReviewed(session);
@@ -566,7 +572,7 @@ function createActiveSessionItem(session) {
 
   const displayName = getSessionDisplayName(session);
   const metaParts = buildSessionMetaParts(session);
-  const countHtml = metaParts.join("");
+  const metaHtml = metaParts.join("");
   const statusIndicatorHtml = renderSessionStatusIndicator(displayStatusInfo);
   const pinTitle = session.pinned ? t("action.unpin") : t("action.pin");
 
@@ -575,15 +581,14 @@ function createActiveSessionItem(session) {
     ? session.messageCount
     : (Number.isInteger(session?.activeMessageCount) ? session.activeMessageCount : 0);
   const detailTitle = [
-    countHtml ? t("session.messages", {
+    messageCount > 0 ? t("session.messages", {
       count: messageCount,
       suffix: messageCount === 1 ? "" : "s",
     }) : "",
     description,
   ].filter(Boolean).join(" · ");
-  const descriptionHtml = countHtml || description
-    ? `<div class="session-item-description" title="${esc(detailTitle)}">${countHtml}${description ? `<span class="session-item-description-text">${esc(description)}</span>` : ""}</div>`
-    : "";
+  const descriptionHtml = `<div class="session-item-description" title="${esc(detailTitle)}">${metaHtml}${description ? `<span class="session-item-description-text">${esc(description)}</span>` : ""}</div>`;
+  const moveTitle = esc(t("sidebar.moveToFolder"));
 
   div.innerHTML = `
     <div class="session-item-info">
@@ -591,6 +596,7 @@ function createActiveSessionItem(session) {
         ${statusIndicatorHtml}
         <div class="session-item-name">${esc(displayName)}</div>
         <div class="session-item-actions">
+          ${canMove ? `<button class="session-action-btn move-to-folder" type="button" title="${moveTitle}" aria-label="${moveTitle}">${renderUiIcon("folder")}</button>` : ""}
           <button class="session-action-btn rename" type="button" title="${esc(t("action.rename"))}" aria-label="${esc(t("action.rename"))}" data-id="${session.id}">${renderUiIcon("edit")}</button>
           <button class="session-action-btn archive" type="button" title="${esc(t("action.archive"))}" aria-label="${esc(t("action.archive"))}" data-id="${session.id}">${renderUiIcon("archive")}</button>
           <button class="session-action-btn pin${session.pinned ? " pinned" : ""}" type="button" title="${pinTitle}" aria-label="${pinTitle}" data-id="${session.id}">${renderUiIcon(session.pinned ? "pinned" : "pin")}</button>
@@ -606,6 +612,11 @@ function createActiveSessionItem(session) {
     if (typeof switchTab === "function") switchTab("sessions");
     attachSession(session.id, session);
     if (!isDesktop) closeSidebarFn();
+  });
+
+  div.querySelector(".move-to-folder")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openTopicFolderDialog("move", session.id);
   });
 
   div.querySelector(".pin").addEventListener("click", (e) => {

@@ -76,7 +76,7 @@ const archive = new Node('archived-section');
 root.append(archive);
 const context = vm.createContext({
   console, Map, Set, Date, CSS: { escape: (value) => value }, sessionList: root,
-  activeSessionSpace: 'all', sessionListUsesFolders: () => true,
+  activeSessionSpace: 'all', sessionListUsesFolders: () => true, getVisibleTopicOrganizer: () => null,
   requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
   getVisibleActiveSessions: () => records.filter((entry) => !entry.hidden && !entry.pinned && !entry.archived)
     .sort((a, b) => Date.parse(b.lastEventAt) - Date.parse(a.lastEventAt)),

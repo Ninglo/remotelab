@@ -60,6 +60,7 @@ function harness({ origin = '__all__' } = {}) {
     SESSION_SPACE_ALL_VALUE: '__all_spaces__', SESSION_SPACE_LOOSE_VALUE: '__loose_space__',
     activeSessionSpace: '__all_spaces__', sessionSearchQuery: '', collapsedFolders: {},
     sidebarTopicToolbar: null, topicSidebarLayout: 'list',
+    getVisibleTopicOrganizer: () => null, renderSessionSourceBadge: () => '',
     normalizeSidebarTab: value => value || 'sessions',
     getInitialSidebarTab: () => 'sessions',
     normalizeSessionRecord: value => value, getComparableSessionStateSignature: JSON.stringify,

@@ -74,7 +74,10 @@ Personal and Group show the relevant bindings; Public starts collapsed and its
 native login status is fetched when opened. The Settings directory opens a
 collapsed destination when selected, and old account anchors still resolve.
 People is collapsed near the bottom and renders the searchable directory on
-open. The current user's Session view stays in Sessions; advanced Auto routing
+open. Monitor is accessed from Settings and keeps its existing `?tab=tasks`
+deep links. Personal Codex stays under Accounts → Codex with its existing
+eligibility rules, without a sidebar shortcut. The current user's Session view
+stays in Sessions; advanced Auto routing
 also starts collapsed. Voice settings are under This device. Connections keeps
 external-service authorization, not model-provider or voice configuration.
 
@@ -89,7 +92,7 @@ models and efforts come from the server settings described in
 
 These should stay in render/UI code and should not leak into the shared shell state model:
 
-- Topics sidebar layout (chronological list or collapsible project folders) and folder disclosure state; `bootstrap.js` restores these browser-local preferences. Both views consume the same filtered Session catalog and never write Session metadata.
+- Topics sidebar layout and folder disclosure are restored from browser-local preferences. `sidebar-ui.js` keeps personal folders and Session assignments under the signed-in Person ID. `session-list-ui.js` applies the assignment before automatic grouping; this projection never writes Session metadata, changes access, or moves files.
 - code-copy button state
 - lazy body hydration flags
 - local textarea sizing

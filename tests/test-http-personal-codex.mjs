@@ -265,7 +265,8 @@ try {
     await page.locator('#personalCodexDevice').waitFor({ state: 'hidden' });
     assert.equal((await call('b', '/api/personal-codex/status')).codexAuth.loggedIn, true);
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.locator('#myCodexButton').click();
+    assert.equal(await page.locator('#myCodexButton').count(), 0);
+    await page.locator('#settings-personal-codex').waitFor({ state: 'visible' });
     await page.locator('#personalCodexBind').click();
     await page.locator('#personalCodexCode').filter({ hasText: 'ABCD-EFGH' }).waitFor();
     await writeFile(join(a.home, 'approve.json'), JSON.stringify({ sub: 'a' }));
@@ -305,7 +306,8 @@ try {
     await page.goto(base + '/?tab=settings&skipInstall=1#settings-personal-codex');
     await page.locator('#personalCodexStatus').filter({ hasText: /已绑定|Bound/ }).waitFor();
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.locator('#myCodexButton').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#myCodexButton').count(), 0);
+    await page.locator('#settings-personal-codex').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#settingsCodexAuthSection').count(), 0);
     await context.close();
   }

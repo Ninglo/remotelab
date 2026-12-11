@@ -70,9 +70,10 @@ function updateSessionSidebarRow(session, previous) {
   const next = visible.find((entry) => entry.id === session.id);
   if (!row && !next) return;
   const grouped = sessionListUsesFolders() && !session.pinned;
-  const groupKey = grouped ? getSessionGroupInfo(session).key : null;
+  const organizer = grouped ? getVisibleTopicOrganizer() : null;
+  const groupKey = grouped ? getSidebarFolderInfo(session, organizer).key : null;
   if (!row || !next || session.pinned !== previous.pinned
-    || (grouped && groupKey !== getSessionGroupInfo(previous).key)) {
+    || (grouped && groupKey !== getSidebarFolderInfo(previous, organizer).key)) {
     renderSessionList();
     return;
   }
@@ -82,24 +83,42 @@ function updateSessionSidebarRow(session, previous) {
   // Suppress blur-as-commit while restoring a rename editor on this row.
   sessionListRenderDepth += 1;
   try {
-    row.replaceWith(createActiveSessionItem(next));
+    row.replaceWith(createActiveSessionItem(next, { canMove: Boolean(organizer?.folders.size) }));
   } finally {
     sessionListRenderDepth -= 1;
   }
   reconcileSessionSidebarOrder(parent, visible
-    .filter((entry) => !grouped || getSessionGroupInfo(entry).key === groupKey)
+    .filter((entry) => !grouped || getSidebarFolderInfo(entry, organizer).key === groupKey)
     .map((entry) => entry.id));
   refocusActiveSessionRenameInput();
 }
 
-function getSidebarProjectGroups(sessions) {
+function customTopicFolderInfo(id, name) {
+  return { key: `custom:${id}`, label: name, title: name, customId: id };
+}
+
+function getSidebarFolderInfo(session, organizer) {
+  const id = organizer?.assignments.get(session.id);
+  const name = organizer?.folders.get(id);
+  return name ? customTopicFolderInfo(id, name) : getSessionGroupInfo(session);
+}
+
+function getSidebarProjectGroups(sessions, organizer = null) {
   const groups = new Map();
+  for (const [id, name] of organizer?.folders || []) {
+    const info = customTopicFolderInfo(id, name);
+    groups.set(info.key, { ...info, sessions: [] });
+  }
   for (const session of sessions) {
-    const info = getSessionGroupInfo(session);
+    const info = getSidebarFolderInfo(session, organizer);
     if (!groups.has(info.key)) groups.set(info.key, { ...info, sessions: [] });
     groups.get(info.key).sessions.push(session);
   }
-  return sortProjectGroupsByLatestActivity([...groups.values()]);
+  const entries = [...groups.values()];
+  return [
+    ...sortProjectGroupsByLatestActivity(entries.filter(entry => entry.customId)),
+    ...sortProjectGroupsByLatestActivity(entries.filter(entry => !entry.customId)),
+  ];
 }
 
 function reorderSessionSidebarGroups() {
@@ -107,7 +126,7 @@ function reorderSessionSidebarGroups() {
     .filter((node) => node.classList.contains("folder-group"))
     .map((node) => [node.dataset.groupKey, node]));
   let cursor = [...nodes.values()][0] || null;
-  for (const group of getSidebarProjectGroups(getVisibleActiveSessions())) {
+  for (const group of getSidebarProjectGroups(getVisibleActiveSessions(), getVisibleTopicOrganizer())) {
     const node = nodes.get(group.key);
     if (!node) continue;
     if (node !== cursor) sessionList.insertBefore(node, cursor);
@@ -227,6 +246,8 @@ function syncSidebarTopicToolbar(personScope) {
   for (const button of sidebarTopicToolbar.querySelectorAll("[data-topic-layout]")) {
     button.setAttribute("aria-pressed", String(button.dataset.topicLayout === topicSidebarLayout));
   }
+  const create = sidebarTopicToolbar.querySelector?.("#createTopicFolderBtn");
+  if (create) create.hidden = !getVisibleTopicOrganizer(personScope);
 }
 
 function renderSessionList() {
@@ -330,7 +351,7 @@ function renderGroupFeedSection(activeSessions) {
   for (const session of [...activeSessions, ...archivedSessions]) {
     const item = document.createElement("div");
     item.className = "session-item group-feed-item" + (session.id === currentSessionId ? " active" : "");
-    item.innerHTML = `<div class="session-item-info"><div class="session-item-name">${esc(getSessionDisplayName(session))}</div></div>`;
+    item.innerHTML = `<div class="session-item-info"><div class="session-item-name">${esc(getSessionDisplayName(session))}</div><div class="session-item-description">${renderSessionSourceBadge(session)}</div></div>`;
     item.addEventListener("click", () => {
       if (typeof switchTab === "function") switchTab("sessions");
       attachSession(session.id, session);
@@ -341,9 +362,10 @@ function renderGroupFeedSection(activeSessions) {
   sessionList.appendChild(items);
 }
 
-function renderProjectsView(visibleSessions) {
+function renderProjectsView(visibleSessions, organizer = getVisibleTopicOrganizer()) {
   const searching = Boolean(sessionSearchQuery);
-  for (const [index, entry] of getSidebarProjectGroups(visibleSessions).entries()) {
+  const canMove = Boolean(organizer?.folders.size);
+  for (const [index, entry] of getSidebarProjectGroups(visibleSessions, organizer).entries()) {
     const group = document.createElement("div");
     group.className = "folder-group";
     group.dataset.groupKey = entry.key;
@@ -352,7 +374,13 @@ function renderProjectsView(visibleSessions) {
     items.id = `sidebarFolderItems-${index}`;
     items.className = "folder-group-items";
     items.hidden = !searching && Boolean(collapsedFolders[entry.key]);
-    for (const session of entry.sessions) items.appendChild(createActiveSessionItem(session));
+    for (const session of entry.sessions) items.appendChild(createActiveSessionItem(session, { canMove }));
+    if (entry.customId && entry.sessions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "topic-folder-empty";
+      empty.textContent = t("sidebar.folderEmpty");
+      items.appendChild(empty);
+    }
 
     const header = document.createElement("button");
     header.type = "button";
@@ -373,7 +401,21 @@ function renderProjectsView(visibleSessions) {
       }
     });
 
-    group.appendChild(header);
+    if (entry.customId) {
+      const heading = document.createElement("div");
+      heading.className = "folder-group-heading";
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "topic-folder-edit";
+      edit.title = t("sidebar.editFolder");
+      edit.setAttribute("aria-label", edit.title);
+      edit.innerHTML = renderUiIcon("edit");
+      edit.addEventListener("click", () => openTopicFolderDialog("edit", entry.customId));
+      heading.append(header, edit);
+      group.appendChild(heading);
+    } else {
+      group.appendChild(header);
+    }
     group.appendChild(items);
     sessionList.appendChild(group);
   }
@@ -436,7 +478,7 @@ function renderArchivedSection() {
       div.innerHTML = `
         <div class="session-item-info">
           <div class="session-item-name">${esc(displayName)}</div>
-          <div class="session-item-meta"><span title="${esc(shortFolder || groupInfo.title)}">${esc(groupInfo.label)}</span>${date ? ` · ${date}` : ""}</div>
+          <div class="session-item-meta">${renderSessionSourceBadge(s)} <span title="${esc(shortFolder || groupInfo.title)}">${esc(groupInfo.label)}</span>${date ? ` · ${date}` : ""}</div>
         </div>
         <div class="session-item-actions">
           <button class="session-action-btn restore" type="button" title="${esc(t("action.restore"))}" aria-label="${esc(t("action.restore"))}" data-id="${s.id}">${renderUiIcon("unarchive")}</button>

@@ -1,6 +1,6 @@
 # Operations and Automations v1
 
-The sidebar entry is **Monitor** (监控器), with Overview, Usage analysis, Automations and Feedback tabs. Overview is the default; `?tab=tasks&monitor=automations` opens the existing automation view directly. Automations retains its existing controls. Overview joins resource and runtime observations; see [Monitoring](monitoring.md). Project tasks and daily reports stay in their existing Markdown and publication workflows, without another application entry. Existing `tasks` tab URLs, component IDs, and `/api/automation-tasks` paths remain stable.
+Open **Settings → Monitor** (设置 → 监控器) for Overview, Usage analysis, Automations and Feedback. Overview is the default; `?tab=tasks&monitor=automations` opens the existing automation view directly. Automations retains its existing controls. Overview joins resource and runtime observations; see [Monitoring](monitoring.md). Project tasks and daily reports stay in their existing Markdown and publication workflows, without another application entry. Existing `tasks` tab URLs, component IDs, and `/api/automation-tasks` paths remain stable.
 
 This is the authenticated control surface for RemoteLab's durable automated tasks. It is a top-level application workspace, separate from the ordinary Session transcript. The first version is deliberately a projection and control facade over the existing trigger and recurring-schedule stores; it does not add another scheduler, systemd producer, or workflow engine.
 

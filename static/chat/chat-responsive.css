@@ -20,12 +20,11 @@
     position: static;
     width: 100%;
     height: 100%;
-    padding-top: 0;
+    padding-top: 8px;
     border-right: 0;
     box-shadow: none;
     transition: none;
   }
-  .sidebar-primary-nav { padding-top: 10px; }
   .sidebar-overlay.open .sidebar { left: auto; }
   .sidebar-close-btn { display: none; }
 

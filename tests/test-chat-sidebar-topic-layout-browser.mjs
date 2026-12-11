@@ -42,8 +42,8 @@ try {
     assert.ok(response.ok, `${method} ${path}: ${JSON.stringify(data)}`);
     return data;
   };
-  const create = async (name, group) => (await request('/api/sessions', 'POST', { name, group, tool: 'codex', folder: home })).session.id;
-  const old = await create('Older frontend work', 'Product');
+  const create = async (name, group, sourceId = 'chat') => (await request('/api/sessions', 'POST', { name, group, sourceId, tool: 'codex', folder: home })).session.id;
+  const old = await create('Older frontend work', 'Product', 'feishu');
   const current = await create('Other work', 'Operations');
   const latest = await create('Latest frontend work', 'Product');
   const pin = await create('Pinned work', 'Operations');
@@ -76,7 +76,11 @@ try {
     await openSidebar();
     await flatRows.first().waitFor();
     assert.equal(await list.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#createTopicFolderBtn').isVisible(), false);
     assert.deepEqual(await ids(flatRows), [latest, current, old]);
+    const sourceBadge = page.locator(`[data-session-id="${old}"] .session-source-badge`);
+    assert.equal(await sourceBadge.textContent(), mobile ? '飞书' : 'Feishu');
+    assert.equal(await page.locator('#headerTasksBtn, #tabTasks, #myCodexButton').count(), 0);
     assert.deepEqual(await ids(page.locator('.pinned-section [data-session-id]')), [pin]);
     assert.match(await page.locator('#archivedSection .folder-count').textContent(), /1/);
 
@@ -103,14 +107,53 @@ try {
     assert.equal(await project.getAttribute('aria-expanded'), 'false');
     await project.click();
     assert.equal(await productRows.first().isVisible(), true);
+    assert.equal(await sourceBadge.textContent(), mobile ? '飞书' : 'Feishu');
     assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth), 'layout controls fit inside the sidebar');
-    assert.equal(sessionWrites, 0, 'layout changes do not write Session metadata');
+
+    const custom = page.locator('[data-group-key^="custom:"]');
+    const dialog = page.locator('#topicFolderDialog');
+    const save = dialog.locator('button[type="submit"]');
+    await page.locator('#createTopicFolderBtn').click();
+    await save.click();
+    assert.ok(await page.locator('#topicFolderError').isVisible(), 'empty names get a visible error');
+    await page.locator('#topicFolderName').fill('Custom project');
+    await save.click();
+    await custom.waitFor();
+    assert.equal(await custom.locator('.folder-count').textContent(), '0');
+    await page.locator(`[data-session-id="${old}"] .move-to-folder`).click();
+    await page.locator('#topicFolderDestination').selectOption({ label: 'Custom project' });
+    await save.click();
+    assert.deepEqual(await ids(custom.locator('[data-session-id]')), [old]);
+    assert.deepEqual(await ids(productRows), [latest]);
+    assert.equal(await sourceBadge.textContent(), mobile ? '飞书' : 'Feishu');
+    await page.reload();
+    await openSidebar();
+    await custom.locator(`[data-session-id="${old}"]`).waitFor();
+    await custom.locator('.topic-folder-edit').click();
+    await page.locator('#topicFolderName').fill('Renamed project');
+    await save.click();
+    assert.equal(await custom.locator('.folder-name').textContent(), 'Renamed project');
+    await custom.locator('.topic-folder-edit').click();
+    page.once('dialog', confirmation => confirmation.accept());
+    await page.locator('#removeTopicFolderBtn').click();
+    assert.equal(await custom.count(), 0);
+    assert.deepEqual(await ids(productRows), [latest, old]);
+    assert.equal(sessionWrites, 0, 'layout and folders do not write Session metadata');
     await productRows.first().click();
     await page.waitForURL(url => url.searchParams.get('session') === latest);
+    await openSidebar();
+    await page.locator('#tabSettings').click();
+    await page.locator('#settingsMonitorBtn').click();
+    await page.locator('#taskCenterPanel.visible').waitFor();
+    await page.locator('#monitorBackToSettings').click();
+    await page.locator('#settingsPanel.visible').waitFor();
+    await page.locator('#closeSettingsBtn').click();
+    assert.ok(await page.locator('#sessionWorkspace').isVisible());
+    assert.equal(new URL(page.url()).searchParams.get('session'), latest);
     await context.close();
   }
   assert.deepEqual(errors, []);
-  console.log('Topic layout verified in Chromium: desktop and touch mobile, English and Chinese, light/dark, keyboard disclosure, reload, Session selection and no metadata writes.');
+  console.log('Verified in desktop and mobile Chromium: source badges, folder create/move/rename/remove and persistence, pin/archive coexistence, keyboard disclosure, Settings → Monitor → Settings, preserved Session and no metadata writes.');
 } finally {
   await browser?.close();
   if (server.exitCode === null && server.signalCode === null) {

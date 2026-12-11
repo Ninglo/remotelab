@@ -15,7 +15,7 @@
   width: min(94vw, var(--sidebar-mobile-width));
   display: flex;
   flex-direction: column;
-  padding-top: var(--safe-top);
+  padding-top: calc(50px + var(--safe-top));
   overflow: hidden;
   border-right: 1px solid var(--border);
   background: var(--bg-secondary);
@@ -23,11 +23,6 @@
   transition: left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .sidebar-overlay.open .sidebar { left: 0; }
-.sidebar-primary-nav {
-  display: grid;
-  gap: 2px;
-  padding: calc(48px + var(--safe-top)) 10px 8px;
-}
 .sidebar-action-nav {
   display: grid;
   gap: 2px;
@@ -141,6 +136,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
+.sidebar-topic-layout button[hidden] { display: none; }
 .sidebar-topic-layout button > [data-icon] { display: inline-flex; }
 .sidebar-topic-layout .rl-icon { width: 13px; height: 13px; }
 .sidebar-topic-layout button:hover { background: var(--surface-hover); }
@@ -150,6 +146,7 @@
   font-weight: 600;
 }
 .sidebar-topic-layout button:focus-visible,
+.topic-folder-edit:focus-visible,
 .folder-group-header:focus-visible {
   outline: 2px solid var(--border-strong);
   outline-offset: -2px;
@@ -287,6 +284,15 @@ body:not([data-app-view="sessions"]) .session-item.active {
   text-decoration: none;
   transition: background 120ms ease, color 120ms ease;
 }
+.settings-monitor-link {
+  display: block;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.monitoring-header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .settings-toc-link:hover {
   background: var(--surface-hover);
   color: var(--text);
@@ -1188,6 +1194,27 @@ body:not([data-app-view="sessions"]) .session-item.active {
 
 /* Folder groups */
 .folder-group { margin-bottom: 4px; }
+.folder-group-heading { display: flex; align-items: center; }
+.folder-group-heading .folder-group-header { flex: 1; min-width: 0; }
+.topic-folder-edit {
+  display: grid; place-items: center;
+  width: 32px; height: 32px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.topic-folder-edit:hover { background: var(--surface-hover); color: var(--text); }
+.topic-folder-edit .rl-icon { width: 14px; height: 14px; }
+.topic-folder-empty { padding: 5px 8px; color: var(--text-muted); font-size: 11px; }
+.topic-folder-dialog {
+  width: min(380px, calc(100% - 32px)); box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+  color: var(--text); background: var(--bg-secondary);
+}
+.topic-folder-dialog::backdrop { background: var(--overlay-backdrop); }
+.topic-folder-dialog form { display: grid; gap: 12px; }
+.topic-folder-dialog h2 { margin: 0; font-size: 16px; }
+.topic-folder-dialog label:not([hidden]) { display: grid; gap: 5px; font-size: 12px; }
+.topic-folder-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.topic-folder-error { margin: 0; font-size: 12px; color: var(--text-secondary); }
 .folder-group-header {
   display: flex; align-items: center; gap: 5px; padding: 5px 8px;
   width: 100%; min-height: 32px; border: 0; border-radius: 6px;
@@ -1287,8 +1314,18 @@ body:not([data-app-view="sessions"]) .session-item.active {
 .session-row-status.status-unread .session-status-dot { background: var(--warning); }
 
 /* Session description line */
+.session-source-badge {
+  flex: 0 0 auto;
+  display: inline-block;
+  max-width: 42%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  vertical-align: middle;
+  border-radius: 4px; padding: 0 4px;
+  background: var(--bg-tertiary); color: var(--text-secondary); font-size: 10px;
+}
 .session-item-description {
   display: flex;
+  align-items: center;
   gap: 5px;
   min-width: 0;
   font-size: 11px;
@@ -1311,7 +1348,8 @@ body:not([data-app-view="sessions"]) .session-item.active {
 }
 .session-action-btn .rl-icon { width: 14px; height: 14px; }
 .session-item:hover .session-action-btn,
-.session-item.active .session-action-btn {
+.session-item.active .session-action-btn,
+.session-item .move-to-folder {
   opacity: 1; visibility: visible; pointer-events: auto;
 }
 .session-action-btn:hover { background: var(--bg-tertiary); color: var(--text); }
