@@ -20,7 +20,7 @@ Feishu/Lark is the primary collaboration surface: assign work, add information, 
 | Research, analyze data, or change code | Let configured agents use files, commands, repositories, and authorized tools on a macOS/Linux host |
 | Turn discussion into usable output | Replies, files, report pages, and configured Feishu tools for documents, spreadsheets, Base records, tasks, and calendars |
 | Pick up project background and decisions | Find relevant descriptions, history, and evidence through registered projects and sources |
-| Reuse what worked | Keep methods, conditions, sources, and revisions in memory files, Skills, and an agent handbook; enable personal collaboration memory per person |
+| Reuse what worked | Keep methods, conditions, sources, and revisions in memory files and Skills. Enable personal collaboration memory per person |
 | Repeat useful work | Schedule one-time or recurring work through Triggers and Schedules, with execution and delivery records |
 | Advance independent tasks in parallel | Create separate, visible work Sessions with source and handoff links, each with its own progress and results |
 | Understand operations | Inspect usage, automation history, and failures across message intake, execution, and result delivery |
@@ -36,7 +36,7 @@ Work produces several kinds of information. Keeping each in its proper scope hel
 | What happened in this task | Session history, execution records, and result links preserve the work for continuation or lookup |
 | Project goals, decisions, and understanding | A project index points to maintained source material; conclusions retain evidence and are updated in place |
 | A person's collaboration preferences | Records belong to a verified identity and retain their scope; observed habits need confirmation before becoming default preferences |
-| Repeatable methods | Skills, project workflows, and the agent handbook retain procedures, conditions, and experience for relevant tasks |
+| Repeatable methods | Skills and project workflows retain procedures, conditions, and experience for relevant tasks |
 
 Retrieval starts with a small index and pointers. The agent then reads the project material, personal records, or methods relevant to the current task. Shared memory files can be used by different Harnesses, while native model threads continue through their respective runtimes.
 
@@ -115,7 +115,7 @@ Operators manage access, backups, and retention. History and run output accumula
 | --- | --- |
 | Deployment and Feishu/Lark | [Host setup](docs/setup.md) · [Feishu bot](docs/feishu-bot-setup.md) · [cpolar](docs/cpolar-setup.md) |
 | Office work and delivery | [Feishu actions](docs/platform-skills/feishu-cli.md) · [Static page publishing](docs/platform-skills/stable-static-publish.md) |
-| Context and memory | [Memory and organizational collaboration](docs/memory-architecture/README.md) · [Personal memory and agent handbook](docs/memory-learning.md) |
+| Context and memory | [Memory and organizational collaboration](docs/memory-architecture/README.md) · [Personal memory and handbook archive](docs/memory-learning.md) |
 | Scheduled work and independent Sessions | [Automations](docs/task-center-v1.md) · [Work handoffs](docs/platform-skills/session-delegate.md) |
 | Implementation and diagnosis | [Architecture](docs/project-architecture.md) · [Harness input](docs/native-harness-input.md) · [Session diagnostics](docs/platform-skills/session-debug.md) |
 | Code and documentation changes | [Repository guidelines](AGENTS.md) · [Tests](tests/README.md) · [Documentation delivery](docs/documentation-delivery.md) |

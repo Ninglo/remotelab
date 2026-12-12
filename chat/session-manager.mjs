@@ -1473,18 +1473,15 @@ async function buildManagerTurnContextSlots(session, options = {}, partTimings =
     knowledgePilotPrompt(options.knowledgePilot)));
   if (options.messageReplyPolicy) slots.push(createModelContextSlot('message_reply_mode',
     'Confirmed message reply choices for this accepted request', messageReplyPrompt(options.messageReplyPolicy)));
-  slots.push(createModelContextSlot('delivery_self_review', 'Delivery self-review',
-    deliverySelfReviewPrompt(options.groupDeliverySelfReviewPolicy || options.messageReplyPolicy,
-      { ...options, personId: options.viewPersonId, identityId: options.initiatedByIdentityId })
-      + '\n' + featureObservationPrompt(options.featureObservation, null,
-        deliverySelfReviewEnabled(options),
-        { reviewVersion: (options.groupDeliverySelfReviewPolicy || options.messageReplyPolicy)?.deliverySelfReview?.version })));
-  const strictStartEnabled = options.messageReplyPolicy?.scope === 'person' && options.messageReplyPolicy.strictStartCheck === true;
+  const reviewPolicy = options.groupDeliverySelfReviewPolicy || options.messageReplyPolicy;
+  const review = deliverySelfReviewEnabled(options) && deliverySelfReviewPrompt(reviewPolicy,
+    { ...options, personId: options.viewPersonId, identityId: options.initiatedByIdentityId });
+  if (review) slots.push(createModelContextSlot('delivery_self_review', 'Delivery self-review',
+    review + '\n' + featureObservationPrompt(options.featureObservation, null, true,
+      { reviewVersion: reviewPolicy.deliverySelfReview?.version })));
   const startCheck = strictStartCheckPrompt(options.messageReplyPolicy, { personId: options.viewPersonId,
-    identityId: options.initiatedByIdentityId, resetDisabled: options.messageReplyPolicy?.scope === 'person'
-    || Boolean(options.viewPersonId && options.initiatedByIdentityId) });
-  if (startCheck) slots.push(createModelContextSlot('strict_start_check',
-    strictStartEnabled ? '开工严格检查 (personal trial)' : 'Personal work-start mode', startCheck));
+    identityId: options.initiatedByIdentityId });
+  if (startCheck) slots.push(createModelContextSlot('strict_start_check', '开工严格检查 (personal trial)', startCheck));
   const startProvenance = strictStartCheckProvenance(options.messageReplyPolicy, {
     personId: options.viewPersonId, identityId: options.initiatedByIdentityId,
   });

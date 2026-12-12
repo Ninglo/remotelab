@@ -29,9 +29,8 @@ export async function captureStrictStartRule(policy, context = {}, { readAsset =
   }
 }
 
-export function strictStartCheckPrompt(policy, { resetDisabled = false, ...context } = {}) {
-  if (policy?.scope !== 'person' || policy.strictStartCheck !== true) return resetDisabled
-    ? 'Strict work-start check is OFF for this accepted work; do not inherit it from Session history. Continue with the ordinary Harness workflow and current authorization.' : '';
+export function strictStartCheckPrompt(policy, context = {}) {
+  if (policy?.scope !== 'person' || policy.strictStartCheck !== true) return '';
   if (!matches(policy, context)) {
     return 'The work-start preference has no matching verified requester. Do not inherit personal requirements from Session history; use the ordinary Harness workflow.';
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setIsolatedTestHome } from './isolate-test-environment.mjs';
@@ -72,5 +72,34 @@ const failed = await project(failedPublication, {
 assert.equal(failed.sourceContext.conversationContext.messages.length, 1,
   'legacy replacement error notices are not knowledge of the rejected native final');
 assert.match(buildSourceContextPrompt(failed.sourceContext), /Platform could not publish/);
+const { appendEvent, appendEvents, recentSourceEvents } = await import('../chat/history.mjs');
+await appendEvent('session', events[0]);
+await appendEvents('session', [...events.slice(1), ...Array.from({length: 120}, () => ({type:'status', content:'busy'}))]);
+assert.equal((await recentSourceEvents('session')).length, 3);
+assert.equal((await project(raw, { history: undefined })).receipt.stats.removed, 3,
+  'tools and progress do not evict accepted inputs or publication receipts');
+assert.equal((await project(raw, { history: undefined, accepted: async () => null })).receipt.stats.removed, 1,
+  'an index hit never substitutes for acceptance');
+// Simulate an older Session with no receipt index, plus a crash between
+// publishing a history event and committing its head.
+const { CHAT_HISTORY_DIR } = await import('../lib/config.mjs');
+const metaPath = join(CHAT_HISTORY_DIR, 'session', 'meta.json');
+const meta = JSON.parse(await readFile(metaPath, 'utf8'));
+delete meta.recentSourceSeqs;
+await writeFile(metaPath, JSON.stringify(meta));
+assert.equal((await project(raw, { history: undefined })).receipt.stats.removed, 3);
+const repaired = JSON.parse(await readFile(metaPath, 'utf8'));
+assert.deepEqual(repaired.recentSourceSeqs, [1, 2, 3]);
+await appendEvent('session', { ...events[0], requestId:'interrupted' });
+await writeFile(metaPath, JSON.stringify(repaired));
+await appendEvent('session', {type:'status',content:'resumed'});
+assert.equal((await recentSourceEvents('session')).at(-1).requestId, 'interrupted');
+await appendEvent('old', {...events[0], timestamp:Date.now()-25*3600000});
+assert.equal((await projectFeishuContext('old', raw, {identity},
+  {...deps, history:undefined, run:async id=>({id,sessionId:'old',codexThreadId:identity.id})})).receipt.stats.removed,0);
+await appendEvents('session', Array.from({length: 81}, (_,i) => ({...events[0],requestId:'input-'+i})));
+const tail = await recentSourceEvents('session');
+assert.equal(tail.length,80);
+assert.equal(tail[0].requestId,'input-1');
 console.log('Feishu context dedup: same thread, fresh thread, scoped IDs, edited messages, unknown receipt, native supplement, linked group, immutable snapshot and fail-open passed');
 await rm(home, { recursive: true, force: true });

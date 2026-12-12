@@ -3,7 +3,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { initMainline, checkpointMainline, showMainline, mainlineHook, mainlineFinalAllowed, reviseMainline, projectMainlineHooks } from '../lib/project-mainline.mjs';
+import { initMainline, checkpointMainline, showMainline, mainlineHook, reviseMainline, projectMainlineHooks } from '../lib/project-mainline.mjs';
 const dir = await mkdtemp(join(tmpdir(), 'project-mainline-'));
 const session = 'fixture';
 const sop = { goal: 'Verify two outputs', scope: 'fixture only', sourceRequestId: 'human-1', nodes: [
@@ -11,13 +11,14 @@ const sop = { goal: 'Verify two outputs', scope: 'fixture only', sourceRequestId
   { id: 'b', title: 'B', method: 'read A', dependsOn: ['a'], acceptance: ['B validated'] },
 ] };
 try {
-  assert.deepEqual(projectMainlineHooks('unbound', dir), []);
+  assert.deepEqual(await projectMainlineHooks('unbound', dir), []);
   await initMainline({enabled: true, enableSourceRequestId: 'fixture-explicit-test', id: 'project', title: 'Fixture', projectId: 'real-device', sessionId: session, sop }, dir);
   await assert.rejects(initMainline({enabled: true, enableSourceRequestId: 'fixture-explicit-test', id: 'project', title: 'Fixture', projectId: 'real-device', sessionId: session, sop }, dir), /Already registered/);
   const begin = () => mainlineHook(session, { hook_event_name: 'UserPromptSubmit', turn_id: 'turn' }, dir);
   const stop = () => mainlineHook(session, { hook_event_name: 'Stop', turn_id: 'turn' }, dir);
   assert.match(JSON.stringify(await begin()), /Verify two outputs/);
-  assert.equal((await stop()).decision, 'block', 'cannot finish without checkpoint');
+  assert.doesNotMatch(JSON.stringify(await begin()), /checkpoint|must|real-device-project/i);
+  assert.deepEqual(await stop(), {}, 'ordinary answers need no checkpoint');
   const checkpoint = async patch => {
     const shown = await showMainline(session, dir);
     return checkpointMainline(session, { expectedRevision: shown.state.revision, inputToken: shown.inputToken,
@@ -28,12 +29,12 @@ try {
   await assert.rejects(checkpoint({ nodes: [{ id: 'a', status: 'done', note: 'asserted' }] }), /criteria need evidence/);
   await assert.rejects(checkpoint({ decision: 'wait', wait: { kind: 'external' } }), /wait.owner required/);
   await checkpoint({ nodes: [{ id: 'a', status: 'running', note: 'working' }] });
-  assert.equal((await stop()).decision, 'block', 'continue decision cannot end the project turn');
+  assert.deepEqual(await stop(), {}, 'progress never extends a conversation');
   await checkpoint({ decision: 'wait', wait: { kind: 'human', owner: 'operator', reason: 'fixture', resumeWhen: 'human answers', wakeRef: 'this conversation' } });
-  assert.deepEqual(await stop(), {}); assert(mainlineFinalAllowed(session, 'turn', dir));
+  assert.deepEqual(await stop(), {});
   const old = await showMainline(session, dir);
   await begin();
-  assert.equal((await stop()).decision, 'block', 'new input invalidates old checkpoint');
+  assert.deepEqual(await stop(), {}, 'fresh input may finish with no project update');
   await assert.rejects(checkpointMainline(session, { expectedRevision: old.state.revision, inputToken: old.inputToken }, dir), /inputToken/);
   await mainlineHook(session, { hook_event_name: 'Interrupt', turn_id: 'turn' }, dir);
   await assert.rejects(checkpoint({}), /explicit resume source/);
@@ -52,7 +53,9 @@ try {
   const revised = await showMainline(session, dir);
   assert.equal(revised.state.progress.a.status, 'done'); assert.equal(revised.state.progress.b.status, 'pending');
   assert.equal(revised.state.status, 'active'); assert(revised.state.history.some(x => x.previousSop));
-  await begin(); await stop(); await stop(); assert.equal((await stop()).continue, false, 'unchanged invalid stop loop is finite');
-  assert.equal(mainlineFinalAllowed(session, 'turn', dir), false);
-  console.log('project-mainline: state, evidence, dependencies, pause, revision, readback and bounded failure passed');
+  await begin();
+  const before = await showMainline(session, dir);
+  for (let i = 0; i < 4; i++) assert.deepEqual(await stop(), {});
+  assert.deepEqual((await showMainline(session, dir)).state, before.state);
+  console.log('project-mainline: state, evidence, dependencies, pause, revision, readback and independent replies passed');
 } finally { await rm(dir, { recursive: true, force: true }); }

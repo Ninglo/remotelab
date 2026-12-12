@@ -88,10 +88,16 @@ try {
   assert.equal(JSON.parse(printed).handbook.storage.format, 2);
   printed = '';
   await runMemoryLearningCommand(['context', '--query', '权限', '--run-id', cliRun, '--json'], io);
+  assert.doesNotMatch(JSON.parse(printed).context, /查询当前身份/);
+  printed = '';
+  await runMemoryLearningCommand(['context', '--handbook', '--query', '权限', '--run-id', cliRun, '--json'], io);
+  assert.match(JSON.parse(printed).context, /Archived Agent methods/);
   assert.match(JSON.parse(printed).context, /verified.*查询当前身份/);
   const receipts = m.learningDeliveryReceipts(await loadHistory(cliSession), cliRun);
-  assert.ok(receipts.some(r => r.status === 'verified' && r.version === 1));
+  assert.ok(!receipts.some(r => r.status === 'verified'), 'reviewing history is not a method-use receipt');
   const payload = join(home, 'update.json');
+  await writeFile(payload, JSON.stringify({ updates: [method] }));
+  await assert.rejects(runMemoryLearningCommand(['apply', '--file', payload, '--run-id', cliRun, '--json'], io), /handbook retired/);
   await writeFile(payload, JSON.stringify({ updates: [{ ...method, action: 'withdraw', expectedVersion: 1,
     evidence: [{ seq: original.seq, quote: '撤销这个权限检查方法' }] }] }));
   printed = '';
@@ -99,7 +105,7 @@ try {
   assert.equal(JSON.parse(printed).results[0].status, 'withdrawn');
   assert.ok((await loadHistory(cliSession)).some(e => e.operation === 'write_memory' && e.phase === 'applied'));
   assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '一个新任务' }), /withdrawn|查询当前身份/);
-  assert.match(await m.buildLearningContext({ ...actor, query: '权限' }), /withdrawn.*已撤销，停止使用/);
+  assert.match(await m.buildLearningContext({ ...actor, query: '权限', handbookOnly: true }), /withdrawn.*已撤销，停止使用/);
   assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '权限' }), /查询当前身份/);
   const delegatedSession = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', delegatedRun = 'run_storage_delegated';
   await requests.accept({ sessionId: delegatedSession, requestId: 'storage_delegation', runId: delegatedRun,

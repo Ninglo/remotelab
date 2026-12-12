@@ -64,12 +64,7 @@ export async function captureDeliverySelfReview(policy, context = {}, { readAsse
 }
 
 export function deliverySelfReviewPrompt(policy, context = {}) {
-  if (isGroupMainline(context)) {
-    return 'Optional delivery self-review is OFF in this group mainline. Do not run its workflow or receipt commands here, even when personal/group settings are enabled. Ordinary fact checks and execution validation still apply.';
-  }
-  if (policy?.selfReview !== true || !matches(policy, context)) {
-    return 'Optional delivery self-review is OFF for this accepted work. Do not inherit another input’s opt-in. Ordinary honesty, task completion and necessary verification still apply.';
-  }
+  if (isGroupMainline(context) || policy?.selfReview !== true || !matches(policy, context)) return '';
   const rule = policy.deliverySelfReview;
   if (rule?.status !== 'captured' || ![1, 2, 3].includes(rule.version) || rule.personId !== policy.personId
       || rule.policyId !== policy.policyId || typeof rule.content !== 'string' || rule.sha256 !== digest(rule.content)) {

@@ -21,6 +21,10 @@ A web app that turns a real macOS/Linux machine into an AI automation workbench 
 - Node.js, no external frameworks (only `ws` for WebSocket)
 - Vanilla JS frontend, no build tools
 
+## Harness boundary
+
+RemoteLab supplies source context, durable execution and delivery, and shared memory pointers across Harnesses. The current Harness owns interpretation, planning, tool choice and conversational completion. Keep optional workflows scoped to their explicit settings. Validate project evidence when changing project status, independently of ordinary replies. See [the capability contract](docs/harness-capability-contract.md).
+
 ## Current Product Framing
 
 - Default target user: someone with repeated digital chores, not necessarily an AI-native operator
@@ -223,7 +227,7 @@ At the start of each normal input, the same metadata module generates only title
 
 ### Memory System (Pointer-First)
 
-Post-turn memory writeback review uses an independent `gpt-6-sol` / `low` selection for Codex and `openai-codex/gpt-6-sol` / `low` for Pi. Foreground defaults and the Luna Session-state classifier are separate policies; changing them must not change memory-review cost.
+Agent method extraction and default handbook retrieval are retired. Personal and project memory keep their existing ownership. Post-turn memory writeback review uses an independent `gpt-6-sol` / `low` selection for Codex and `openai-codex/gpt-6-sol` / `low` for Pi. Foreground defaults and the Luna Session-state classifier are separate policies; changing them must not change memory-review cost.
 - **Storage tiers** still matter:
   - System-level (`memory/system.md` in repo): universal learnings shared across deployments
   - User-level (`~/.remotelab/memory/`): machine-specific knowledge, private

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -9,12 +9,13 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'remotelab-strict-start-'));
 setIsolatedTestHome(home);
 try {
-  const { updateAuthDocument, loadAuthDocument } = await import('../lib/auth-config.mjs');
-  await updateAuthDocument(document => {
-    document.people = ['alice', 'bob'].map(name => ({ id: `person_${name}`, name, handle: name, credentials: [],
-      identities: ['web', 'feishu'].map(kind => ({ id: `${kind}_${name}`, kind, realm: 'fixture', subjectId: name })) }));
-    document.primaryPersonId = 'person_alice';
-  });
+  const { AUTH_FILE } = await import('../lib/config.mjs');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(join(AUTH_FILE, '..'), { recursive: true });
+  await writeFile(AUTH_FILE, JSON.stringify({ version: 2, serviceToken: 'test-only', primaryPersonId: 'person_alice',
+    people: ['alice', 'bob'].map(name => ({ id: `person_${name}`, name, handle: name, credentials: [],
+      identities: ['web', 'feishu'].map(kind => ({ id: `${kind}_${name}`, kind, realm: 'fixture', subjectId: name })) })) }));
+  const { loadAuthDocument } = await import('../lib/auth-config.mjs');
   const { loadPersonMessageReplies, changePersonMessageReplies } = await import('../chat/person-message-replies.mjs');
   const { resolveMessageReplyPolicy } = await import('../chat/message-reply-settings.mjs');
   const { strictStartCheckPrompt, captureStrictStartRule, strictStartCheckProvenance } = await import('../chat/strict-start-check.mjs');
@@ -251,11 +252,11 @@ try {
   const offPrompt = await buildPrompt('strict-session', { id: 'strict-session', systemPrompt: '', codexThreadId: 'existing-thread' },
     '继续', 'codex', 'codex', null, { messageReplyPolicy: off });
   assert.doesNotMatch(offPrompt, /开工严格检查 \(personal trial\)/);
-  assert.match(offPrompt, /Strict work-start check is OFF/);
+  assert.doesNotMatch(offPrompt, /Strict work-start check is OFF|## Personal work-start mode/);
   const bobPrompt = await buildPrompt('strict-session', { id: 'strict-session', systemPrompt: '', codexThreadId: 'existing-thread' },
     '另一位成员开始新的工作', 'codex', 'codex', null, { viewPersonId: 'person_bob', initiatedByIdentityId: 'web_bob' });
   assert.doesNotMatch(bobPrompt, /开工严格检查 \(personal trial\)/);
-  assert.match(bobPrompt, /do not inherit it from Session history/);
+  assert.match(bobPrompt, /Optional workflows apply only when enabled for this input/);
   assert.doesNotMatch(bobPrompt, /# 开工检查 v1/);
   assert.doesNotMatch(offPrompt, /# 开工检查 v1/);
   await requests.mutate(record.key, r => ({ ...r, result: { state: 'completed' } }));

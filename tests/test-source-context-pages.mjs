@@ -62,7 +62,9 @@ try {
     cursor=page.nextCursor; count++; assert.ok(count<200);
   } while(cursor);
   for(const item of original) assert.equal(chunks.get(item.messageId),item.text);
-  assert.match(buildSourceContextPrompt(paged),/逐页读完/);
+  assert.match(buildSourceContextPrompt(paged),/按需查阅原文.*未展开部分不算已读/);
+  assert.match(buildSourceContextPrompt(paged),/nextCursor/);
+  assert.doesNotMatch(buildSourceContextPrompt(paged),/逐页读完|本轮应阅读/);
   const privateProjected = await projectFeishuContext('s',privateSource);
   assert.equal(privateProjected.receipt.entries.length,0,'unread private pages remain outside delivery receipts');
   const privateFailure = await projectFeishuContext('s',privateSource,{}, {page:async()=>{throw Error('disk unavailable');}});

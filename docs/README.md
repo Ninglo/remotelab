@@ -3,8 +3,7 @@
 [Codex shared allocation and failure diagnostics](codex-session-routing.md#shared-pool) describes the unified enabled-account allocator, temporary disabling, and account-specific capacity/quota failure records. The asynchronous quota sink (`lib/codex-usage-updates.mjs`) retains failure category, model and observation time without delaying an admitted turn.
 
 [Project SOP and todo](project-mainline.md) describes the explicit Session binding,
-persistent evidence/revision contract, and native Codex checkpoint before final
-publication. External waits retain their actual callback or Trigger reference.
+persistent evidence and revision checks, and independent chat replies. External waits retain their actual callback or Trigger reference.
 
 The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-dir <existing-daily-directory>`) preserves the previous evidence and writes the existing daily-report pointers without starting an Agent; repairs remain with the minute observer. See [monitoring](monitoring.md).
 

@@ -58,16 +58,16 @@ try {
     manifest: async () => ({ ruleContextDelivery: beforeExecutionDefault.receipt }),
   });
   assert.deepEqual(addressedFirst.receipt.changedIds, ['execution_default']);
-  assert.match(renderModelContextSlots(addressedFirst.slots), /after the answer, finish without routine sign-offs/);
+  assert.match(renderModelContextSlots(addressedFirst.slots), /For cross-Harness continuity/);
   const addressedAck = { manifest: async () => ({ ruleContextDelivery: addressedFirst.receipt }) };
   const addressedNext = await project([...addressed('two'), executionSlot], {}, addressedAck);
   assert.equal(addressedNext.receipt.mode, 'reference');
   assert.match(renderModelContextSlots(addressedNext.slots), /"requestId":"two"/);
-  assert.doesNotMatch(renderModelContextSlots(addressedNext.slots), /PLAN_A|ROUTING_DISABLED|feature-observation|knowledge search|routine sign-offs/);
+  assert.doesNotMatch(renderModelContextSlots(addressedNext.slots), /PLAN_A|ROUTING_DISABLED|feature-observation|knowledge search|For cross-Harness continuity/);
   const executionTranscript = join(home, 'execution-transcript.jsonl');
   await writeFile(executionTranscript, JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user',
     content: [{ type: 'input_text', text: renderModelContextSlots(addressedNext.slots) }] } }) + '\n');
-  assert.match(await recoverCodexRules({ transcript_path: executionTranscript }, 'session', CONFIG_DIR), /after the answer, finish without routine sign-offs/);
+  assert.match(await recoverCodexRules({ transcript_path: executionTranscript }, 'session', CONFIG_DIR), /For cross-Harness continuity/);
   const changedPlan = await project([...addressed('two'), executionSlot].map(s => s.id === 'parallel_work' ? { ...s, content: 'PLAN_B' } : s), {}, addressedAck);
   assert.deepEqual(changedPlan.receipt.changedIds, ['parallel_work']);
   assert.equal((await project(addressed('two'), { personId: 'b' }, addressedAck)).receipt.mode, 'full');

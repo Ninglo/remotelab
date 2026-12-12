@@ -9,12 +9,12 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'remotelab-delivery-review-'));
 setIsolatedTestHome(home);
 try {
-  const { updateAuthDocument } = await import('../lib/auth-config.mjs');
-  await updateAuthDocument(d => {
-    d.people = ['a', 'b'].map(n => ({ id: `person_${n}`, name: n, handle: n, credentials: [],
-      identities: ['web', 'feishu'].map(kind => ({ id: `${kind}_${n}`, kind, realm: 'fixture', subjectId: n })) }));
-    d.primaryPersonId = 'person_a';
-  });
+  const { AUTH_FILE } = await import('../lib/config.mjs');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(join(AUTH_FILE, '..'), { recursive: true });
+  await writeFile(AUTH_FILE, JSON.stringify({ version: 2, serviceToken: 'test-only', primaryPersonId: 'person_a',
+    people: ['a', 'b'].map(name => ({ id: `person_${name}`, name, handle: name, credentials: [],
+      identities: ['web', 'feishu'].map(kind => ({ id: `${kind}_${name}`, kind, realm: 'fixture', subjectId: name })) })) }));
   const { loadPersonMessageReplies, changePersonMessageReplies } = await import('../chat/person-message-replies.mjs');
   const { resolveMessageReplyPolicy } = await import('../chat/message-reply-settings.mjs');
   const { captureDeliverySelfReview, deliverySelfReviewPrompt, captureGroupDeliverySelfReviewPolicy } = await import('../chat/delivery-self-review.mjs');
@@ -72,8 +72,8 @@ try {
   for (const extra of [{ internalOperation: true }, { automationTitle: 'timer' }, { initiatedByIdentityId: 'web_b' }]) {
     assert.equal(await resolveMessageReplyPolicy({ ...options, ...extra }), null);
   }
-  assert.match(deliverySelfReviewPrompt(policy, b), /OFF/);
-  assert.match(deliverySelfReviewPrompt(policy, { ...a, identityId: 'web_b' }), /OFF/);
+  assert.equal(deliverySelfReviewPrompt(policy, b), '');
+  assert.equal(deliverySelfReviewPrompt(policy, { ...a, identityId: 'web_b' }), '');
   const captured = await captureDeliverySelfReview(policy, a, { readAsset });
   assert.equal(reads, 1);
   assert.match(deliverySelfReviewPrompt({ ...policy, deliverySelfReview: captured }, a), /frozen-review/);
@@ -104,14 +104,14 @@ try {
   assert.equal(policy.selfReview, true, 'accepted snapshot is unchanged');
   const off = await resolveMessageReplyPolicy(options);
   assert.equal(off.deliverySelfReview, undefined);
-  assert.match(deliverySelfReviewPrompt(off, a), /OFF/);
+  assert.equal(deliverySelfReviewPrompt(off, a), '');
   const prompt = await buildPrompt('review', { id: 'review', systemPrompt: '', codexThreadId: 'resumed' }, '新工作', 'codex', 'codex', null,
     { ...options, messageReplyPolicy: off });
   assert.doesNotMatch(prompt, /交付前自检 v3/);
-  assert.match(prompt, /Optional delivery self-review is OFF/);
+  assert.doesNotMatch(prompt, /## Delivery self-review|Optional delivery self-review is OFF/);
   const { projectRuleContext } = await import('../chat/rule-context.mjs');
   const scope = { enabled: true, identity: { field: 'codexThreadId', id: 'native' }, recovery: 'codex-session-start', requestId: 'next', personId: a.personId, identityId: a.identityId };
-  const slots = p => [{ id: 'delivery_self_review', content: deliverySelfReviewPrompt(p, a) }];
+  const slots = p => [{ id: 'surface_messages', content: 'display' }, { id: 'delivery_self_review', content: deliverySelfReviewPrompt(p, a) }].filter(s => s.content);
   const deps = { head: async () => 1, history: async () => [], snapshot: async () => {} };
   const first = await projectRuleContext('review', slots(policy), scope, deps);
   const prev = { ...deps, history: async () => [{ type: 'message', role: 'user', requestId: 'previous' }],
@@ -120,8 +120,9 @@ try {
     manifest: async () => ({ ruleContextDelivery: first.receipt }) };
   assert.equal((await projectRuleContext('review', slots(policy), scope, prev)).receipt.mode, 'reference');
   const disabled = await projectRuleContext('review', slots(off), scope, prev);
-  assert.deepEqual(disabled.receipt.changedIds, ['delivery_self_review']);
-  assert.match(disabled.slots.find(s => s.id === 'delivery_self_review').content, /OFF/);
+  assert.deepEqual(disabled.receipt.removedIds, ['delivery_self_review']);
+  assert.match(disabled.slots[0].content, /Removed slots no longer apply: delivery_self_review/);
+  assert.ok(!disabled.slots.some(s => s.id === 'delivery_self_review'));
   const groupInput = { viewPersonId: a.personId, initiatedByIdentityId: a.identityId, feishuConnectorAuthenticated: true,
     sourceContext: { connector: 'feishu', sourceRouteId: 'bot-a', tenantKey: 'tenant-a', chatType: 'group', chatId: 'oc_a',
       messageId: 'om_a', sender: { openId: 'a', senderType: 'user' }, groupSelfReview: { enabled: true, revision: 1 } },
@@ -142,7 +143,7 @@ try {
     const input = { ...mainline, ...selection, requestId: 'mainline-input' };
     assert.equal(deliverySelfReviewEnabled(input), false);
     const text = await buildPrompt('review', { id: 'review', codexThreadId: 'resumed' }, '讨论复杂项目', 'codex', 'codex', null, input);
-    assert.match(text, /OFF in this group mainline/);
+    assert.doesNotMatch(text, /## Delivery self-review/);
     assert.doesNotMatch(text, /feature-observation|交付前自检 v3|## Current input address/);
     assert.equal(deliverySelfReviewEnabled({ ...input, ...groupInput }), true,
       'the frozen preference becomes available in an actual work topic');
@@ -159,7 +160,7 @@ try {
     { ...groupInput, groupDeliverySelfReviewPolicy: group }), /交付前自检 v3/);
   const otherGroupInput = { ...groupInput, viewPersonId: b.personId, initiatedByIdentityId: b.identityId };
   assert.equal((await captureGroupDeliverySelfReviewPolicy(otherGroupInput, null)).personId, b.personId);
-  assert.match(deliverySelfReviewPrompt(group, { ...groupInput, ...b }), /OFF/, 'a saved receipt cannot impersonate another sender');
+  assert.equal(deliverySelfReviewPrompt(group, { ...groupInput, ...b }), '', 'a saved receipt cannot impersonate another sender');
   for (const mutate of [
     x => { x.feishuConnectorAuthenticated = false; }, x => { x.sourceContext.chatType = 'p2p'; },
     x => { x.sourceContext.sender.senderType = 'bot'; }, x => { x.automationTitle = 'timer'; },
@@ -174,7 +175,7 @@ try {
     const moved = structuredClone(groupContext);
     moved.sourceContext[key] = 'other';
     if (key === 'sourceRouteId') moved.sourceDelivery[key] = 'other'; else moved.sourceDelivery.target[key] = 'other';
-    assert.match(deliverySelfReviewPrompt(group, moved), /OFF/, 'group receipt cannot leave its address');
+    assert.equal(deliverySelfReviewPrompt(group, moved), '', 'group receipt cannot leave its address');
   }
   const afterGroupOff = structuredClone(groupInput); delete afterGroupOff.sourceContext.groupSelfReview;
   assert.deepEqual(await captureGroupDeliverySelfReviewPolicy(afterGroupOff, off,

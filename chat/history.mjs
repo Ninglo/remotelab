@@ -377,6 +377,41 @@ function getUserMessageTimestamp(currentStamp, event) {
   return event.timestamp || currentStamp || Date.now();
 }
 
+// Bound the lookup by source activity, independent of how many tools ran.
+// Only sequence numbers live in meta. Acceptance and revisions are rechecked
+// against the original records by the connector on every projection.
+const RECEIPT_WINDOW = 80;
+function indexSourceEvent(meta, event) {
+  if (event.seq === 1) meta.recentSourceSeqs = [];
+  if (!meta.recentSourceSeqs) return; // Legacy history is indexed lazily.
+  if ((event.type === 'message' && event.role === 'user' && event.sourceContext?.connector === 'feishu')
+      || (event.type === 'source_delivery' && event.kind === 'content' && event.state === 'delivered')) {
+    meta.recentSourceSeqs.push(event.seq);
+    if (meta.recentSourceSeqs.length > RECEIPT_WINDOW) meta.recentSourceSeqs.shift();
+  }
+}
+
+export async function recentSourceEvents(sessionId) {
+  let meta = await loadMeta(sessionId);
+  if (!meta.latestSeq) return [];
+  if (meta.recentSourceSeqs === undefined) {
+    // One bounded repair for older histories. Missing older evidence may
+    // repeat context. Never infer acceptance from the index itself.
+    meta = await runSessionMutation(sessionId, async () => {
+      const current = await recoverHistoryHead(sessionId);
+      if (current.recentSourceSeqs !== undefined) return current;
+      current.recentSourceSeqs = [];
+      for (let i = Math.max(1, current.latestSeq - 1023); i <= current.latestSeq; i++) {
+        const event = await loadStoredEvent(sessionId, i, false);
+        if (event) indexSourceEvent(current, event);
+      }
+      return saveMetaUnlocked(sessionId, current);
+    });
+  }
+  const events = await Promise.all(meta.recentSourceSeqs.map(seq => loadStoredEvent(sessionId, seq)));
+  return events.filter(Boolean);
+}
+
 async function recoverHistoryHead(sessionId) {
   let meta = await loadMeta(sessionId), recovered = false;
   for (;;) {
@@ -385,6 +420,7 @@ async function recoverHistoryHead(sessionId) {
     const event = await readJson(nextPath, null);
     if (!event) throw new Error('History head disappeared during recovery');
     if (event.seq !== meta.latestSeq + 1) throw new Error('History sequence mismatch; original preserved');
+    indexSourceEvent(meta, event);
     meta = { ...meta, latestSeq: event.seq, size: meta.size + 1,
       lastEventAt: event.timestamp,
       lastUserMessageAt: getUserMessageTimestamp(meta.lastUserMessageAt, event),
@@ -406,6 +442,7 @@ async function appendEventUnlocked(sessionId, event) {
   const normalized = normalizeStoredEvent(event, seq);
   normalized.seq = seq;
   const stored = await storeEvent(sessionId, normalized);
+  indexSourceEvent(meta, stored);
   await saveMetaUnlocked(sessionId, {
     ...meta,
     latestSeq: seq,
@@ -437,6 +474,7 @@ async function appendEventsUnlocked(sessionId, events) {
     const normalized = normalizeStoredEvent(event, latestSeq);
     normalized.seq = latestSeq;
     const stored = await storeEvent(sessionId, normalized);
+    indexSourceEvent(meta, stored);
     appended.push(stored);
     lastEventAt = stored.timestamp || lastEventAt;
     lastUserMessageAt = getUserMessageTimestamp(lastUserMessageAt, stored);

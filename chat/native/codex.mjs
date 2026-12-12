@@ -4,7 +4,6 @@ import { normalizeLimits, normalizeResetCredits } from '../../lib/codex-account-
 import { clampReasoningEffort } from '../../lib/reasoning-effort-policy.mjs';
 import { normalizeCodexModelId } from '../../lib/legacy-micro-agent.mjs';
 import { nativeQuestionAnswers } from '../native-user-questions.mjs';
-import { projectMainlineHooks, mainlineFinalAllowed } from '../../lib/project-mainline.mjs';
 import { buildCodexToolBridgeOverrides } from '../codex-tool-bridge-config.mjs';
 
 const nativeStatus = value => value === 'inProgress' ? 'in_progress' : value === 'declined' ? 'failed' : value;
@@ -65,9 +64,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
   }
   args.push('-c', 'approval_policy="never"');
   const recoveryHook = options.ruleRecoverySessionId ? codexRuleRecoveryHook(options.ruleRecoverySessionId) : null;
-  const projectHooks = projectMainlineHooks(options.projectMainlineSessionId, options.projectMainlineConfigDir);
-  const guardedFinal = projectHooks.length > 0;
-  const nativeHooks = [...(recoveryHook ? [{ event: 'SessionStart', matcher: 'compact', command: recoveryHook.command, timeout: 30, additionalContextLimit: 0 }] : []), ...projectHooks];
+  const nativeHooks = [...(recoveryHook ? [{ event: 'SessionStart', matcher: 'compact', command: recoveryHook.command, timeout: 30, additionalContextLimit: 0 }] : []), ...(options.projectHooks || [])];
   const hookConfig = {};
   for (const { event, matcher, ...handler } of nativeHooks) {
     (hookConfig['hooks.' + event] ||= []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', ...handler }] });
@@ -86,7 +83,6 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
   const asyncQuestions = new Set();
   const finalAnswerTurns = new Set();
   const ruleRecoveryFailures = new Map();
-  const pendingFinals = new Map();
 
   function askAsync(item) {
     if (asyncQuestions.has(item.id)) return;
@@ -261,8 +257,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
         output_preview: true };
     } else return;
     items.set(id, item);
-    if (!(guardedFinal && item.type === 'agent_message' && item.phase !== 'commentary'))
-      onEvent({ type: 'item.updated', native_stream: true, item: { ...item } });
+    onEvent({ type: 'item.updated', native_stream: true, item: { ...item } });
   }
   function handle(message) {
     if (closed || !message || typeof message !== 'object') return;
@@ -290,9 +285,6 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
           if (recoveryHook && params.run?.eventName === 'sessionStart' && failure) {
             ruleRecoveryFailures.set(params.turnId || activeTurnId, failure.text);
           }
-          const projectFailure = (params.run?.entries || []).find(entry => entry.kind === 'stop'
-            && entry.text?.startsWith('Project mainline check failed:'));
-          if (guardedFinal && projectFailure) ruleRecoveryFailures.set(params.turnId || activeTurnId, projectFailure.text);
           break;
         }
         case 'turn/completed': {
@@ -300,13 +292,6 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
           const recoveryError = ruleRecoveryFailures.get(turn?.id);
           if (recoveryError) { turn = { ...turn, status: 'failed', error: {message: recoveryError} };ruleRecoveryFailures.delete(turn.id); }
           if (!turn?.id || completedTurns.has(turn.id)) break;
-          const pendingFinal = pendingFinals.get(turn.id);
-          if (guardedFinal && turn.status === 'completed' && pendingFinal) {
-            if (mainlineFinalAllowed(options.projectMainlineSessionId, turn.id, options.projectMainlineConfigDir)) {
-              onEvent({ type: 'item.completed', item: pendingFinal });
-            } else turn = { ...turn, status: 'failed', error: { message: 'Project mainline check failed: final was not accepted; todo remains unfinished.' } };
-          }
-          pendingFinals.delete(turn.id);
           completedTurns.add(turn.id);
           if (activeTurnId === turn.id) { activeTurnId = ''; unfinishedItems.clear(); }
           const terminal = { status: turn.status, turnId: turn.id,
@@ -343,9 +328,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
           const item = execItem(params.item);
           if (!item) break;
           items.set(item.id, item);
-          if (guardedFinal && item.type === 'agent_message' && item.phase !== 'commentary') {
-            if (message.method === 'item/completed') pendingFinals.set(params.turnId || activeTurnId, item);
-          } else onEvent({ type: message.method === 'item/started' ? 'item.started' : 'item.completed', item });
+          onEvent({ type: message.method === 'item/started' ? 'item.started' : 'item.completed', item });
           if (message.method === 'item/completed') {
             items.delete(item.id);
             reasoningParts.delete(item.id);

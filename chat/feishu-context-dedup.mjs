@@ -1,7 +1,7 @@
 import { pageSourceContext, hydrateSourceContext } from './source-context-pages.mjs';
 import { boundFeishuGroupContext } from '../connectors/feishu/conversation-context.mjs';
 import { createHash } from 'node:crypto';
-import { getHistoryHeadSeq, loadHistory } from './history.mjs';
+import { recentSourceEvents } from './history.mjs';
 import { getRun, getRunManifest, runDir } from './runs.mjs';
 import { requests } from './requests.mjs';
 import { readNativeInputReceipt } from './native-input-transport.mjs';
@@ -18,34 +18,10 @@ const key = (source, entry, chatId = source.chatId) => entry.messageId && chatId
 const version = entry => String(entry.messageRevision || entry.updateTime || entry.createTime || '');
 const signature = entry => digest([entry.text, entry.sender, entry.authorRef || null, version(entry)]);
 
-const RECENT_EVENTS = 80;
 const RECENT_MS = 24 * 60 * 60 * 1000;
-const windows = new Map();
-
 async function recentReceiptEvents(sessionId) {
-  const head = await getHistoryHeadSeq(sessionId);
-  const floor = Math.max(1, head - RECENT_EVENTS + 1);
-  const prior = windows.get(sessionId);
-  const reusable = prior && prior.head <= head && prior.head >= floor - 1;
-  const fromSeq = reusable ? Math.max(floor, prior.head + 1) : floor;
-  const added = await loadHistory(sessionId, { fromSeq, toSeq: head, includeBodies: false });
-  // Keep only the canonical pointers needed to resolve receipts. Re-read
-  // acceptance and Run identity each time, since these can change at the same seq.
-  const events = (reusable ? prior.events : []).concat(added.flatMap(event => {
-    const { type, seq, timestamp, runId } = event;
-    if (type === 'source_delivery' && event.kind === 'content' && event.state === 'delivered') {
-      return [{ type, seq, timestamp, runId, kind: event.kind, state: event.state,
-        providerMessageId: event.providerMessageId, externalId: event.externalId }];
-    }
-    if (type === 'message' && event.role === 'user' && event.sourceContext?.connector === 'feishu') {
-      return [{ type, seq, timestamp, requestId: event.requestId, role: 'user', sourceContext: { connector: 'feishu' } }];
-    }
-    return [];
-  })).filter(event => event.seq >= floor && (!event.timestamp || event.timestamp >= Date.now() - RECENT_MS));
-  windows.delete(sessionId);
-  windows.set(sessionId, { head, events });
-  if (windows.size > 128) windows.delete(windows.keys().next().value);
-  return events;
+  const cutoff = Date.now() - RECENT_MS;
+  return (await recentSourceEvents(sessionId)).filter(event => !event.timestamp || event.timestamp >= cutoff);
 }
 
 // Derived from canonical Requests, Runs and delivery receipts, never a second

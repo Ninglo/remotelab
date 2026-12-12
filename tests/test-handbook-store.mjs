@@ -70,7 +70,7 @@ try {
   const keySnapshot = await inspect({ key: method.key });
   assert.equal(keySnapshot.handbook.entries.length, 1);
   assert.deepEqual(keySnapshot.handbook.entries[0], entries[0]);
-  const context = await m.buildLearningContext({ ...actor, query: '飞书权限' });
+  const context = await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true });
   assert.ok(context.length <= 6000);
   assert.ok(context.indexOf(seed.id) >= 0, 'older specific match outranks recent generic matches');
   assert.doesNotMatch(context, /original 0|旧版|remotelab-learning-data/);
@@ -78,9 +78,9 @@ try {
     ...structuredClone(seed), id: `mem_person_${i}`, kind: 'preference', status: 'withdrawn',
     content: `PERSON_WITHDRAWAL_${i}`, updatedAt: '2030-01-01',
   }))));
-  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限' }), new RegExp(seed.id),
+  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true }), new RegExp(seed.id),
     'withdrawn profiles cannot evict a relevant verified method');
-  assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '飞书权限' }), /PERSON_WITHDRAWAL/);
+  assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true }), /PERSON_WITHDRAWAL/);
   const methodsOnly = await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true });
   assert.match(methodsOnly, new RegExp(seed.id));
   assert.doesNotMatch(methodsOnly, /PERSON_WITHDRAWAL/);
@@ -93,7 +93,7 @@ try {
   const firstObjectPath = join(root, 'objects', `${firstRecord.head}.json`);
   const firstObject = await readFile(firstObjectPath, 'utf8');
   await writeFile(firstObjectPath, 'corrupt archive');
-  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限' }), /执行前核对资源/,
+  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true }), /执行前核对资源/,
     'routine retrieval reads current records, not history archives');
   assert.equal((await inspect({ key: method.key })).unavailable[0].kind, 'handbook');
   assert.equal((await apply([{ ...method, expectedVersion: seed.version }], 50)).promotedCount, 0);
@@ -104,11 +104,11 @@ try {
     userMessage: '飞书权限', sourceEventSeq: 1, assistantTurnText: '已检查', turnEvents: [],
     runPrompt: async prompt => {
       reviewCalls++;
-      assert.match(prompt, /method-0/);
+      assert.doesNotMatch(prompt, /method-0/);
       assert.doesNotMatch(prompt, /original 0|旧版/);
       return '{"updates":[]}';
     } });
-  assert.equal(reviewCalls, 1, 'post-turn reviewer reads v2 current records');
+  assert.equal(reviewCalls, 1, 'personal reviewer receives no archived methods');
 
   // A real update uses the existing validators; counterexample, revision,
   // outcomes and withdrawal remain reconstructable across archive deltas.
@@ -116,7 +116,7 @@ try {
   let result = await apply([{ ...method, action: 'counterexample', expectedVersion: current.version,
     evidence: [{ seq: 1, quote: '这个方法已验证' }] }], 20);
   assert.equal(result.results[0].status, 'observed');
-  assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '飞书权限' }), new RegExp(seed.id));
+  assert.doesNotMatch(await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true }), new RegExp(seed.id));
   current = (await inspect({ key: method.key })).handbook.entries[0];
   result = await apply([{ ...method, action: 'revise', expectedVersion: current.version,
     content: `${method.content} 修订条件。` }], 21);
@@ -152,7 +152,7 @@ try {
   assert.equal(current.version, update.expectedVersion + 1);
   result = await apply([{ ...method, action: 'withdraw', expectedVersion: current.version }], 203);
   assert.equal(result.results[0].status, 'withdrawn');
-  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限' }), /withdrawn/);
+  assert.match(await m.buildLearningContext({ ...actor, query: '飞书权限', handbookOnly: true }), /withdrawn/);
   const restoredVersion = result.results[0].version;
   assert.equal((await apply([{ ...method, expectedVersion: restoredVersion }], 204)).promotedCount, 0);
   assert.equal((await apply([{ ...method, action: 'restore', explicit: true, expectedVersion: restoredVersion,

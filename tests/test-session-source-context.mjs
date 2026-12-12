@@ -5,7 +5,7 @@ import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+import { setIsolatedTestHome, seedNativeTestAccount } from './isolate-test-environment.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = dirname(__dirname);
@@ -62,6 +62,7 @@ writeFileSync(
 );
 
 setIsolatedTestHome(home);
+process.env.REMOTELAB_MACHINE_CODEX_HOME = await seedNativeTestAccount(home, configDir, binDir);
 process.env.PATH = `${binDir}:${process.env.PATH}`;
 
 const sessionManager = await import(
@@ -145,7 +146,7 @@ try {
   assert.match(firstContext, /Source\/runtime instructions/);
   assert.match(firstContext, /Persist recordings as source material for the daily review/);
   assert.deepEqual(firstManifest.modelContextSlots.map(slot => slot.id), [
-    'remotelab_startup', 'surface_messages', 'source_runtime', 'session_instructions', 'turn_context',
+    'remotelab_startup', 'execution_default', 'surface_messages', 'source_runtime', 'session_instructions', 'turn_context',
   ]);
   assert.match(firstManifest.managerTurnContext, /<progress>\.\.\.<\/progress>/);
   assert.match(firstManifest.managerTurnContext, /当前发言人：Alice/);
@@ -169,7 +170,7 @@ try {
   assert.ok(secondManifest.prompt.includes(`<private>\n${secondManifest.managerTurnContext}\n</private>`));
   assert.doesNotMatch(secondContext, /RemoteLab startup context/);
   assert.deepEqual(secondManifest.modelContextSlots.map(slot => slot.id), [
-    'surface_messages', 'source_runtime', 'session_instructions', 'turn_context',
+    'execution_default', 'surface_messages', 'source_runtime', 'session_instructions', 'turn_context',
   ]);
   assert.match(secondManifest.managerTurnContext, /<progress>\.\.\.<\/progress>/, 'resumed turns receive the display contract');
   assert.match(secondManifest.managerTurnContext, /当前发言人：Bob/);

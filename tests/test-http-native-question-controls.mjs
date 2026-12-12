@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+import { setIsolatedTestHome, seedNativeTestAccount } from './isolate-test-environment.mjs';
 
 const repo = dirname(dirname(fileURLToPath(import.meta.url)));
 const home = await mkdtemp(join(tmpdir(), 'question-http-'));
 setIsolatedTestHome(home);
 const config = join(home, '.config/remotelab'), bin = join(home, 'bin');
 await mkdir(config, { recursive: true }); await mkdir(bin);
+const codexHome = await seedNativeTestAccount(home, config, bin);
 await writeFile(join(config, 'auth.json'), JSON.stringify({ token: 'a'.repeat(64) }));
 await writeFile(join(config, 'auth-sessions.json'), JSON.stringify({
   fixture: { expiry: Date.now() + 3600000, role: 'owner' },
@@ -27,7 +28,7 @@ await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve));
 const port = reservation.address().port;
 await new Promise(resolve => reservation.close(resolve));
 const server = spawn(process.execPath, ['chat-server.mjs'], { cwd: repo,
-  env: { ...process.env, HOME: home, CHAT_PORT: String(port), SECURE_COOKIES: '0',
+  env: { ...process.env, HOME: home, REMOTELAB_MACHINE_CODEX_HOME: codexHome, CHAT_PORT: String(port), SECURE_COOKIES: '0',
     REMOTELAB_MEMORY_WRITEBACK: 'off', PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'] });
 let logs = '';
 const ready = new Promise((resolve, reject) => {

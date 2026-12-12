@@ -22,7 +22,7 @@
 | 整理资料、分析数据、修改代码 | 让配置好的 Agent 在 macOS/Linux 主机上使用文件、命令、代码仓库和已授权工具 |
 | 把讨论变成可使用的成果 | 回复、文件、报告页面，以及通过已配置的飞书工具维护文档、表格、多维表格、任务和日历 |
 | 接续项目背景与既有决定 | 按已登记的项目和来源找到相关说明、历史与证据，减少每次从头解释 |
-| 把有效做法用于下一次工作 | 通过记忆文件、Skills 和行动手册保存适用条件、来源与修订；个人协作记忆按人启用 |
+| 把有效做法用于下一次工作 | 通过记忆文件和 Skills 保存适用条件、来源与修订。个人协作记忆按人启用 |
 | 定时处理重复工作 | 用 Trigger／Schedule 安排一次性或周期工作，查看每次执行和结果投递状态 |
 | 并行推进独立任务 | 创建可打开的独立工作 Session，保留来源与交接关系，分别查看过程和成果 |
 | 了解运行情况 | 查看用量、自动化记录和失败原因，定位消息接收、执行与结果投递中的问题 |
@@ -38,7 +38,7 @@
 | 这次工作发生了什么 | Session 历史、执行记录和成果链接保留过程，后续可以接续或回查 |
 | 项目目标、决定与认识 | 项目索引指向维护中的项目资料，具体结论保留来源；状态变化时回到原处更新 |
 | 人的称呼与协作偏好 | 归属于已核实身份的个人记录，带上适用范围；观察到的习惯需确认后才作为默认偏好 |
-| 可重复执行的方法 | Skills、项目工作流与行动手册保存步骤、条件和经验，按任务选择使用 |
+| 可重复执行的方法 | Skills 和项目工作流保存步骤、条件和经验，按任务选择使用 |
 
 读取采用“先找入口，再读相关正文”的方式。启动时提供精简索引和指针，Agent 根据当前任务读取项目资料、人员记录或方法。共享的记忆文件可以供不同 Harness 使用；原生模型线程仍按各自的运行方式接续。
 
@@ -119,7 +119,7 @@ RemoteLab 面向可信团队共享实例。**普通账号只能访问自己创�
 | --- | --- |
 | 部署与飞书接入 | [主机安装](docs/setup.md) · [飞书机器人](docs/feishu-bot-setup.md) · [cpolar](docs/cpolar-setup.md) |
 | 日常办公与结果交付 | [飞书操作](docs/platform-skills/feishu-cli.md) · [发布静态页面](docs/platform-skills/stable-static-publish.md) |
-| 上下文与记忆维护 | [记忆与组织协作](docs/memory-architecture/README.md) · [人员记忆与行动手册](docs/memory-learning.md) |
+| 上下文与记忆维护 | [记忆与组织协作](docs/memory-architecture/README.md) · [人员记忆与手册归档](docs/memory-learning.md) |
 | 定时工作与独立 Session | [自动化](docs/task-center-v1.md) · [工作交接](docs/platform-skills/session-delegate.md) |
 | 实现与排障 | [系统架构](docs/project-architecture.md) · [Harness 接入](docs/native-harness-input.md) · [会话诊断](docs/platform-skills/session-debug.md) |
 | 修改代码与文档 | [仓库约定](AGENTS.md) · [测试](tests/README.md) · [文档同步](docs/documentation-delivery.md) |

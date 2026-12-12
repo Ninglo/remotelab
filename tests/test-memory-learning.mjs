@@ -148,13 +148,17 @@ try {
   let methodEntry = (await snapshot()).handbook.entries.find(e => e.key === method.key);
   result = await apply([{ ...method, expectedVersion: methodEntry.version }], sources('success', '检查权限', '{"code":0,"resource":"checked"}', 0));
   assert.equal(result.results[0].status, 'verified');
-  assert.match(await context('飞书权限'), /资源 ACL 分别核验/);
+  assert.doesNotMatch(await context('飞书权限'), /资源 ACL 分别核验/);
+  assert.match(await context('飞书权限', { handbookOnly: true }), /资源 ACL 分别核验/);
+  const refused = await apply([{ ...method, key: 'new-method' }], sources('refused', '检查权限', '{"code":0}'), { reviewOnly: true });
+  assert.match(refused.rejected[0].reason, /retired/);
+  assert.equal(refused.promotedCount, 0);
   assert.doesNotMatch(await context('解释方案'), /判断飞书权限前/);
   const conciseMethod = { ...method, key: 'concise-resource-check',
     content: '读取设备状态后按返回状态继续处理。', cues: ['设备状态'], conditions: '检查设备状态时', exceptions: '' };
   result = await apply([conciseMethod], sources('concise', '检查设备状态', '{"code":0}', 0));
   assert.equal(result.results[0].status, 'verified', 'a tested method needs no invented exception');
-  const conciseContext = await context('设备状态');
+  const conciseContext = await context('设备状态', { handbookOnly: true });
   assert.match(conciseContext, /读取设备状态/);
   assert.doesNotMatch(conciseContext, /例外：|当前明确要求优先；权限和资源状态须现场核对/);
   result = await apply([{ ...conciseMethod, key: 'missing-conditions', conditions: '' }], sources('no_conditions', '检查设备状态', '{"code":0}', 0));
@@ -174,7 +178,8 @@ try {
   assert.doesNotMatch(review, /Return at most 8 updates/);
   assert.match(review, /Apply this guidance only after the evidence clears the candidate threshold/);
   const candidates = JSON.parse(review.split('Existing entries (data): ')[1].split('\n\n')[0]);
-  assert.ok(candidates.some(e => e.id === older.id), 'relevant older methods stay available for merging');
+  assert.deepEqual(candidates, [], 'the reviewer receives no archived methods');
+  assert.doesNotMatch(review, /habit\|method|Methods become verified/);
   assert.ok(!candidates.some(e => e.id === oversized.id), 'one large record does not crowd out all candidates');
   assert.ok(candidates.length <= 50 && JSON.stringify(candidates).length <= 24000);
   methodEntry = (await snapshot()).handbook.entries.find(e => e.key === method.key);
@@ -188,8 +193,8 @@ try {
   methodEntry = (await snapshot()).handbook.entries.find(e => e.key === method.key);
   result = await apply([{ ...method, key: 'project-build', scope: 'project', content: '只在项目 A 复用构建步骤。', cues: ['构建'] }], sources('project', 'build', '{"code":0}'), { project: 'project-a' });
   assert.equal(result.results[0].status, 'verified');
-  assert.match(await context('构建', { project: 'project-a' }), /只在项目 A/);
-  assert.doesNotMatch(await context('构建', { project: 'project-b' }), /只在项目 A/);
+  assert.match(await context('构建', { handbookOnly: true, project: 'project-a' }), /只在项目 A/);
+  assert.doesNotMatch(await context('构建', { handbookOnly: true, project: 'project-b' }), /只在项目 A/);
   // Explicit withdrawal tombstones the same semantic key, including a switch
   // from habit to preference, and leaves manual text and revision history intact.
   result = await apply([{ ...habit, kind: 'preference', action: 'withdraw', explicit: true, expectedVersion: entry.version,
@@ -229,11 +234,10 @@ try {
   let coverage;
   const partial = await context('解释', { onCoverage: value => { coverage = value; } });
   assert.match(partial, /人工维护的称呼偏好/);
-  assert.match(partial, /handbook.*bounded regular file/);
-  assert.equal(coverage.result, 'partial-source-unavailable');
-  assert.equal(coverage.unavailable[0].path, paths.handbook);
-  assert.ok(partial.length <= 6000, 'failure notices share the unchanged context budget');
-  assert.equal(await context('解释', { maxChars: 100 }), '');
+  assert.doesNotMatch(partial, /handbook/);
+  assert.equal(coverage.result, 'found');
+  assert.match(await context('解释', { handbookOnly: true }), /handbook.*bounded regular file/);
+  assert.equal(await context('解释', { handbookOnly: true, maxChars: 100 }), '');
   const inspected = await snapshot();
   assert.equal(inspected.unavailable[0].kind, 'handbook');
   assert.ok(inspected.profile.entries.length > 0);
@@ -243,7 +247,7 @@ try {
     sourceEventSeq: 1, turnEvents: [], assistantTurnText: '收到。',
     runPrompt: async prompt => {
       isolatedReviewCalls++;
-      assert.match(prompt, /Unavailable sources.*handbook/);
+      assert.doesNotMatch(prompt, /Unavailable sources.*handbook/);
       return JSON.stringify({ updates: [{ key: 'isolated-personal-name', kind: 'preference',
         content: '称呼时用全名。', explicit: true, cues: ['称呼'], conditions: '称呼本人时',
         evidence: [{ seq: 1, quote: '今后称呼我请用全名' }] }] });
@@ -261,10 +265,12 @@ try {
   await writeFile(paths.handbook, '<!-- remotelab-learning:start -->\n<!-- remotelab-learning-data:'
     + Buffer.from(JSON.stringify({ version: 1, entries: [isolatedMethod] })).toString('base64')
     + ' -->\n<!-- remotelab-learning:end -->');
-  const reverse = await context('独立读取', { onCoverage: value => { coverage = value; } });
+  assert.doesNotMatch(await context('独立读取', { onCoverage: value => { coverage = value; } }), /可读手册中的方法仍可按需返回/);
+  assert.equal(coverage.unavailable[0].path, paths.profile);
+  const reverse = await context('独立读取', { handbookOnly: true });
   assert.match(reverse, /可读手册中的方法仍可按需返回/);
   assert.match(reverse, /保留适用限制/);
-  assert.equal(coverage.unavailable[0].path, paths.profile);
+
   assert.doesNotMatch(reverse, /remotelab-learning-data|人工维护的称呼偏好/);
   const reverseInspection = await snapshot();
   assert.equal(reverseInspection.unavailable[0].kind, 'profile');

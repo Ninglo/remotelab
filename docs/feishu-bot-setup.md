@@ -637,9 +637,9 @@ Negative feedback can be recorded without changing the quota.
 Inspect the Request's ingress, intake, context readiness, final text timestamp
 and delivery receipt to measure the 10 s, 30 s and 5 s stage budgets. Provider
 start and delivery latency also depend on execution capacity and Feishu
-availability. Receipt deduplication revisits at most the latest 80 history
-events and incrementally reads new events in that window. Older evidence
-missing from this window can cause context to be shown again.
+availability. Receipt deduplication considers the latest 80 relevant inputs and delivered
+content records within 24 hours. Tool traffic no longer consumes this window.
+Missing acceptance evidence can repeat context. Original messages stay intact.
 
 ### Start a new private conversation
 

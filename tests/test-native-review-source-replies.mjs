@@ -1,3 +1,4 @@
+import { seedNativeTestAccount } from './isolate-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -15,8 +16,9 @@ await writeFile(join(config, 'tools.json'), JSON.stringify([{ id: 'fake-native',
   runtimeFamily: 'codex-json', inputMode: 'native', promptMode: 'bare-user' }]));
 await copyFile(join(repo, 'tests/fixtures/native-codex-app-server.cjs'), join(bin, 'fake-native'));
 await chmod(join(bin, 'fake-native'), 0o755);
+const codexHome = await seedNativeTestAccount(root, config, bin);
 const child = fork(join(repo, 'tests/fixtures/native-codex-controller.mjs'), [], { cwd: repo,
-  env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, SHELL: '/bin/sh', REMOTELAB_CONFIG_DIR: config,
+  env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, SHELL: '/bin/sh', REMOTELAB_MACHINE_CODEX_HOME: codexHome, REMOTELAB_CONFIG_DIR: config,
     REMOTELAB_MEMORY_DIR: join(root, 'memory'), REMOTELAB_WORK_ROOT_DIR: root, REMOTELAB_MEMORY_WRITEBACK: 'off',
     REMOTELAB_DISABLE_SYSTEMD_DETACHED_RUNNER: '1',
     REMOTELAB_USER_SHELL_ENV_B64: Buffer.from(JSON.stringify({ shell: '/bin/sh', mode: 'test', env: {} })).toString('base64') },

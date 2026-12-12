@@ -67,17 +67,15 @@ const workboardPrompt = await buildPrompt('existing-workboard', {
 }, '继续原任务', 'codex', 'codex', null, { checklistGateReceipt: { status: 'decided', needsChecklist: false } });
 assert.match(workboardPrompt, /stable-task/);
 assert.match(workboardPrompt, /--workboard-file/);
-assert.match(workboardPrompt, /Jev does not gate task-card creation or updates/);
+assert.match(workboardPrompt, /The Harness decides whether a visible checklist helps/);
 for (const receipt of [{ status: 'decided', needsChecklist: false }, { status: 'unavailable', needsChecklist: null }]) {
   const prompt = await buildPrompt('new-opted-in-question', {
     id: 'new-opted-in-question', workboardPilot: true, systemPrompt: '',
   }, '实验中的信息回复机制现在是什么样的？', 'codex', 'codex', null, { checklistGateReceipt: receipt });
   assert.match(prompt, /Visible checklist for this opt-in Session/,
     'an initial short question still gives the Harness the card rule when real investigation is necessary');
-  assert.match(prompt, /Otherwise execute and reply directly/);
-  assert.match(prompt, /only on explicit request or for at least two distinct outcomes/);
-  assert.match(prompt, /Inspection, edits, tests and delivery of one result are one outcome/);
-  assert.match(prompt, /Complexity, duration and tool use do not qualify/);
+  assert.match(prompt, /The Harness decides whether a visible checklist helps/);
+  assert.doesNotMatch(prompt, /After EACH|at least two distinct outcomes/);
 }
 const optedOutPrompt = await buildPrompt('new-opted-out-question', {
   id: 'new-opted-out-question', workboardPilot: true, workboardOptInPersonId: 'other-person', systemPrompt: '',
@@ -130,7 +128,7 @@ assert.match(freshPrompt, /Context Pointers/);
 assert.match(freshPrompt, /Project index:/);
 assert.match(freshPrompt, /RemoteLab Core Workflows/);
 assert.match(freshPrompt, /RemoteLab Capability Directory/);
-assert.match(freshPrompt, /Execute clear requests through a usable, verified result/);
+assert.match(freshPrompt, /The Harness owns task interpretation/);
 assert.doesNotMatch(freshPrompt, /Memory writeback targets:|Auto user memory:|Model context root:/);
 assert.doesNotMatch(freshPrompt, /standing authorization/);
 assert.doesNotMatch(freshPrompt, /brief self-review/);
@@ -155,8 +153,8 @@ const resumedPrompt = await buildPrompt(
 assert.match(resumedPrompt, /<private>[\s\S]*active working agreements/);
 assert.match(resumedPrompt, /Current user message:/);
 assert.doesNotMatch(resumedPrompt, /RemoteLab Core Workflows/);
-assert.match(resumedPrompt, /after the answer, finish without routine sign-offs/);
-assert.match(resumedPrompt, /Respect the assigned role and existing approvals/);
+assert.match(resumedPrompt, /For cross-Harness continuity/);
+assert.match(resumedPrompt, /within existing authority/);
 assert.match(resumedPrompt, /Agent 更像执行器，Manager 负责统一任务语义和边界/);
 
 const resumedPromptWithUpdatedInstructions = await buildPrompt(
@@ -216,9 +214,9 @@ const feishuSourcePrompt = await buildPrompt(
 );
 
 assert.match(feishuSourcePrompt, /Source\/runtime instructions \(backend-owned for this session source\)/);
-assert.equal(feishuSourcePrompt.split('Execute clear requests through a usable, verified result').length, 2);
-assert.match(feishuSourcePrompt, /ask one concise round/);
-assert.match(feishuSourcePrompt, /never add a separate review or permission gate/);
+assert.equal(feishuSourcePrompt.split('The Harness owns task interpretation').length, 2);
+assert.match(feishuSourcePrompt, /Optional workflows apply only when enabled for this input/);
+assert.doesNotMatch(feishuSourcePrompt, /ask one concise round|routine sign-offs/);
 assert.match(feishuSourcePrompt, /current explicit request supersedes conflicting historical notes/);
 assert.doesNotMatch(feishuSourcePrompt, /same RemoteLab executor you would be in ChatUI|使用严格的段落删除测试/);
 assert.match(feishuSourcePrompt, /Follow the user’s requested tone for body emoji/);

@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'inflight-trial-'));
 setIsolatedTestHome(home);
 try {
-  const { updateAuthDocument, loadAuthDocument } = await import('../lib/auth-config.mjs');
-  await updateAuthDocument(doc => {
-    doc.people = ['alice', 'bob'].map(name => ({ id: `person_${name}`, name, credentials: [],
+  const { loadAuthDocument } = await import('../lib/auth-config.mjs');
+  const { AUTH_FILE } = await import('../lib/config.mjs');
+  await mkdir(join(AUTH_FILE, '..'), { recursive: true });
+  await writeFile(AUTH_FILE, JSON.stringify({ version: 2, serviceToken: 'test-only', primaryPersonId: 'person_alice',
+    people: ['alice', 'bob'].map(name => ({ id: `person_${name}`, name, credentials: [],
       preferences: { messageReplies: { preserved: name } },
-      identities: [{ id: `feishu_${name}`, kind: 'feishu', realm: 'fixture', subjectId: name }] }));
-    doc.primaryPersonId = 'person_alice';
-  });
+      identities: [{ id: `feishu_${name}`, kind: 'feishu', realm: 'fixture', subjectId: name }] })) }));
   const { captureInflightTrial, changeInflightTrial, loadInflightTrial, inflightTrialPrompt } = await import('../chat/inflight-trial.mjs');
   const { createRequestStore } = await import('../chat/requests.mjs');
   const { createInflightTrialTools } = await import('../chat/router-inflight-trial.mjs');

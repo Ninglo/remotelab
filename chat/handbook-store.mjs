@@ -265,12 +265,12 @@ function renderNavigation(document, root, generation) {
 <!-- remotelab-profile-store:${generation} -->
 ${END}${document.suffix || '\n'}`;
   const intro = `${document.prefix}${document.managed ? '' : '\n\n'}${START}
-## Agent 行动手册
+## Agent 行动手册历史归档
 
 当前方法按条目保存在相邻的 \`agent-handbook.md.store/${generation}/current/\`；历史和原始证据保存在同目录的 \`objects/\`。受管理文件请通过 memory 命令维护。
 
-- 按场景读取：\`remotelab memory context --handbook --query <任务关键词> --json\`
-- 浏览当前条目：\`remotelab memory inspect --handbook --summary --json\`
+- 查阅归档：\`remotelab memory context --handbook --query <任务关键词> --json\`
+- 浏览归档条目：\`remotelab memory inspect --handbook --summary --json\`
 - 追溯一个方法：\`remotelab memory inspect --handbook --key <key或ID> --json\`
 - 完整导出：\`remotelab memory handbook-export --file <新文件.md> --json\`
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { seedNativeTestAccount } from './isolate-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -28,14 +29,7 @@ await writeFile(join(config, 'group-routing-pilot.json'), JSON.stringify({ versi
   groups: [{ sourceRouteId: 'default', chatId: 'pilot-chat', tenantKey: 'tenant', folder: root }] }));
 await copyFile(join(repo, 'tests/fixtures/native-codex-app-server.cjs'), join(bin, 'fake-native'));
 await chmod(join(bin, 'fake-native'), 0o755);
-const codexHome = join(root, '.codex');
-await mkdir(codexHome);
-await mkdir(join(config, 'codex-accounts'));
-// Seed only account metadata; every Codex turn uses the local protocol fixture.
-await writeFile(join(config, 'codex-accounts', 'accounts.json'), JSON.stringify({
-  version: 1, activeId: 'default', autoSwitch: false,
-  accounts: [{ id: 'default', home: codexHome, account: { type: 'chatgpt', email: 'fixture@example.invalid' } }],
-}));
+const codexHome = await seedNativeTestAccount(root, config, bin);
 const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, SHELL: '/bin/sh',
   REMOTELAB_MACHINE_CODEX_HOME: codexHome,
   REMOTELAB_CONFIG_DIR: config, REMOTELAB_MEMORY_DIR: join(root, 'memory'), REMOTELAB_WORK_ROOT_DIR: root,

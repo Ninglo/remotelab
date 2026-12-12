@@ -38,6 +38,15 @@ previously accepted Requests; they do not create model reading tasks. Existing
 native Session history and accepted Request snapshots are retained. This selection is
 deterministic and adds no model call, background worker or per-group index.
 
+The Session history index retains the last 80 Feishu inputs and delivered content
+sequence numbers. New appends, batches and interrupted-write recovery update the
+same index. An older Session builds it once from at most 1,024 recent events.
+Within 24 hours, the connector rechecks the original run, native thread, input
+acceptance, publication receipts and message versions. Missing evidence keeps
+the background available. New threads and edits remain visible. Private-chat
+overflow supplies a cursor and location for optional lookup. Unexpanded pages
+are never counted as read.
+
 For Jev-enabled ambient group inputs, preparation also reads this Bot's local
 outcome-reaction receipt once. The main Harness sees a bounded snapshot of the
 applied emoji and whether it came from quick feedback or the main Session, or an
@@ -129,7 +138,17 @@ payload change, not an independently measured latency or quality improvement.
 
 Verification covers first/resumed prompts, default/explicit forks, clean connector text, attachment failures, queue isolation, duplicate requests, and SIGKILL recovery with a missing Context event. All fixtures use isolated instances and local fake transports.
 
-## Display/checklist text consolidation (2026-10-12)
+## Optional workflows
+
+The current Harness decides whether a checklist helps the requested work.
+Opted-in cards retain delivery, evidence and update commands. Parallel work
+exposes the branch interface and any real decisions or plans. No empty plan
+payload is attached. Explicit start checks and self-reviews retain their
+accepted settings. Inactive workflows drop out of the current snapshot.
+Delta delivery identifies removed slots, and a fresh snapshot replaces old
+settings even when a participant changes.
+
+## Historical display/checklist text consolidation (2026-10-12)
 
 The first consolidation only shortens the default surface text and the conditional
 workboard instructions. Startup/capability navigation, source-specific Feishu

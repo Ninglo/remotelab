@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { assessProjectRequest, readSopDocument } from '../lib/project-sop-source.mjs';
 import { initMainline, showMainline, checkpointMainline, reviseMainline, mainlineHook,
-  projectMainlineHooks, mainlineFinalAllowed, setMainlineBinding, runProjectTrack } from '../lib/project-mainline.mjs';
+  projectMainlineHooks, setMainlineBinding, runProjectTrack } from '../lib/project-mainline.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'sop-source-fixture-'));
 const human = { sourceRequestId: 'human-fixture', evidence: 'Complete a real-device experiment and keep its progress' };
@@ -32,7 +32,7 @@ try {
   await assert.rejects(initMainline({ ...init, request: { ...human, kind: 'discussion' } }, dir), /requires.*project request/);
   const bound = await initMainline(init, dir);
   assert.equal(bound.binding.enabled, false, 'recognition and binding do not enable an experiment');
-  assert.deepEqual(projectMainlineHooks('fixture', dir), []);
+  assert.deepEqual(await projectMainlineHooks('fixture', dir), []);
   assert.equal(assessProjectRequest({ ...human, kind: 'followup', sameProject: true }, bound).action, 'keep_disabled');
   assert.equal(assessProjectRequest(projectRequest, bound).route, 'needs_context', 'do not overwrite a different project');
   await assert.rejects(initMainline(init, dir), /Already registered/);
@@ -42,7 +42,7 @@ try {
   assert.equal(read.sopDocument.changed, false);
   assert.match(read.readback, /SOP 写回：待接入/);
   await setMainlineBinding('fixture', { enabled: true, ...human, reason: 'Explicit isolated fixture experiment' }, dir);
-  assert.equal(projectMainlineHooks('fixture', dir).length, 4);
+  assert.deepEqual((await projectMainlineHooks('fixture', dir)).map(h => h.event), ['UserPromptSubmit', 'Interrupt']);
   await mainlineHook('fixture', { hook_event_name: 'UserPromptSubmit', turn_id: 'fixture-turn' }, dir);
   const check = async changes => {
     const current = await showMainline('fixture', dir);
@@ -66,7 +66,6 @@ try {
   assert.deepEqual(await mainlineHook('fixture', { hook_event_name: 'Stop', turn_id: 'fixture-turn' }, dir), {});
   await setMainlineBinding('fixture', { enabled: false, ...human, reason: 'Keep experimental feature disabled' }, dir);
   assert.deepEqual(await mainlineHook('fixture', { hook_event_name: 'Stop', turn_id: 'fixture-turn' }, dir), {});
-  assert(mainlineFinalAllowed('fixture', 'fixture-turn', dir), 'disable does not strand an active response');
   assert.equal((await showMainline('fixture', dir)).state.status, 'paused');
   assert.equal((await runProjectTrack(['assess', '--session', 'fixture', '--file', await (async () => {
     const p = join(dir, 'request.json'); await writeFile(p, JSON.stringify({ ...human, kind: 'followup', sameProject: true })); return p;

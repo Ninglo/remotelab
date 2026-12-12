@@ -12,6 +12,7 @@ import {
   readLatestCodexSessionMetrics,
 } from './codex-session-metrics.mjs';
 import { CHAT_PORT } from '../lib/config.mjs';
+import { projectMainlineHooks } from '../lib/project-mainline.mjs';
 import { claimOnce } from '../lib/durable-records.mjs';
 import { createCodexFileChangeCapture } from './codex-file-changes.mjs';
 import {
@@ -659,10 +660,10 @@ async function main() {
       await markScheduledAgentStart(runId, nowIso());
       scheduledAgentStarted = true;
     }
-    if (manifest.inputMode === 'native') return observePersonalHandoff(invocation, () => runNativeHost({
+    if (manifest.inputMode === 'native') return observePersonalHandoff(invocation, async () => runNativeHost({
       directory: runDir(runId), command: resolvedCommand, runtimeFamily: invocation.runtimeFamily,
       options: { ...invocationOptions, ...(options.invocationOptions || {}), requestId: options.nativeRequestId ?? manifest.requestId,
-        projectMainlineSessionId: manifest.sessionId,
+        projectHooks: initialInvocation.isCodexFamily ? await projectMainlineHooks(manifest.sessionId) : [],
         observeCodexUsage: initialInvocation.isCodexFamily && Boolean(codexAccount),
         ...(manifest.ruleContextDelivery?.recovery === 'codex-session-start' ? { ruleRecoverySessionId: manifest.sessionId } : {}),
         ...(initialInvocation.isCodexFamily && codexAccount && codexAccount.id !== 'default' ? { codexConfigOverrides: [
