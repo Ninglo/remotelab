@@ -1,5 +1,14 @@
 # Shared User Feedback Log
 
+### 2026-12-12 — Separate the Feishu Session entry from assistant replies
+
+A Session link and the accepted Harness, model and reasoning effort are useful
+as soon as a conversation starts. Attaching them to an opening or final answer
+made availability depend on the model and display settings. Queue one transport
+notice on first admission and keep its receipt separate from the answer.
+Verify against a blocked model, disabled openings, a failed first run,
+concurrent inputs and delivery replay.
+
 ### 2026-11-12 — Authorized Feishu choice rejected by an incomplete card identity
 
 - Feedback: an HR user clicked an option on a Bot question card and saw a permission denial, while her direct text reply in the same private chat was accepted. The earlier explanation blamed the conversation window; that diagnosis was wrong.

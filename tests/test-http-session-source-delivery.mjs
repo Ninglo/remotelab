@@ -532,8 +532,14 @@ try {
     'scheduled follow-ups keep the original result topic');
   assert.equal(scheduledReplies.find(item => item.responseId === 'feishu:scheduled-followup')?.target.threadId,
     'scheduled-thread', 'the resolved provider topic survives through reply delivery');
-  assert.ok(pilotDeliveries.every(item => item.kind !== 'session_entry'), 'no fixed Feishu creation message');
-  const workReply = pilotDeliveries.find(delivery => delivery.target?.rootId === 'observed-work');
+  const entries = pilotDeliveries.filter(item => item.kind === 'session_entry');
+  assert.deepEqual(entries.map(item => item.sessionId), [workSession.body.session.id],
+    'only the newly started work topic has a first user entry');
+  assert.match(entries[0].text, /模型：fake-model .*执行工具：fake-codex/);
+  assert.ok(entries[0].text.includes(workSession.body.session.id));
+  const workReply = pilotDeliveries.find(delivery => delivery.kind === 'content' && delivery.target?.rootId === 'observed-work');
+  assert.equal(workReply.text, '【最终答复】\n\nfixture reply for delivery');
+  assert.deepEqual(entries[0].target, workReply.target);
   assert(workReply, 'the work reply must be published');
   assert.equal(workReply.target.rootId, 'observed-work', JSON.stringify(pilotDeliveries.map(delivery => ({
     kind: delivery.kind, target: delivery.target,
@@ -744,6 +750,8 @@ try {
     const result = await request('POST', '/api/source-deliveries/claim', { connector: 'feishu', sourceRouteId: 'new-topic-bot' });
     return result.body.claim;
   }, 'new topic first publication');
+  assert.equal(rootClaim.delivery.kind, 'session_entry');
+  assert.ok(rootClaim.delivery.text.includes(publishedId));
   const acknowledgeRoot = () => request('POST', `/api/source-deliveries/${rootClaim.delivery.id}/complete`, {
     leaseId: rootClaim.leaseId, externalId: 'published-root', messageId: 'published-root', threadId: 'published-thread',
   });
@@ -759,6 +767,9 @@ try {
     const result = await request('POST', '/api/source-deliveries/claim', { connector: 'feishu', sourceRouteId: 'new-topic-bot' });
     return result.body.claim;
   }, 'reply after topic creation');
+  assert.equal(contentClaim.delivery.kind, 'content');
+  assert.equal(contentClaim.delivery.responseId, 'new-topic-input');
+  assert.equal(contentClaim.delivery.text, '【最终答复】\n\nfixture reply for delivery');
   assert.equal(contentClaim.delivery.target.rootId, 'published-root', 'pending output follows the new root without creating another topic');
   assert.equal(contentClaim.delivery.target.replyInThread, true);
   const secondTopic = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation: newTopic });

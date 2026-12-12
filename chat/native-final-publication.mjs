@@ -106,8 +106,7 @@ export async function publishLiveAssistantReplies(record, events, { store, plan,
         || sameConversation(item, replyPlan)));
     if (messageReplyPolicy) return !messageReplyPolicy.opening || alreadyPublished;
     if (usesOctober7GroupMessaging(progressPolicy)) return alreadyPublished;
-    return !firstUserTurn || current?.deliveries?.some(item => item.surfaceKind === 'opening'
-      || item.kind === 'session_entry' || item.sessionEntryIncluded);
+    return !firstUserTurn || current?.deliveries?.some(item => item.surfaceKind === 'opening');
   };
   for (const [event, surface] of collectAssistantSurfaceMessages(events || [], { independentOpening: Boolean(record.options?.messageReplyPolicy) })) {
     if (event.runId && event.runId !== record.runId) continue;
@@ -206,17 +205,11 @@ export async function publishLiveAssistantReplies(record, events, { store, plan,
       continue;
     }
     if (!prepared) continue;
-    const includeEntry = plan.connector === 'feishu' && Boolean(session?.id)
-      && !isFeishuMainlineReply(replyPlan)
-      && ['opening', 'final'].includes(surface.surfaceKind)
-      && firstUserTurn
-      && !stored?.deliveries?.some(item => item.kind === 'session_entry' || item.sessionEntryIncluded);
-    const entry = includeEntry ? buildSessionEntry(session, { runtimeSelection: publicationRun }) : null;
     // Display projection removes private blocks. Read control directives from
     // the original final (or its latest revision), never from display text.
     const payload = final ? await appendFeatureReviewStatus(buildReplyPublicationPayload([prepared], publicationRun,
-      { session, fullHistory, includeSessionEntry: Boolean(entry), finalDirectiveContent: directiveEvent.content }), owner) : {
-      text: appendSessionEntryFooter(prepared.content, entry), attachments: getAssistantReplyAttachments(prepared),
+      { session, fullHistory, includeSessionEntry: false, finalDirectiveContent: directiveEvent.content }), owner) : {
+      text: prepared.content, attachments: getAssistantReplyAttachments(prepared),
     };
     const buildParts = current => buildReplyDeliveries(resolveAmbientFeishuReplyPlan(replyRecord(current), ownerPlan, [event]), payload, {
       running,
@@ -246,7 +239,6 @@ export async function publishLiveAssistantReplies(record, events, { store, plan,
             deadline: event.questionDeadline, answers: event.questionAnswers || [],
             origin: event.answerOrigin || '', statusText: event.content,
           } } : {}),
-          ...(entry && part.kind === 'content' ? { sessionEntryIncluded: true } : {}),
           providerPartCount: parts.filter(part => ['content', 'attachment'].includes(part.kind)).length,
           triggerId: current.options?.triggerId || '',
           scheduleId: current.options?.scheduleId || '',

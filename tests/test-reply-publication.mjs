@@ -120,18 +120,26 @@ try {
       tool: 'claude', model: 'changed-before-publication', effort: 'high' },
     plan: { connector: 'feishu', target: { chatId: 'original-chat', threadId: 'original-thread' } },
     store: { get: async () => openingRecord, mutate: async (_key, fn) => { openingRecord = fn(openingRecord); } } };
+  const initial = buildSessionEntryDeliveries(openingOptions.session, { userMessageCount: 0 },
+    { ...runtimeSelection, sourceDelivery: openingOptions.plan, messageReplyPolicy: { opening: false } });
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].kind, 'session_entry');
+  assert.equal(initial[0].text, '会话已创建。\n\n' + runtimeDescription + '\n\n查看会话详情和进度：https://remote.example.test/?session=first-feishu-session&tab=sessions',
+    'a disabled opening cannot suppress navigation or substitute current Session preferences');
+  let disabled = { ...openingRecord, options: { messageReplyPolicy: { opening: false } }, deliveries: initial };
+  await publishNativeFinalReplies(disabled, firstHistory.slice(0, 2), { ...openingOptions,
+    store: { get: async () => disabled, mutate: async (_key, fn) => { disabled = fn(disabled); } } });
+  assert.deepEqual(disabled.deliveries, initial, 'the opening preference suppresses only the model opening');
+  openingRecord.deliveries = initial;
   await publishNativeFinalReplies(openingRecord, firstHistory.slice(0, 2), openingOptions);
-  assert.equal(openingRecord.deliveries.length, 1);
-  assert.match(openingRecord.deliveries[0].text, /^【开始处理】\n\n我先对照群内收到的消息/);
-  assert.match(openingRecord.deliveries[0].text, /\?session=first-feishu-session&tab=sessions/);
-  assert.ok(openingRecord.deliveries[0].text.includes(runtimeDescription));
-  assert.doesNotMatch(openingRecord.deliveries[0].text, /会话已创建|changed-before-publication/,
-    'the useful opening keeps its accepted runtime instead of changed Session preferences');
+  assert.equal(openingRecord.deliveries.length, 2);
+  assert.equal(openingRecord.deliveries[1].text, '【开始处理】\n\n' + firstHistory[1].content,
+    'the transport notice cannot suppress or decorate the model opening');
   openingRecord = JSON.parse(JSON.stringify(openingRecord));
   await publishNativeFinalReplies(openingRecord, firstHistory, { ...openingOptions, running: false });
   await publishNativeFinalReplies(openingRecord, firstHistory, { ...openingOptions, running: false });
-  assert.deepEqual(openingRecord.deliveries.map(item => item.text.split('\n')[0]), ['【开始处理】', '【最终答复】']);
-  assert.equal(openingRecord.deliveries[1].text, '【最终答复】\n\n核查结果。');
+  assert.deepEqual(openingRecord.deliveries.slice(1).map(item => item.text.split('\n')[0]), ['【开始处理】', '【最终答复】']);
+  assert.equal(openingRecord.deliveries[2].text, '【最终答复】\n\n核查结果。');
   assert.ok(openingRecord.deliveries.every(item => item.target.threadId === 'original-thread'));
 
   const pi = createPiAdapter();
@@ -156,13 +164,12 @@ try {
       store: { get: async () => piRecord, mutate: async (_key, fn) => { piRecord = fn(piRecord); } } };
     await publishNativeFinalReplies(piRecord, piHistory, piOptions);
     assert.deepEqual(piRecord.deliveries.map(item => item.surfaceKind), progress === 'card' ? ['opening'] : ['opening', 'progress']);
-    assert.ok(piRecord.deliveries[0].sessionEntryIncluded);
-    assert.match(piRecord.deliveries[0].text, /执行工具：pi[\s\S]*\?session=first-feishu-session&tab=sessions/);
+    assert.equal(piRecord.deliveries[0].text, '【开始处理】\n\nPi 开场。');
     assert.ok(buildSessionDisplayEvents(piHistory).some(event => event.content === '已核对 Pi 的飞书投递。'));
     await publishNativeFinalReplies(piRecord, piHistory, { ...piOptions, running: false });
     await publishNativeFinalReplies(piRecord, piHistory, { ...piOptions, running: false });
     assert.equal(piRecord.deliveries.filter(item => item.surfaceKind === 'final').length, 1);
-    assert.equal(piRecord.deliveries.filter(item => item.sessionEntryIncluded).length, 1);
+    assert.equal(piRecord.deliveries.at(-1).text, '【最终答复】\n\nPi 交付。');
     assert.ok(piRecord.deliveries.every(item => item.target.threadId === 'original-thread'));
   }
 
@@ -240,9 +247,7 @@ try {
     store: { get: async () => earlyRecord, mutate: async (_key, fn) => { earlyRecord = fn(earlyRecord); } } };
   await publishNativeFinalReplies(earlyRecord, earlyInputs.slice(0, -1), earlyOptions);
   assert.equal(earlyRecord.deliveries.length, 1);
-  assert.ok(earlyRecord.deliveries[0].text.includes(runtimeDescription));
-  assert.match(earlyRecord.deliveries[0].text, /\?session=first-feishu-session&tab=sessions/,
-    'a second input arriving before the opening cannot remove the entry');
+  assert.equal(earlyRecord.deliveries[0].text, '【开始处理】\n\n' + firstHistory[1].content);
   const steeredHistory = [...earlyInputs.slice(0, -1),
     { seq: 4, type: 'message', role: 'user', responseId: 'steered-response', content: '再补充一项。' },
     { ...firstHistory[1], seq: 5, providerMessageId: 'steered-opening', content: '继续检查补充信息。' }];
@@ -260,15 +265,15 @@ try {
   const firstRun = { id: 'opening-run', responseId: 'first-response', ...runtimeSelection };
   const fallback = buildReplyPublicationPayload([earlyInputs.at(-1)], firstRun,
     { session: openingOptions.session, fullHistory: earlyInputs });
-  assert.ok(fallback.text.includes(runtimeDescription), 'terminal fallback uses the same frozen runtime');
-  assert.match(fallback.text, /\?session=first-feishu-session&tab=sessions/);
+  assert.equal(fallback.text, '核查结果。');
+  assert.equal(fallback.sessionEntry, undefined, 'terminal reply construction is independent of the entry');
   let fallbackRecord = { key: 'fallback', runId: firstRun.id, responseId: firstRun.responseId,
     runtimeSelection, options: {}, deliveries: [] };
   const fallbackOptions = { ...earlyOptions, running: false,
     store: { get: async () => fallbackRecord, mutate: async (_key, fn) => { fallbackRecord = fn(fallbackRecord); } } };
   await publishNativeFinalReplies(fallbackRecord, [earlyInputs.at(-1)], fallbackOptions);
-  assert.ok(fallbackRecord.deliveries[0].text.includes(runtimeDescription),
-    'cold recovery with only a final delta still includes the entry');
+  assert.equal(fallbackRecord.deliveries[0].text, '【最终答复】\n\n核查结果。',
+    'cold recovery with only a final delta cannot append a missing entry');
   const laterHistory = [earlyInputs[1], { ...earlyInputs.at(-1), seq: 5, providerMessageId: 'later-final' }];
   const laterPayload = buildReplyPublicationPayload(laterHistory,
     { ...firstRun, responseId: 'second-response' }, { session: openingOptions.session, fullHistory: earlyInputs });
@@ -455,16 +460,60 @@ try {
   assert.deepEqual(buildSessionEntryDeliveries(connectorSession, { userMessageCount: 1 }, connectorOptions), [], 'pre-existing history never gets a retroactive notice');
   assert.deepEqual(buildSessionEntryDeliveries(connectorSession, { userMessageCount: 0 }, { ...connectorOptions, internalOperation: 'trigger_delivery' }), []);
   assert.deepEqual(buildSessionEntryDeliveries(connectorSession, { userMessageCount: 0 }, { ...connectorOptions, recordUserMessage: false }), []);
+  for (const sourceContext of [{ feishuParticipation: 'ambient' }, { feishuParticipation: 'feedback' },
+    { feishuProactivity: { direct: false } }]) {
+    assert.deepEqual(buildSessionEntryDeliveries(connectorSession, { userMessageCount: 0 },
+      { ...connectorOptions, sourceContext }), [], 'passive intake produces no visible entry');
+  }
+  for (const target of [{ commentId: 'comment' }, { chatId: 'meeting', sourceKind: 'feishu_meeting_digest' }]) {
+    assert.deepEqual(buildSessionEntryDeliveries(connectorSession, { userMessageCount: 0 },
+      { ...connectorOptions, sourceDelivery: { ...connectorOptions.sourceDelivery, target } }), []);
+  }
   assert.deepEqual(buildSessionEntryDeliveries(session, { userMessageCount: 0 }, connectorOptions), [], 'browser sessions do not receive connector notices');
   const firstConnectorOutcome = await submitHttpMessage(connectorSession.id, 'hold-entry-notice 首轮消息。', [], connectorOptions);
   const expectedSessionUrl = `https://remote.example.test/?session=${connectorSession.id}&tab=sessions`;
-  const earlyClaim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'bot-2' });
-  assert.equal(earlyClaim, null, 'Feishu sends no separate fixed creation notice while waiting for the useful opening');
+  const { processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
+  const { normalizeFeishuHistoryItem } = await import('../connectors/feishu/conversation-context.mjs');
+  const sends = [];
+  let earlyClaim;
+  await processSourceDeliveryOnce({
+    config: { sourceRouteId: 'bot-2', storageDir: join(tempHome, 'feishu') },
+    quickParticipation: { rememberBotReply() { assert.fail('session entry is not a model reply'); } },
+    appClient: { im: { v1: { message: { reply: async payload => {
+      sends.push(payload);
+      return { code: 0, data: { message_id: 'entry-message', thread_id: 'test-thread' } };
+    } } } } },
+  }, {
+    requestRemoteLab: async (path, { body }) => {
+      if (path.endsWith('/claim')) {
+        earlyClaim = await claimSourceDelivery(body);
+        return { response: { ok: true }, json: { claim: earlyClaim } };
+      }
+      assert.equal(path, '/api/source-deliveries/' + earlyClaim.delivery.id + '/complete');
+      const delivery = await completeSourceDelivery(earlyClaim.delivery.id, body.leaseId, body);
+      return { response: { ok: true }, json: { delivery } };
+    },
+  });
+  assert.equal(earlyClaim.delivery.kind, 'session_entry', 'entry is claimable while the model is blocked');
+  assert.equal(earlyClaim.delivery.text, '会话已创建。\n\n模型：fake-model · 思考强度：low · 执行工具：fake-codex\n\n查看会话详情和进度：' + expectedSessionUrl);
+  assert.deepEqual(earlyClaim.delivery.target, connectorOptions.sourceDelivery.target);
+  assert.equal((await requests.byRunId(firstConnectorOutcome.run.id)).result, null);
+  assert.equal(sends.length, 1);
+  const [{ path, data }] = sends;
+  assert.equal(path.message_id, 'first-message');
+  assert.equal(data.reply_in_thread, true);
+  assert.equal(data.uuid, earlyClaim.delivery.id);
+  assert.ok(data.content.includes(expectedSessionUrl));
+  assert.equal(normalizeFeishuHistoryItem({ msg_type: data.msg_type, body: { content: data.content },
+    sender: { sender_type: 'app' }, create_time: String(Date.now()) }), null,
+    'the Feishu conversation context omits the transport receipt');
+
   await waitFor(async () => (await getSession(connectorSession.id)).model === 'fake-model', 'session metadata to reflect the admitted runtime');
   assert.equal((await getSession(connectorSession.id)).effort, 'low');
   const admitted = await requests.byResponse(connectorSession.id, firstConnectorOutcome.response.id);
   assert.equal(admitted.options.checklistGateReceipt.status, 'harness',
     'the card decision stays with the executing Harness instead of a message-only classifier');
+  assert.equal(admitted.deliveries[0].externalId, 'entry-message');
   assert.equal(admitted.runtimeSelection.model, 'fake-model');
   assert.equal(admitted.runtimeSelection.effort, 'low');
   const queuedOptions = { requestId: 'connector-queued-defaults' };
@@ -497,10 +546,13 @@ try {
     connectorSession.id,
     firstConnectorOutcome.response?.id,
   );
-  assert.equal(firstConnectorPublication?.payload?.sessionEntry?.url, expectedSessionUrl);
-  assert.equal(firstConnectorPublication?.payload?.text, `主 Harness 已经直接完成并交付结果。\n\n模型：fake-model · 思考强度：low · 执行工具：fake-codex\n\n查看会话详情和进度：${expectedSessionUrl}`, 'a reply without an opening retains its accepted runtime and one usable Session entry');
+  assert.equal(firstConnectorPublication.payload.sessionEntry, undefined);
+  assert.equal(firstConnectorPublication.payload.text, '主 Harness 已经直接完成并交付结果。');
+  assert.ok(!(await loadHistory(connectorSession.id, { includeBodies: true })).some(event =>
+    event.role === 'assistant' && event.content?.includes(expectedSessionUrl)), 'no synthetic assistant message');
   const finalClaim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'bot-2' });
   assert.equal(finalClaim?.delivery?.kind, 'content');
+  assert.notEqual(finalClaim.delivery.id, earlyClaim.delivery.id);
   assert.equal(finalClaim.delivery.text, `【最终答复】\n\n${firstConnectorPublication.payload.text}`);
   await completeSourceDelivery(finalClaim.delivery.id, finalClaim.leaseId, { externalId: 'final-reply-message' });
 
@@ -537,10 +589,11 @@ try {
   await waitFor(async () => (await requests.byRunId(shortOutcome.run.id))?.result, 'short reply terminal settlement');
   const shortRequest = await requests.byRunId(shortOutcome.run.id);
   assert.equal(shortRequest.result.payload.sessionEntry, undefined, 'terminal short reply adds no runtime footer');
-  assert.equal(shortRequest.deliveries.length, 1);
-  assert.equal(shortRequest.deliveries[0].text, '主 Harness 已经直接完成并交付结果。',
+  assert.deepEqual(shortRequest.deliveries.map(item => item.kind), ['session_entry', 'content']);
+  assert.ok(shortRequest.deliveries[0].text.includes(shortSession.id));
+  assert.equal(shortRequest.deliveries[1].text, '主 Harness 已经直接完成并交付结果。',
     'terminal fallback also publishes the mainline answer without a heading');
-  assert.equal(shortRequest.deliveries[0].target.messageId, 'short-source');
+  assert.ok(shortRequest.deliveries.every(item => item.target.messageId === 'short-source'));
 } finally {
   await killAll();
   rmSync(tempHome, { recursive: true, force: true });

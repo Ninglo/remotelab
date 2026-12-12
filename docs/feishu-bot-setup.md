@@ -1233,9 +1233,15 @@ continue after completion. Mainline/private/topic lookup uses the same canonical
 resolver; joining a group or changing display/group-feed settings never replaces
 an existing binding. New group work, explicitly requested forks and scheduled
 occurrences still use their documented creation paths.
-Model/runtime and Session-entry footers are limited to the first user turn;
-later useful openings contain only their message. Delivery
-suppression cancels the matching unsent lease; it does not report a provider send.
+
+With a public instance URL, the first accepted user message in a new interactive
+chat or topic queues a separate notification containing the Session link,
+Harness, model and reasoning effort. It goes to the original chat or topic
+before model output is required. Turning off opening text leaves this notice
+enabled. A later question, retry or restart does not repeat it. The private
+`/new` receipt already serves this purpose. Passive listening and feedback
+remain silent. Existing Sessions receive no backfill. Message suppression
+cancels the matching unsent lease without recording a provider send.
 
 ```json
 {

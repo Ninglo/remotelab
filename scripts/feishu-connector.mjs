@@ -1849,7 +1849,7 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
       if (!resolved.response.ok) throw new Error(resolved.json?.error || 'Unable to suppress stale question delivery');
       return resolved.json?.delivery;
     }
-    if (delivery.kind !== 'reaction' && !privateAutomationControl) {
+    if (delivery.kind !== 'reaction' && delivery.kind !== 'session_entry' && !privateAutomationControl) {
       runtime.quickParticipation?.rememberBotReply(summary, sent.message_id, delivery.text,
         summary.conversationKind === 'main' ? '' : sent.thread_id);
     }

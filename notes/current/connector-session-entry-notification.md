@@ -17,11 +17,12 @@ history, internal operations, visitors and browser sessions are excluded. Existi
 outbox lease/receipt rules still apply, including explicit handling of ambiguous
 external sends rather than claiming end-to-end exactly-once delivery.
 
-Feishu already uses this outbox, so its sender needs no feature-specific change.
-Other adapters (including the current WeChat, WhatsApp and email paths) still send
-their final replies outside it; they retain the prior first-reply link until they
-adopt the shared delivery contract. A request carrying an early notification no
-longer adds the old final-reply footer.
+Feishu sends one creation receipt with the accepted Harness, model, reasoning
+effort and public Session link. The receipt does not consume the model opening
+or appear in answer receipts. Private `/new` supplies it before the first
+question. Passive listening, document comments, meeting digests and scheduled
+executions do not create an extra chat message. Email keeps its combined
+result and other adapters retain their existing delivery policies.
 
 Validation: the publication scenario holds a fake model until explicitly released,
 sends and acknowledges the entry while the result is still null, replays admission,

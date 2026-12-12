@@ -9,6 +9,7 @@ import {
   buildSessionEntry,
   buildSessionNavigationHref,
 } from '../lib/session-navigation.mjs';
+import { usesFeishuChatEntry } from './session-entry-notification.mjs';
 import { buildSessionDisplayEvents } from './session-display-events.mjs';
 import { readFeishuResponseDecision } from '../lib/feishu-response-decision.mjs';
 import { isFinalAssistantMessage, isReplyMessage } from '../lib/assistant-message-phase.mjs';
@@ -197,7 +198,7 @@ export function isFirstUserTurnPublication(history, rootRun, fullHistory) {
 export function buildReplyPublicationPayload(history = [], rootRun = {}, {
   session = null,
   fullHistory = history,
-  includeSessionEntry = true,
+  includeSessionEntry = !usesFeishuChatEntry(session),
   finalDirectiveContent = null,
 } = {}) {
   const candidates = history.filter(event => isReplyMessage(event) && event.source !== 'result_file_assets');

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+import { setupHttpCodexAccount } from './fixtures/http-codex-account.mjs';
 const home = await mkdtemp(join(tmpdir(), 'feishu-response-runtime-'));
-setIsolatedTestHome(home);
+process.env.REMOTELAB_PUBLIC_BASE_URL = 'https://remote.example.test';
 process.env.REMOTELAB_MEMORY_WRITEBACK = 'off';
 process.env.REMOTELAB_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
 const dir = join(home, '.config/remotelab');
@@ -48,6 +48,7 @@ await writeFile(join(dir, 'auth.json'), JSON.stringify({ version: 2, primaryPers
 ] }));
 await writeFile(join(dir, 'group-routing-pilot.json'), JSON.stringify({ version: 1, enabled: true,
   groups: [{ sourceRouteId: 'bot', chatId: 'group', tenantKey: 'tenant', folder: home }] }));
+await setupHttpCodexAccount(home);
 await (await import('../lib/auth-config.mjs')).loadAuthDocument({ persistMigration: false });
 const manager = await import('../chat/session-manager.mjs');
 const { requests } = await import('../chat/requests.mjs');
@@ -109,11 +110,13 @@ try {
     sourceId: 'feishu', conversation: resumeOrigin,
   });
   const resumeOpts = id => ({ ...opts(id), tool: 'response-resume',
-    sourceContext: { ...opts(id).sourceContext, sourceRouteId: 'resume-bot' },
+    sourceContext: { ...opts(id).sourceContext, sourceRouteId: 'resume-bot', feishuParticipation: undefined },
     sourceDelivery: { ...resumeOrigin, target: { ...resumeOrigin.target, messageId: id } } });
   const oldRun = await manager.submitHttpMessage(resumeSession.id, 'FAIL_RESUME_INITIAL', [], resumeOpts('resume-old'));
   const failed = await until(async () => { const r = await requests.byRunId(oldRun.run.id); return r?.result && r.releasedAt && r; });
   assert.equal(failed.result.state, 'failed');
+  assert.equal(failed.deliveries[0].kind, 'session_entry', 'the creation notice survives a failed first turn');
+  assert.ok(failed.deliveries[0].text.includes(resumeSession.id));
   for (let claim; (claim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'resume-bot' }));) {
     await completeSourceDelivery(claim.delivery.id, claim.leaseId, { externalId: 'fixture-old-failure' });
   }
@@ -124,7 +127,7 @@ try {
   const resumed = await until(async () => { const r = await requests.byRunId(resumedRun.run.id); return r?.result && r; });
   assert.equal(resumed.result.state, 'completed', JSON.stringify(resumed.responseDecisionErrors));
   assert.deepEqual(resumed.mainlineReply.contract.requestIds, ['resume-current']);
-  assert.equal(resumed.deliveries.filter(d => d.kind === 'content').length, 1);
+  assert.deepEqual(resumed.deliveries.map(d => d.kind), ['content']);
   const resumeClaim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'resume-bot' });
   assert.match(resumeClaim.delivery.text, /接续任务已完成/);
   assert.doesNotMatch(resumeClaim.delivery.text, /字段无效|尚未完成投递/);
@@ -210,16 +213,24 @@ try {
   });
   const plainOptions = opts('plain-root');
   plainOptions.tool = 'response-plain';
-  plainOptions.sourceContext = { ...plainOptions.sourceContext, sourceRouteId: 'plain-bot', feishuThreadSessionVersion: 1 };
+  plainOptions.sourceContext = { ...plainOptions.sourceContext, sourceRouteId: 'plain-bot', feishuThreadSessionVersion: 1, feishuExplicitMention: true };
   plainOptions.sourceDelivery = { ...plainOrigin, target: { ...plainOrigin.target, messageId: 'plain-root' } };
   const plainRoot = await manager.submitHttpMessage(plainSession.id, '你如何看待现在的回复速度？', [], plainOptions);
+  const entry = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'plain-bot' });
+  assert.equal(entry.delivery.kind, 'session_entry');
+  assert.equal(entry.delivery.target.messageId, 'plain-root');
+  await completeSourceDelivery(entry.delivery.id, entry.leaseId, { externalId: 'fixture-entry' });
   await until(async () => (await requests.byRunId(plainRoot.run.id))?.preparedAt);
   await writeFile(join(home, `${plainRoot.run.id}.release`), 'release');
   const plainResult = await until(async () => { const r = await requests.byRunId(plainRoot.run.id); return r?.result && r; });
   assert.equal(plainResult.result.state, 'completed', JSON.stringify(plainResult.result));
   const plainDeliveries = plainResult.deliveries.filter(d => d.kind === 'content');
   assert.equal(plainDeliveries.length, 1, 'native and legacy publication cannot duplicate the plain final');
-  assert.match(plainDeliveries[0].text, /durable native answer/);
+  assert.equal(plainDeliveries[0].text, 'durable native answer');
+  const receipt = (await loadHistory(plainSession.id, { includeBodies: true }))
+    .find(event => event.action === 'mainline-input-reply');
+  assert.deepEqual(receipt.receipts[0].deliveryIds, [plainDeliveries[0].id],
+    'the Session notification does not count as a model answer');
   assert.equal(plainDeliveries[0].target.conversationKind, 'main');
   const plainClaim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'plain-bot' });
   assert.match(plainClaim.delivery.text, /durable native answer/);

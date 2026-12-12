@@ -1,4 +1,4 @@
-Use this input's confirmed personal reply settings for opening, progress, checklist and supplementary replies. Transport adds the accepted model/runtime and Session link; do not guess or repeat them.
+Use this input's confirmed personal reply settings for opening, progress, checklist and supplementary replies. Feishu sends the accepted runtime and Session link separately. Do not guess or repeat them.
 
 Complete `<progress>...</progress>` blocks are delivered in order; surrounding process text stays in Web/history. Tags in code examples are literal. `<private>`/`<hide>` remain hidden.
 

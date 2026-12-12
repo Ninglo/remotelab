@@ -117,9 +117,9 @@ decides whether the work satisfies the user's goal.
 
 - Publish the initial 2–5 deliverables immediately, with a goal and checkable
   acceptance conditions. Internal execution steps cannot replace them.
-- Feishu sends one task-specific model opening, with the new Session entry in
-  that message. It no longer sends a separate model/effort/Harness creation
-  notice. If no opening exists, the final reply carries the entry. Openings
+- A new interactive Feishu Session has one independent entry notification
+  with its link, accepted Harness, model and effort. The opening setting
+  controls the task-specific model message alone. Openings
   are labelled `开始处理`, native questions `待你回复`, and stopped-Run results
   `最终答复`; these labels do not assert task acceptance or completion.
 - Keep `taskId`, item IDs and conditions stable. Continuing the same task across
@@ -302,7 +302,7 @@ checklists and text/card progress. Settings displays the active mode separately
 from its editable draft. Drafting never activates it. Returning to instance
 defaults preserves existing conversation choices. See [message reply mode](feishu-message-reply-mode.md).
 
-Only a published acceptance checklist creates a Feishu card. Unlisted work keeps its ordinary final reply and its Web/history process, without a standalone progress card. Existing lightweight card receipts remain preserved; if their work later receives a real checklist, the known message upgrades in place. Later routine Feishu turns omit the opening; a new conversation retains its first reply with the accepted model, effort and Session link. Questions, exceptional notices and final results retain separate delivery.
+Only a published acceptance checklist creates a Feishu card. Unlisted work keeps its ordinary final reply and its Web/history process, without a standalone progress card. Existing lightweight card receipts remain preserved; if their work later receives a real checklist, the known message upgrades in place. Later routine Feishu turns omit the opening; a new conversation receives a separate Session link and runtime notification. Questions, exceptional notices and final results retain separate delivery.
 
 The latest progress appears outside the detailed work process as a bounded preview. Details start collapsed. A callback button labeled 点击显示进展 or 点击折叠进展 shows or hides recent excerpts and the full-history link. Native fold controls reset when Feishu patches the whole card and do not report clicks, so they cannot satisfy manual priority here. The callback records the choice for that original card's durable anchor in Session metadata; updates, completion and cross-Run resumption preserve it. A new card starts collapsed. All readers see the last accepted click on the shared card. No personal habit is saved and no extra model call is made.
 

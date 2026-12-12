@@ -50,6 +50,9 @@ try {
   assert.match(fresh.text, /模型：gpt-6\.1-sol · 思考强度：xhigh · 执行工具：codex/);
   assert.ok(fresh.text.includes(`https://remote.example/?session=${fresh.sessionId}&tab=sessions`),
     'creation receipt contains the new Session link before the first question');
+  const { buildSessionEntryDeliveries } = await import('../chat/session-entry-notification.mjs');
+  assert.deepEqual(buildSessionEntryDeliveries(freshSession, { userMessageCount: 0 },
+    { sourceDelivery: conversation }), [], 'the first question cannot repeat the /new receipt');
   assert.deepEqual(freshSession.privateConversationStart, { messageId: summary.messageId, at: 1792485000000 });
   assert.equal((await start(runtime, summary, deps)).sessionId, fresh.sessionId, 'duplicate command is idempotent');
   const changedDefaults = await start(runtime, summary, { ...deps,

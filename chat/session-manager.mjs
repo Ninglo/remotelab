@@ -42,8 +42,7 @@ import { materializeFileAssetAttachments } from './file-assets.mjs';
 import { ensureRequestSchema } from '../lib/request-schema.mjs';
 import { buildReplyDeliveries } from './source-deliveries.mjs';
 import { isFinalAnswerDelivery } from '../lib/reply-deliveries.mjs';
-import { isFeishuMainlineReply } from '../lib/reply-deliveries.mjs';
-import { buildSessionEntryDeliveries } from './session-entry-notification.mjs';
+import { buildSessionEntryDeliveries, usesFeishuChatEntry } from './session-entry-notification.mjs';
 import { resolveAmbientFeishuReplyPlan } from './ambient-feishu-reply.mjs';
 import { notifyMissingFeishuReplyPlacement } from './feishu-reply-placement-feedback.mjs';
 import { resolveSessionRuntimeSelection } from './session-runtime-selection.mjs';
@@ -1732,8 +1731,8 @@ async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
   const plan = normalizeSourceDeliveryPlan(record.deliveryPlan || record.options.sourceDelivery);
   const payload = await appendFeatureReviewStatus(buildReplyPublicationPayload(runHistory, run, {
     session, fullHistory: history,
-    includeSessionEntry: !isFeishuMainlineReply(plan)
-      && record.options.sourceContext?.feishuParticipation !== 'ambient'
+    // Recovery of an interactive Feishu reply never synthesizes a footer.
+    includeSessionEntry: !usesFeishuChatEntry(session, plan, record.options)
       && !record.deliveries.some(delivery => delivery.kind === 'session_entry' || delivery.sessionEntryIncluded),
   }), record);
   if (run.state === 'completed' && record.options.sourceContext?.feishuParticipation === 'ambient') {
@@ -3791,9 +3790,9 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
   const deliveryPlan = priorRequest
     ? normalizeSourceDeliveryPlan(priorRequest.deliveryPlan || priorRequest.options.sourceDelivery)
     : resolveSessionDeliveryPlan(session, options);
-  // Feishu and email never produce a separate initial Session notice. For
-  // other transports only the user-message count is needed, not a history scan.
-  const initialDeliveries = deliveryPlan && !['feishu', 'email'].includes(deliveryPlan.connector)
+  // The history count excludes pre-existing Sessions. The request store
+  // reserves the first input atomically, including concurrent submissions.
+  const initialDeliveries = !priorRequest && deliveryPlan && deliveryPlan.connector !== 'email'
     ? buildSessionEntryDeliveries(session, await getHistorySnapshot(sessionId, { metadataOnly: true }), { ...options, sourceDelivery: deliveryPlan, ...runtimeSelection })
     : [];
   const { record, duplicate } = await requestRuntime.accept({ sessionId, requestId: options.requestId, text: text?.trim(), images: savedImages, options, runtimeSelection, initialDeliveries, deliveryPlan, boundConversation: Boolean(session.conversation) });

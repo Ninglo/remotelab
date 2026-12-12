@@ -6,6 +6,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const home = await mkdtemp(join(tmpdir(), 'remotelab-session-runtime-'));
 setIsolatedTestHome(home);
+process.env.REMOTELAB_PUBLIC_BASE_URL = 'https://remote.example.test';
 try {
   const { resolveSessionRuntimeSelection } = await import('../chat/session-runtime-selection.mjs');
   const defaults = { tool: 'codex', model: 'gpt-6-sol', effort: 'low', thinking: false };
@@ -126,7 +127,7 @@ try {
   assert.deepEqual(await resolveSessionRuntimeSelection(session, defaults), defaults,
     'Web UI requests can still make their own explicit selection');
   const { updateJevRoutingSettings } = await import('../lib/jev-auto-router.mjs');
-  const { buildSessionEntry, appendSessionEntryFooter } = await import('../lib/session-navigation.mjs');
+  const { buildSessionEntryDeliveries } = await import('../chat/session-entry-notification.mjs');
   const legacySol = { tool: 'codex', model: 'gpt-6.1-sol', effort: 'xhigh' };
   const oldAuto = { ...legacySol, id: 'legacy-group', sourceId: 'feishu', runtimeTier: 'quality',
     autoRouting: { provider: 'typesafe', status: 'routed', decision: { tier: 'quality' }, route: legacySol } };
@@ -135,7 +136,8 @@ try {
   const updated = await resolveSessionRuntimeSelection(oldAuto, groupInput);
   assert.deepEqual(updated.autoRoutingReceipt.route, { ...legacySol, model: 'gpt-6.3-astra' });
   assert.ok(updated.autoRoutingReceipt.profileRefreshedAt);
-  const rendered = appendSessionEntryFooter('继续处理', buildSessionEntry(oldAuto, { runtimeSelection: updated }));
+  const [{ text: rendered }] = buildSessionEntryDeliveries(oldAuto, { userMessageCount: 0 },
+    { ...updated, sourceDelivery: { connector: 'feishu', target: { chatId: 'group' } } });
   assert.match(rendered, /模型：gpt-6\.3-astra · 思考强度：xhigh/);
   assert.doesNotMatch(rendered, /gpt-6\.1-sol/);
   assert.equal(oldAuto.autoRouting.route.model, 'gpt-6.1-sol', 'admission never rewrites prior receipts');

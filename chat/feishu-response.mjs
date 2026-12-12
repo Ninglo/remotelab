@@ -157,7 +157,7 @@ export async function publishFeishuResponse(record, body, { store = requests, va
     const receipts = [];
     for (const input of inputs) {
       const saved = await commitInputReply(input, reply, store);
-      receipts.push({ requestId: saved.requestId, deliveryIds: saved.deliveries.map(d => d.id) });
+      receipts.push({ requestId: saved.requestId, deliveryIds: saved.deliveries.filter(d => d.kind !== 'session_entry').map(d => d.id) });
     }
     if (inputs.some(input => !input.mainlineReply)) await appendEvent(session.id, {
       type: 'work_event', action: 'mainline-input-reply', requestIds: ids, ownerRequestId: ids[0], receipts });

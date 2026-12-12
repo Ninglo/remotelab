@@ -357,20 +357,23 @@ is retained for Pi but removed from the model ID sent to native Codex, including
 when starting or resuming from a previously saved profile. Feishu continues to
 inherit the synced WebUI profile unless configured in pinned mode.
 
-Feishu includes the Session link and the accepted model/effort/Harness snapshot
-in the first useful Harness opening, or the final reply when no opening exists.
-This uses the Run's frozen runtime, even when Session preferences change before
-publication. Additional user messages arriving before the opening do not remove
-the entry. If a personal reply policy enables a useful opening in a later turn,
-that opening also carries its accepted runtime and Session link, including when
-the conversation began with a short inline answer. Later replies within that
-execution and observer replay do not repeat it. Feishu sends no
-separate fixed creation notice. Other connectors that support an admission
-notice retain their existing snapshot-based notice. Starting an ordinary user
-run saves its complete Harness/model/effort profile on the Session for the
-WebUI; internal operations (including scheduled automation in an existing
-Session) do not replace any field of the saved interactive profile. Later routine Feishu turns omit openings; without an acceptance checklist they
-send the ordinary final reply rather than a progress-only card. Task cards show
+For a new interactive Feishu chat with a public Session URL, admission queues
+one `session_entry` in the original conversation. It contains the URL and the
+accepted Harness, model and reasoning effort. The entry has its own delivery ID
+and receipt. It can be sent before the Harness emits any text, even with
+openings disabled. Opening and final messages carry only their own content.
+A change in preferences, another input, a retry or recovery cannot create a
+second entry. Existing conversations receive no retroactive notice.
+
+Private `/new` already includes the entry in the command receipt. Passive group
+listening and feedback stay silent. Document comments, meeting digests and
+scheduled reports retain single-result delivery. Other connectors keep their
+existing admission and reply rules.
+
+An ordinary user run saves its Harness, model and effort on the Session for
+the WebUI. Internal operations preserve the interactive profile. Later routine
+Feishu turns omit openings. Work without an acceptance checklist receives the
+ordinary final reply without a progress-only card. Task cards show
 the latest progress outside a callback disclosure, default collapsed. The last
 accepted click controls that shared card across updates and resumption.
 Feishu labels new-conversation openings `开始处理`, native questions `待你回复`, and completed input replies
@@ -499,10 +502,9 @@ Binding rejections retain a structured reason and identify the broken associatio
 in the notice. Permanent rejection notices do not tell the user to resend an input
 that will fail unchanged.
 
-Model/runtime and Session-entry footers appear only on the first user turn, with
-existing per-request delivery deduplication. A personal opening preference can
-publish another useful opening on later turns, but does not repeat that footer:
-a new execution within the conversation is not a new Session.
+A `session_entry` does not select the placement of the model's answer, satisfy
+input coverage, or count as an opening or final receipt. Later useful openings
+follow the accepted display preferences independently.
 
 The origin field permits a definitely unaccepted completion-race input to queue
 in the same Session and topic. Dispatch only steers the originating execution or

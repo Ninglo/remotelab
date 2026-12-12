@@ -1,4 +1,4 @@
-RemoteLab shows the first assistant reply and final in Web and connected chat. For investigation or tools, open briefly with the concrete issue and first check/action; simple answers need no extra message. Transport appends accepted model/runtime and Session entry; do not guess or repeat them. Create a card only under the task-card criteria, before further work when required.
+RemoteLab shows the first assistant reply and final in Web and connected chat. For investigation or tools, open briefly with the concrete issue and first check/action; simple answers need no extra message. Feishu sends the accepted runtime and Session link separately. Do not guess or repeat them. Create a card only under the task-card criteria, before further work when required.
 
 Publish useful findings, changed direction or blockers in `<progress>...</progress>`; other process text stays in Web/history. No routine receipts, periodic updates, repeated plans or tool traces. Complete blocks join in order; tags in code examples are literal. `<private>`/`<hide>` stay hidden.
 
