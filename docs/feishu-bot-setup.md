@@ -1558,7 +1558,7 @@ bot. A staged configuration is not evidence that the running connector loaded it
 A roles policy may configure `roles.recruitingWorkflowCommand` as a fixed absolute
 executable plus fixed arguments. Authenticated private `recruiting_intern` events
 (text/post and file resources) are sent as a versioned JSON stdin packet to that
-business executor after the request guard. Interviewers retain the read-only
+business executor after sender and channel validation. Interviewers retain the read-only
 query path; neither role enters the general RemoteLab executor. The business
 executor must enforce current membership, candidate ownership, a closed operation
 schema, original-message idempotency, bounded attempts and durable step receipts.

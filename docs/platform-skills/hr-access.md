@@ -2,7 +2,17 @@
 
 Delegate with: “Use the current accepted human request to inspect or update HR access. Read the authoritative policy, preserve existing identity bindings, make the requested role or scope change with its version and reason, and verify the new policy. Do not issue platform credentials or reopen paused interviewers.”
 
-HR permissions and RemoteLab platform administration are independent. The deployed business service owns one versioned policy row and an append-only change audit. A Git policy file is the bootstrap seed, not a second live authority. The runtime guard's `hrPolicyRegistry` points to that service with an instance-local credential path; no credential belongs in source or model output. `hrInstance`, `hrRestrictedRuntime` and `hrEnforceAfter` identify the deployment and shared-browser cutover.
+HR permissions and RemoteLab platform administration are independent. The deployed business service owns one versioned policy row and an append-only change audit. A Git policy file is the bootstrap seed, not a second live authority. The instance-specific business configuration's `hrPolicyRegistry` points to that service with an instance-local credential path; no credential belongs in source or model output. `hrInstance`, `hrRestrictedRuntime` and `hrEnforceAfter` identify the deployment and shared-browser cutover.
+
+For deployments that use these resources, set `REMOTELAB_HR_POLICY_CONFIG`
+to the business configuration file on the server and relevant connectors.
+When upgrading a role-based installation, migrate the identity registry,
+resource and delivery grants before switching code. Check the restricted
+browser, protected reads and delivery permissions with test identities.
+Keep independently pinned installations on their existing configuration.
+The platform no longer interprets text rules or infers interview access from
+candidate-related words. Configure the [dedicated role routes](../feishu-bot-setup.md#restricted-recruiting-workflow)
+for business queries.
 
 The policy binds people to authenticated app/tenant/route identities or personal browser identity pairs. An authenticated connector's sender is authoritative; a name or claimed actor in message text is not. Shared browser bindings have only the fixed collaboration projection and cannot infer a candidate owner. Pre-cutover shared histories remain inaccessible to that shared identity.
 
@@ -14,7 +24,7 @@ For an already registered person whose Touma account has just become available, 
 
 `remotelab hr-access feedback --file <json>` takes `candidateId`, `interviewId`, `text`, optional `score` and `append`. The service verifies the actual confirmed, uncancelled interview assignment and start time. It stores the person's review separately from the hiring outcome, preserves others' reviews, and deduplicates delivery by source message. UI and notification schedules are separate work; this command does not enable them.
 
-Policy reads refresh at admission, protected-source reads and connector delivery. A registry failure denies protected work. On a general-purpose instance, unrelated technical requests can continue without HR rights. Restricted HR browser instances fail closed for unavailable policy checks. WebSocket delivery applies the same session visibility checks as HTTP.
+Policy reads refresh during authentication, protected-source reads and connector delivery. A registry failure denies protected work. On a general-purpose instance, unrelated technical requests can continue without HR rights. Restricted HR browser instances fail closed for unavailable policy checks. WebSocket delivery applies the same session visibility checks as HTTP.
 
 In the personal Feishu recruiting chat, supplying the requested application type or position continues through the fixed recruiting workflow, with its existing candidate ownership checks. Job and SOP inquiries use the scoped read-only service. The shared browser identity remains limited to its collaboration scope.
 

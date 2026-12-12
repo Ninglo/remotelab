@@ -54,7 +54,7 @@ try {
   }, subjects: [subject('recruiter', ['recruiting'], 'owner'),
     subject('dual', ['recruiting', 'interviewer'], 'other-owner'),
     subject('catalog', ['recruiting'])] }));
-  process.env.REMOTELAB_REQUEST_ACCESS_GUARD = guardPath;
+  process.env.REMOTELAB_HR_POLICY_CONFIG = guardPath;
 
   const { handleMessage } = await import('../scripts/feishu-connector.mjs');
   const { queryRestrictedInterview } = await import('../connectors/feishu/restricted-access.mjs');
@@ -119,6 +119,6 @@ try {
   console.log('PASS: recruiting field replies reach the fixed Feishu workflow; catalog and SOP reads stay scoped');
 } finally {
   globalThis.fetch = originalFetch;
-  delete process.env.REMOTELAB_REQUEST_ACCESS_GUARD;
+  delete process.env.REMOTELAB_HR_POLICY_CONFIG;
   await rm(root, { recursive: true, force: true });
 }

@@ -15,7 +15,7 @@ const { processSourceDeliveryOnce } = await import('../scripts/feishu-connector.
 const { claimSourceDelivery, completeSourceDelivery, enqueueSourceDelivery, failSourceDelivery,
   resolveSourceDelivery, getSourceDelivery, listSourceDeliveryIssues } = await import('../chat/source-deliveries.mjs');
 const policyPath = join(root, 'policy.json'), configPath = join(root, 'guard.json');
-process.env.REMOTELAB_REQUEST_ACCESS_GUARD = configPath;
+process.env.REMOTELAB_HR_POLICY_CONFIG = configPath;
 const policy = { schema: 1, version: 'synthetic-v1', roles: { hr1: { 'hr.read': 'all' } },
   subjects: [{ id: 'hr', active: true, roles: ['hr1'], bindings: [
     { kind: 'web', instance: 'fixture', personId: 'person', identityId: 'identity' },
@@ -205,4 +205,4 @@ try {
     options: { ...current.options, feishuConnectorAuthenticated: false } }));
   assert.equal(await authorizeRoleDelivery(restrictedRuntime(), sourceCard), null);
   console.log('PASS: exact scheduled Feishu delivery, live-role and expiry checks, receipt replay without resend, and visible policy failures.');
-} finally { delete process.env.REMOTELAB_REQUEST_ACCESS_GUARD; await rm(root, { recursive: true, force: true }); }
+} finally { delete process.env.REMOTELAB_HR_POLICY_CONFIG; await rm(root, { recursive: true, force: true }); }

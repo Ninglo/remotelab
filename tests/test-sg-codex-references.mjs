@@ -36,8 +36,7 @@ try {
   }
   const bindingsFile = join(home, 'bindings.json');
   await writeFile(bindingsFile, JSON.stringify(bindings));
-  const allow = async () => title => !title.includes('受限');
-  const refs = createSgCodexReferences({ catalogFile, bindingsFile, contentFilter: allow, trustBindings: async () => true });
+  const refs = createSgCodexReferences({ catalogFile, bindingsFile, trustBindings: async () => true });
 
   assert.deepEqual((await refs({ personId: 'alice', identityId: 'id-alice' })).map(r => r.id), [ids[0]]);
   assert.deepEqual(await refs({ personId: 'admin', identityId: 'id-admin' }), [], 'administrators get no other owner entries');

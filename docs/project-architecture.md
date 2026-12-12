@@ -383,12 +383,17 @@ For a change touching this architecture, exercise at least:
 - ShareSnapshot remains readable and immutable;
 - restart-gate, smoke, integration, and trigger suites remain green.
 
-### Optional request admission policy
+### Request routing and resource access
 
-`submitHttpMessage` evaluates an explicitly enabled deployment access policy before
-routing, attachments or native in-flight forwarding. A refusal is a completed,
-released Request with the native reply outbox and history; it never creates a Run.
-A metadata-only denial outbox supports independent notification. Restricted business
-queries may use a closed field protocol without entering a general model. Source
-identities and resource ACL remain authoritative; this does not isolate host files.
-See [request admission guard](request-access-guard.md) for configuration and limits.
+The HTTP layer authenticates the caller and checks the Session. Connectors
+validate the sender and delivery target. An ordinary message goes through
+durable Request admission to the selected Harness, including scheduled
+messages and follow-ups. The Harness interprets the wording. No subject
+notice is appended to the user's message.
+
+Use Linux account isolation and native resource permissions for tool access.
+See [Session access](session-access.md), [business roles](platform-skills/hr-access.md)
+and [controlled sources](protected-source-reading.md) for resource-specific
+checks. History searches use the selected scope, ownership, source bindings
+and sharing settings. Review those settings before rollout, especially on
+instances with [company-wide history sharing](platform-skills/sg-codex-content.md).

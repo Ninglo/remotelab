@@ -238,14 +238,13 @@ service/automation gate in `chat/monitoring-triage.mjs`: existing observations a
 receipts resolve known cases before a new Agent request, with durable one-shot
 action intent and independent business-health verification.
 
-[Request admission guard](request-access-guard.md) documents optional deployment policies, pre-model refusal, scoped business responses and metadata-only denial delivery. Ordinary service-authenticated message writes resolve the remote policy at admission rather than also during generic authentication. Explicitly mapped interview actors query in private chats and use the safe field protocol even when their other workflows have broader access. A sender's confidential-data permission does not authorize disclosing matched protected content to a group.
+[Request routing and resource access](project-architecture.md#request-routing-and-resource-access)
+describes how user input reaches the Harness. Recruiting interns and interviewers
+use the [restricted Feishu business routes](feishu-bot-setup.md#restricted-recruiting-workflow).
 
-Recruiting intern access is a separate restricted business role: see the role and delivery boundary in [Feishu operations](platform-skills/feishu-cli.md#recruiting-intern-role) and the [request access guard](request-access-guard.md#restricted-recruiting-intern-queries). It does not grant general HR or system access.
 ## Scheduled task identity and access checks
 
-For creator attribution, exact task and recipient grants, expiry and refused
-occurrence status, use [request access guard](request-access-guard.md) and
-[task center](task-center-v1.md). Scheduler-owned identity metadata is distinct
-from general human access and must not be inferred from a Session owner.
+See [task center](task-center-v1.md) for creator attribution, exact recipient
+grants and historical execution status.
 
 HR business permissions use a separate [versioned policy and management workflow](platform-skills/hr-access.md), independent of platform administrator membership. The owner can complete an existing user's verified Touma identity with `hr-access change` (`action:bind`) and reopen a registered interviewer without replacing their role or identity history.

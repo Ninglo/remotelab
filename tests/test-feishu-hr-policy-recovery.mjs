@@ -16,7 +16,7 @@ try {
   await writeFile(guardPath, JSON.stringify({ hrInstance: 'hr', hrRestrictedRuntime: true,
     hrPolicyRegistry: { endpoint: 'https://fixture.invalid', credentialsPath,
       appId: 'fixture-app', tenant: 'fixture-tenant' } }));
-  process.env.REMOTELAB_REQUEST_ACCESS_GUARD = guardPath;
+  process.env.REMOTELAB_HR_POLICY_CONFIG = guardPath;
   const policy = { schema: 1, version: 'fixture-v1', roles: { hr2: { 'hr.read': 'all' } },
     subjects: [{ id: 'fixture-user', active: true, roles: ['hr2'], bindings: [
       { kind: 'feishu', route: 'muka-hr', appId: 'fixture-app',
@@ -89,7 +89,7 @@ try {
 } finally {
   inbox?.stop();
   await inbox?.idle();
-  delete process.env.REMOTELAB_REQUEST_ACCESS_GUARD;
+  delete process.env.REMOTELAB_HR_POLICY_CONFIG;
   await refreshRuntimeHrPolicy?.();
   globalThis.fetch = originalFetch;
   await rm(root, { recursive: true, force: true });

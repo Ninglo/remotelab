@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setupHttpCodexAccount } from './fixtures/http-codex-account.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,6 +48,7 @@ child.stdout.on('data', data => { logs += data; });
 child.stderr.on('data', data => { logs += data; });
 return child;
 }
+await setupHttpCodexAccount(home);
 let server = startServer();
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitFor(fn, label, timeout = 20000) {
@@ -95,7 +97,7 @@ try {
     'the private conversation history boundary must survive a metadata read');
   const groupFeedConversation = { connector: 'feishu', sourceRouteId: 'pilot-bot',
     target: { chatId: 'pilot-group', tenantKey: 'pilot-tenant', chatType: 'group', conversationKind: 'main' } };
-  const legacyGroup = await request('POST', '/api/sessions', {
+  const legacyGroup = await connectorRequest('POST', '/api/sessions', {
     folder: home, tool: 'fake-codex', sourceId: 'feishu',
     externalTriggerId: 'feishu:main:pilot-bot:pilot-tenant:pilot-group',
     conversation: groupFeedConversation,
@@ -584,9 +586,11 @@ try {
   // Browser continuation keeps the Session context without implicitly posting to its source chat.
   const conversation = { connector: 'feishu', sourceRouteId: 'bound-bot',
     target: { chatId: 'bound-chat', threadId: 'bound-thread', rootId: 'bound-root', messageId: 'bound-root', replyInThread: true } };
-  const bound = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation });
+  assert.equal((await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation })).status, 403,
+    'a browser cannot supply an external conversation binding');
+  const bound = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation });
   for (const sourceRouteId of ['bot-left', 'bot-right']) {
-    const scoped = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex',
+    const scoped = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex',
       externalTriggerId: 'feishu:shared-legacy-key', conversation: { ...conversation, sourceRouteId },
     });
     assert.equal(scoped.status, 201);
@@ -615,7 +619,7 @@ try {
   const unauthorizedSearch = await fetch(`http://127.0.0.1:${port}/api/sessions/search?q=UniqueSearchNeedle`, { redirect: 'manual' });
   assert([401, 403].includes(unauthorizedSearch.status), 'history search requires authentication');
   assert.deepEqual(bound.body.session.conversation, conversation, 'creation must retain the optional conversation');
-  const replay = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex',
+  const replay = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex',
     conversation: { ...conversation, target: { chatId: 'bound-chat', topicId: 'bound-thread' } } });
   assert.equal(replay.body.session.id, boundId, 'topic aliases resolve one Session');
   const found = await request('POST', '/api/session-conversations/resolve', { conversation });
@@ -633,7 +637,7 @@ try {
     'browser continuation must not publish into the bound Feishu conversation');
   const currentRootDelivery = { connector: 'feishu', sourceRouteId: 'bound-bot',
     target: { chatId: 'bound-chat', chatType: 'group', messageId: 'current-root' } };
-  const continuedFromCurrentRoot = await request('POST', `/api/sessions/${boundId}/messages`, {
+  const continuedFromCurrentRoot = await connectorRequest('POST', `/api/sessions/${boundId}/messages`, {
     requestId: 'current-root-route', text: 'Keep the Session context but publish to the group root.',
     sourceDelivery: currentRootDelivery,
   });
@@ -693,12 +697,12 @@ try {
   });
   assert.equal(documentWrongTarget.status, 400, 'document admission cannot reply to a different comment');
   console.log('PASS: bound document input executes in the original Session and publishes only to its comment');
-  const crossed = await request('POST', `/api/sessions/${boundId}/messages`, {
+  const crossed = await connectorRequest('POST', `/api/sessions/${boundId}/messages`, {
     requestId: 'crossed-route', text: 'Do not move the conversation.',
     sourceDelivery: { ...conversation, sourceRouteId: 'different-bot' },
   });
   assert.equal(crossed.status, 400, 'one request cannot replace a Session conversation');
-  const crossedChat = await request('POST', `/api/sessions/${boundId}/messages`, {
+  const crossedChat = await connectorRequest('POST', `/api/sessions/${boundId}/messages`, {
     requestId: 'crossed-chat', text: 'Do not move the conversation to another chat.',
     sourceDelivery: { ...currentRootDelivery, target: { ...currentRootDelivery.target, chatId: 'different-chat' } },
   });
@@ -708,32 +712,32 @@ try {
   assert.equal(fork.body.session.conversation, undefined, 'ordinary forks do not inherit external publication');
   const archived = await request('PATCH', `/api/sessions/${boundId}`, { archived: true });
   assert.equal(archived.status, 200);
-  const resumed = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation });
+  const resumed = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation });
   assert.equal(resumed.body.session.id, boundId, 'archival does not detach conversation identity');
   const forkPayload = { folder: home, tool: 'fake-codex', conversation, replaceConversation: true, externalTriggerId: 'explicit-fork' };
-  const transferred = await request('POST', '/api/sessions', forkPayload);
+  const transferred = await connectorRequest('POST', '/api/sessions', forkPayload);
   assert.equal(transferred.status, 201);
   assert.notEqual(transferred.body.session.id, boundId);
   assert.equal((await request('GET', `/api/sessions/${boundId}`)).body.session.conversation, null,
     'fork transfer leaves a tombstone against legacy index adoption');
-  assert.equal((await request('POST', '/api/sessions', forkPayload)).body.session.id, transferred.body.session.id,
+  assert.equal((await connectorRequest('POST', '/api/sessions', forkPayload)).body.session.id, transferred.body.session.id,
     'replayed explicit fork must retain the binding');
-  const laterFork = await request('POST', '/api/sessions', { ...forkPayload, externalTriggerId: 'later-fork' });
+  const laterFork = await connectorRequest('POST', '/api/sessions', { ...forkPayload, externalTriggerId: 'later-fork' });
   assert.notEqual(laterFork.body.session.id, transferred.body.session.id);
-  assert.equal((await request('POST', '/api/sessions', forkPayload)).body.session.id, transferred.body.session.id,
+  assert.equal((await connectorRequest('POST', '/api/sessions', forkPayload)).body.session.id, transferred.body.session.id,
     'replaying the previous fork retains its original Session identity');
   assert.equal((await request('POST', '/api/session-conversations/resolve', { conversation })).body.sessionId, laterFork.body.session.id,
     'an old fork replay cannot take the topic back from the newer fork');
-  assert.equal((await request('PATCH', `/api/sessions/${boundId}`, { conversation })).status, 400,
+  assert.equal((await connectorRequest('PATCH', `/api/sessions/${boundId}`, { conversation })).status, 400,
     'two Sessions cannot own the same topic');
-  const unbound = await request('PATCH', `/api/sessions/${boundId}`, { conversation: null });
+  const unbound = await connectorRequest('PATCH', `/api/sessions/${boundId}`, { conversation: null });
   assert.equal(unbound.status, 200);
   assert.equal(unbound.body.session.conversation, null);
   console.log('PASS: Session binding, alias reuse, browser reply, route isolation, archive and fork boundaries');
   const newTopic = { connector: 'feishu', sourceRouteId: 'new-topic-bot', target: { chatId: 'new-topic-chat' } };
-  const published = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation: newTopic });
+  const published = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation: newTopic });
   const publishedId = published.body.session.id;
-  await request('POST', `/api/sessions/${publishedId}/messages`, {
+  await connectorRequest('POST', `/api/sessions/${publishedId}/messages`, {
     requestId: 'new-topic-input', text: 'Publish into a new topic.', sourceDelivery: newTopic,
   });
   const rootClaim = await waitFor(async () => {
@@ -748,7 +752,7 @@ try {
   const publishedSession = (await request('GET', `/api/sessions/${publishedId}`)).body.session;
   assert.equal(publishedSession.conversation.target.rootId, 'published-root', 'send receipt completes Session binding');
   assert.equal(publishedSession.conversation.target.threadId, 'published-thread');
-  await request('POST', `/api/sessions/${publishedId}/messages`, {
+  await connectorRequest('POST', `/api/sessions/${publishedId}/messages`, {
     requestId: 'new-topic-followup', text: 'Continue in the original topic.', sourceDelivery: newTopic,
   });
   const contentClaim = await waitFor(async () => {
@@ -757,7 +761,7 @@ try {
   }, 'reply after topic creation');
   assert.equal(contentClaim.delivery.target.rootId, 'published-root', 'pending output follows the new root without creating another topic');
   assert.equal(contentClaim.delivery.target.replyInThread, true);
-  const secondTopic = await request('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation: newTopic });
+  const secondTopic = await connectorRequest('POST', '/api/sessions', { folder: home, tool: 'fake-codex', conversation: newTopic });
   assert.notEqual(secondTopic.body.session.id, publishedId, 'a group destination creates a new Session on the next occurrence');
   // Restart with the same instance state, with a pending send and no connector-local index.
   server.kill('SIGTERM');
@@ -778,7 +782,7 @@ try {
   }, { chatId: 'new-topic-chat', threadId: 'published-thread', messageId: 'new-human-reply' });
   assert.equal(withoutLocalIndex.sessionId, publishedId, 'Feishu continuation resolves the core binding without a connector-local index');
   const replacement = { ...newTopic, target: { chatId: 'new-topic-chat', rootId: 'other-root', replyInThread: true } };
-  assert.equal((await request('PATCH', `/api/sessions/${publishedId}`, { conversation: replacement })).status, 200);
+  assert.equal((await connectorRequest('PATCH', `/api/sessions/${publishedId}`, { conversation: replacement })).status, 200);
   assert.equal((await request('POST', `/api/source-deliveries/${contentClaim.delivery.id}/complete`, {
     leaseId: contentClaim.leaseId, messageId: 'old-reply', threadId: 'old-thread',
   })).status, 200);
@@ -805,7 +809,7 @@ try {
       for (const [key, value] of Object.entries(payload)) body.set(key, typeof value === 'object' ? JSON.stringify(value) : value);
       body.append('attachments', new Blob(['fixture input attachment'], { type: 'text/plain' }), 'fixture.txt');
     }
-    const submitted = await request('POST', `/api/sessions/${sessionId}/messages`, body);
+    const submitted = await connectorRequest('POST', `/api/sessions/${sessionId}/messages`, body);
     assert.equal(submitted.status, 202);
     const key = createHash('sha256').update(JSON.stringify([sessionId, requestId])).digest('hex').slice(0, 24);
     const record = JSON.parse(await readFile(join(config, 'requests/active', `${key}.json`), 'utf8'));
@@ -819,7 +823,7 @@ try {
     assert.deepEqual(delivery.target, sourceDelivery.target);
     assert.equal(delivery.state, 'pending');
     if (encoding === 'json') {
-      const repeated = await request('POST', `/api/sessions/${sessionId}/messages`, payload);
+      const repeated = await connectorRequest('POST', `/api/sessions/${sessionId}/messages`, payload);
       assert.equal(repeated.status, 200);
       assert.equal(repeated.body.duplicate, true);
       assert.equal(repeated.body.run.id, submitted.body.run.id);
@@ -829,7 +833,7 @@ try {
   assert.equal(emailSession.status, 201);
   const emailSessionId = emailSession.body.session.id;
   for (const requestId of ['', 'invalid-route']) {
-    const invalid = await request('POST', `/api/sessions/${emailSessionId}/messages`, {
+    const invalid = await connectorRequest('POST', `/api/sessions/${emailSessionId}/messages`, {
       ...(requestId ? { requestId } : {}), text: 'Do not execute without the requested route.',
       sourceDelivery: { connector: 'wechat', target: { chatId: 'missing-account-and-peer' } },
     });
@@ -838,7 +842,7 @@ try {
   }
   const admitted = [];
   for (const suffix of ['first', 'follow-up']) {
-    const result = await request('POST', `/api/sessions/${emailSessionId}/messages`, {
+    const result = await connectorRequest('POST', `/api/sessions/${emailSessionId}/messages`, {
       requestId: `email-${suffix}`, text: `Reply to ${suffix}.`, tool: 'fake-codex', model: 'fake-model',
       sourceDelivery: { connector: 'email', sourceRouteId: 'queued-mailbox', target: {
         to: 'fixture@example.test', subject: 'Re: queued fixture', threadId: '<thread@example.test>',

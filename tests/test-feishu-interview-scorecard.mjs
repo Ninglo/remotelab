@@ -7,7 +7,7 @@ const root=await mkdtemp(join(tmpdir(),'native-scorecard-'));setIsolatedTestHome
 try {
  const policy={schema:1,version:'fixture',roles:{interviewer:{'candidate.read':'assigned','feedback.write':'participated'}},subjects:[{id:'interviewer',active:true,roles:['interviewer'],bindings:[{kind:'feishu',route:'muka-hr',appId:'app',tenant:'tenant',openId:'ou_fixture'}]}]};
  const policyPath=join(root,'policy.json'),guard=join(root,'guard.json');
- await writeFile(policyPath,JSON.stringify(policy));await writeFile(guard,JSON.stringify({hrPolicyPath:policyPath,hrInstance:'hr'}));process.env.REMOTELAB_REQUEST_ACCESS_GUARD=guard;
+ await writeFile(policyPath,JSON.stringify(policy));await writeFile(guard,JSON.stringify({hrPolicyPath:policyPath,hrInstance:'hr'}));process.env.REMOTELAB_HR_POLICY_CONFIG=guard;
  const {scorecardSummary,acceptInterviewScorecard,processInterviewScorecard,repaintInterviewScorecards}=await import('../connectors/feishu/interview-scorecard.mjs');
  const {refreshRuntimeHrPolicy}=await import('../lib/hr-policy.mjs');
  const {requireFullFeishuAccess}=await import('../connectors/feishu/restricted-access.mjs');

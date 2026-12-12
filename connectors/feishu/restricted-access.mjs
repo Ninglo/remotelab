@@ -152,25 +152,18 @@ function resolvedQuery(result, original) {
 }
 
 // Full-HR attachment intake is optional; unrelated work stays with the agent.
-export async function queryHrRecruiting(policy, summary, {sourceRouteId, readOnly = false,
+export async function queryHrRecruiting(policy, summary, {readOnly = false,
   workflowImpl = executeRecruitingWorkflow} = {}) {
   if (policy.roles.hrPolicy && !authorizeHr(runtimeHrPolicy().policy, feishuHrActor(policy, summary), 'candidate.write')) return null;
   if (feishuAccessRole(policy, summary) !== 'hr' || !policy.roles.hrRecruitingWorkflow
       || !policy.roles.recruitingWorkflowCommand || !['p2p','private'].includes(summary.chatType)
       || summary.eventType !== 'im.message.receive_v1' || !['text','post','file','image'].includes(summary.messageType)
       || (summary.messageText?.length || 0) > 4000) return null;
-  const { evaluateRequestAccess } = await import('../../chat/request-access-guard.mjs');
-  const denied = await evaluateRequestAccess({sessionId: 'recruiting:' + summary.chatId,
-    text: summary.messageText, options: {requestId:'feishu:' + summary.messageId,
-      feishuConnectorAuthenticated:true, usageSurface:'feishu-hr-recruiting',
-      sourceContext:{connector:'feishu',sourceRouteId,tenantKey:summary.tenantKey,
-        messageId:summary.messageId,chatType:summary.chatType,sender:summary.sender}}});
-  if (denied?.blocked) return denied.reply;
   const result = await workflowImpl(policy.roles.recruitingWorkflowCommand, summary, {readOnly});
   return result.handled ? result.text : null;
 }
 
-export async function queryRestrictedInterview(policy, summary, { fetchImpl = fetch, now = Date.now, store, sourceRouteId, readOnly = false, workflowImpl = executeRecruitingWorkflow } = {}) {
+export async function queryRestrictedInterview(policy, summary, { fetchImpl = fetch, now = Date.now, store, readOnly = false, workflowImpl = executeRecruitingWorkflow } = {}) {
   const role = feishuAccessRole(policy, summary);
   if (!['interviewer', 'recruiting_intern'].includes(role)) throw new Error('Restricted recruiting identity required');
   if (!['p2p', 'private'].includes(summary.chatType) || summary.eventType !== 'im.message.receive_v1') {
@@ -180,13 +173,6 @@ export async function queryRestrictedInterview(policy, summary, { fetchImpl = fe
   // wording never enters the general executor or grants object access.
   if (!['text', 'post'].includes(summary.messageType)
       && !(role === 'recruiting_intern' && ['file','image'].includes(summary.messageType) && policy.roles.recruitingWorkflowCommand)) return null;
-  const { evaluateRequestAccess } = await import('../../chat/request-access-guard.mjs');
-  const denied = await evaluateRequestAccess({ sessionId: 'interviewer:' + summary.chatId,
-    text: summary.messageText, options: { requestId: 'feishu:' + summary.messageId,
-      restrictedRecruiting: role === 'recruiting_intern', feishuConnectorAuthenticated: true, usageSurface: 'feishu-restricted-interview',
-      sourceContext: { connector: 'feishu', sourceRouteId,
-        tenantKey: summary.tenantKey, messageId: summary.messageId, chatType: summary.chatType, sender: summary.sender } } });
-  if (denied?.blocked) return denied.reply;
   const actor = feishuHrActor(policy, summary);
   if (policy.roles.hrPolicy && role === 'recruiting_intern') {
     const catalogOnly = !actor?.userId && !actor?.roles.includes('interviewer');

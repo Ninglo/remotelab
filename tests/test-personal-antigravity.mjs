@@ -152,12 +152,8 @@ try {
   assert.equal(source.seq, 2);
   assert.equal((await call('b', source.eventPath)).status, 403);
   const question = 'orchid-bridge 项目之前是怎么决定的？';
-  const policyPath = join(home, 'reference-guard.json');
-  await writeFile(policyPath, JSON.stringify({ version: 2, policyId: 'fixture', allowPairs: [],
-    rules: [{ id: 'fixture-confidential', category: 'protected', all: ['confidential-marker'] }] }));
-  process.env.REMOTELAB_REQUEST_ACCESS_GUARD = policyPath;
   await appendEvents(oldA, [{ type: 'message', role: 'assistant', phase: 'final_answer',
-    content: 'orchid-bridge confidential-marker synthetic restricted history' }]);
+    content: 'orchid-bridge 周复盘与 .bashrc' }]);
   const tokenA = await enroll('a', true, [
     'gemini-neon-medium\tGemini Neon (Medium)',
     'gemini-neon-high\tGemini Neon (High)',
@@ -273,7 +269,8 @@ try {
     assert.match(history, new RegExp(oldA));
     assert.match(history, new RegExp(oldGemini));
     assert.ok(!history.includes(question), 'the current request is excluded from history');
-    assert.doesNotMatch(history, /hidden-context|provisional content|hidden tool output|other-person|confidential-marker/);
+    assert.doesNotMatch(history, /hidden-context|provisional content|hidden tool output|other-person/);
+    assert.match(history, /周复盘与 \.bashrc/);
     assert.deepEqual((await toolSearch('project-memory')).references.map(item => item.excerpt), ['orchid-bridge approved decision']);
     const summary = JSON.stringify(await toolSearch('work-summary'));
     assert.match(summary, /orchid-bridge migration summary/);

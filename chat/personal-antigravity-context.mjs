@@ -2,7 +2,6 @@ import { buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import { findIdentity, getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { personalWorkspace } from './feishu-personal-workspace.mjs';
-import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { canReferenceOwnSession } from './session-access.mjs';
 import { rankIndexReferences, searchSessionLogs } from './session-log-search.mjs';
 import { findSessionMeta, loadSessionsMeta } from './session-meta-store.mjs';
@@ -36,10 +35,9 @@ export async function createPersonalAntigravityContextLookup(record, signal) {
 
   return async (kind, query) => {
     if (!await canReadDestination()) return { references: [], incomplete: true };
-    const allowContent = await loadReferenceContentFilter();
     const search = kind === 'history'
       ? searchSessionLogs(query, { authSession: actor, scope: 'personal-context', sessionId: record.sessionId,
-        excludeRequestId: record.requestId, allowContent })
+        excludeRequestId: record.requestId })
       : personalWorkspace.referenceSources(actor, kind);
     const result = await search;
     const sessions = await loadSessionsMeta();
@@ -60,7 +58,7 @@ export async function createPersonalAntigravityContextLookup(record, signal) {
           excerpt: ref.excerpt || `SG Codex 会话（账号 ${ref.account}），原文在 SG 用 ${ref.resume} 打开。`,
         }))).slice(0, 4)
       : rankIndexReferences(result.records.filter(source => allowedSessions.has(source.sourceSessionId)),
-        query, { allowContent, limit: 4 }).map(({ title, url, excerpt }) => ({ kind, title, url, excerpt }));
+        query, { limit: 4 }).map(({ title, url, excerpt }) => ({ kind, title, url, excerpt }));
     return { references, incomplete: Boolean(result.incomplete) };
   };
 }

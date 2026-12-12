@@ -53,7 +53,7 @@ try {
   const file=join(root,'policy.json'),guard=join(root,'guard.json');
   await writeFile(file,JSON.stringify(policy));
   await writeFile(guard,JSON.stringify({hrPolicyPath:file,hrInstance:'hr',hrRestrictedRuntime:true,hrEnforceAfter:'2026-01-01T00:00:00Z'}));
-  process.env.REMOTELAB_REQUEST_ACCESS_GUARD=guard;await refreshRuntimeHrPolicy();
+  process.env.REMOTELAB_HR_POLICY_CONFIG=guard;await refreshRuntimeHrPolicy();
   const browser={authKind:'password',personId:'shared',identityId:'shared-web'};
   const admin={administratorPersonIds:['shared']};
   assert.equal(hrBrowserRestricted(browser),true);
@@ -74,4 +74,4 @@ try {
     assert.equal(hrBrowserRestricted({authKind:'password',personId:'owner',identityId:'owner-web'}),true);
   } finally {globalThis.fetch=originalFetch;}
   console.log('PASS: identity, owner separation, role scopes, assignment, shared history, management attribution, registry failure and revocation');
-} finally {delete process.env.REMOTELAB_REQUEST_ACCESS_GUARD;await refreshRuntimeHrPolicy();await rm(root,{recursive:true,force:true});}
+} finally {delete process.env.REMOTELAB_HR_POLICY_CONFIG;await refreshRuntimeHrPolicy();await rm(root,{recursive:true,force:true});}

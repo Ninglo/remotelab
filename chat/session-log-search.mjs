@@ -13,7 +13,6 @@ import { getLangSmithCaseStatus, readLangSmithCaseConfig } from '../lib/langsmit
 import { loadSessionsMeta } from './session-meta-store.mjs';
 import { sessionReferenceOwner, sgCodexReferences } from './sg-codex-references.mjs';
 import { feishuSearchGroup, sameSearchGroup, searchSgCodexContent } from './sg-codex-content-search.mjs';
-import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { requests } from './requests.mjs';
 
 const VERSION = 3;
@@ -40,7 +39,7 @@ function referenceExcerpt(content, tokens, limit) {
   return `${start ? '…' : ''}${content.slice(start, start + limit)}${content.length > start + limit ? '…' : ''}`;
 }
 
-export function rankIndexReferences(sources, query, { allowContent = () => true, limit = 9 } = {}) {
+export function rankIndexReferences(sources, query, { limit = 9 } = {}) {
   const tokens = [...new Set(terms(query, { query: true }))].slice(0, 128);
   const tokenSet = new Set(tokens);
   return sources.map(({ title, excerpt, ...source }) => {
@@ -48,7 +47,7 @@ export function rankIndexReferences(sources, query, { allowContent = () => true,
     const titleHits = matchingTerms(title, tokenSet).size;
     const bodyHits = matchingTerms(text, tokenSet).size;
     return { ...source, title, score: titleHits * 3 + bodyHits, text };
-  }).filter(source => source.score && source.text && allowContent(source.title + '\n' + source.text))
+  }).filter(source => source.score && source.text)
     .sort((a, b) => b.score - a.score).slice(0, limit).map(({ score, text, ...source }) => ({ ...source, excerpt: referenceExcerpt(text, tokens, 1000) }));
 }
 
@@ -235,7 +234,7 @@ export function createSessionLogSearch({
   }
 
   return async function search(query, { scope = 'all', sessionId = '', authSession = null,
-    excludeRequestId, allowContent = () => true, sourceSessionId = '', sourceRequestId = '' } = {}) {
+    excludeRequestId, sourceSessionId = '', sourceRequestId = '' } = {}) {
     const text = String(query || '').trim();
     if (!text || text.length > 1000) {
       const error = new Error('Search query must contain 1–1000 characters');
@@ -264,16 +263,9 @@ export function createSessionLogSearch({
     if (scope === 'group' && (!group || (sessionId && sessionId !== sourceSessionId))) {
       throw Object.assign(new Error('Group history search requires the originating Feishu group runtime'), { statusCode: 403 });
     }
-    let groupFilter;
-    let groupFilterFailed = false;
-    if (group) {
-      try { groupFilter = await loadReferenceContentFilter(); }
-      catch { groupFilterFailed = true; groupFilter = () => false; }
-    }
     let selected = all.filter(session => /^[0-9a-f]{32}$/.test(session.id)
       && (!session.internalRole?.trim() || session.internalRole.trim() === 'scheduled_execution'));
-    if (group) selected = selected.filter(session => sameSearchGroup(group, feishuSearchGroup(session))
-      && groupFilter((session.name || '') + '\n' + (session.description || '')));
+    if (group) selected = selected.filter(session => sameSearchGroup(group, feishuSearchGroup(session)));
     const ids = new Set(listed.map(session => session.id));
     for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
     if (scope === 'private-chat') {
@@ -311,7 +303,7 @@ export function createSessionLogSearch({
       selected = selected.filter(sessionAccessFilter(webRuntimeOwner, document));
     }
     const contentGroup = !companyTenant || feishuMember ? group : null;
-    const codex = codexContent({ principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory, allowContent,
+    const codex = codexContent({ principal: codexPrincipal, group: contentGroup, global: ownBrowserHistory,
       companyReader: Boolean(directMember || runtimeMember || (privateSource && feishuMember)), personalOnly: personalContext,
       match: row => {
         const titleHits = matchingTerms(row.title, tokenSet).size;
@@ -331,7 +323,6 @@ export function createSessionLogSearch({
         } };
       } }).catch(() => ({ rows: [], incomplete: true, available: true }));
     let { docs, incomplete } = await refresh(selected, tokenSet, !global);
-    incomplete ||= groupFilterFailed;
     const averageLength = docs.reduce((sum, doc) => sum + doc.length, 0) / Math.max(1, docs.length) || 1;
     const idf = new Map(tokens.map(token => {
       const count = docs.filter(doc => doc.title.has(token) || doc.summary.has(token) || doc.body.has(token)).length;
@@ -371,10 +362,8 @@ export function createSessionLogSearch({
           try {
             const message = await readMessage(session.id, seq);
             if (!message) { incomplete = true; return null; }
-            if (group && !groupFilter((session.name || '') + '\n' + message.content)) return null;
             if (personalContext && (!message.final || !message.content
-                || (excludeRequestId && session.id === sessionId && message.requestId === excludeRequestId)
-                || !allowContent((session.name || '') + '\n' + message.content))) return null;
+                || (excludeRequestId && session.id === sessionId && message.requestId === excludeRequestId))) return null;
             const excerpt = referenceExcerpt(message.content, tokens, 480);
             return { seq, role: message.role, timestamp: message.timestamp, excerpt,
               eventPath: `/api/sessions/${session.id}/events?filter=all&afterSeq=${seq - 1}&limit=1` };

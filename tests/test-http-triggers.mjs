@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setupHttpCodexAccount } from './fixtures/http-codex-account.mjs';
 import assert from 'assert/strict';
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -33,7 +34,7 @@ async function waitFor(predicate, description, timeoutMs = 10000, intervalMs = 1
   throw new Error(`Timed out: ${description}`);
 }
 
-function request(port, method, path, body = null) {
+function request(port, method, path, body = null, asConnector = false) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -42,7 +43,7 @@ function request(port, method, path, body = null) {
         path,
         method,
         headers: {
-          Cookie: cookie,
+          Cookie: asConnector ? 'session_token=connector' : cookie,
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
       },
@@ -78,6 +79,7 @@ function setupTempHome() {
   writeFileSync(
     join(configDir, 'auth-sessions.json'),
     JSON.stringify({
+      connector: { expiry: Date.now() + 3600000, role: 'owner', authKind: 'service' },
       'test-session': { expiry: Date.now() + 60 * 60 * 1000, role: 'owner' },
     }, null, 2),
     'utf8',
@@ -131,6 +133,9 @@ setTimeout(() => {
     'utf8',
   );
   chmodSync(join(localBin, 'fake-codex'), 0o755);
+  // A stale deployment setting must not intercept scheduled or interactive text.
+  writeFileSync(join(home, 'obsolete.json'), JSON.stringify({ version: 1, policyId: 'obsolete', allowPairs: [],
+    rules: [{ category: 'protected', all: ['复盘'] }] }));
   return { home };
 }
 
@@ -145,6 +150,8 @@ async function startServer({ home, port }) {
       SECURE_COOKIES: '0',
       REMOTELAB_PUBLIC_BASE_URL: 'https://fixture.example.test',
       FAKE_CODEX_DELAY_MS: '300',
+      PATH: [join(home, '.local/bin'), dirname(process.execPath), process.env.PATH].join(':'),
+      REMOTELAB_REQUEST_ACCESS_GUARD: join(home, 'obsolete.json'),
       REMOTELAB_TRIGGER_POLL_MS: '50',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -204,7 +211,7 @@ async function createSession(port, {
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(sourceContext ? { sourceContext } : {}),
-  });
+  }, Boolean(sourceContext));
   assert.equal(res.status, 201, 'create session should succeed');
   return res.json.session;
 }
@@ -226,6 +233,7 @@ async function getEvents(port, sessionId) {
 
 async function main() {
   const { home } = setupTempHome();
+  await setupHttpCodexAccount(home);
   const port = await availablePort();
   let server = await startServer({ home, port });
 
@@ -236,7 +244,7 @@ async function main() {
       sessionId: session.id,
       title: 'Morning check-in',
       scheduledAt: new Date(Date.now() + 200).toISOString(),
-      text: 'Please give me a short morning check-in and one next step.',
+      text: '每天 9 点做主线 O 复盘，盘点工作和 .bashrc。',
       tool: 'fake-codex',
       model: 'fake-model',
       effort: 'low',
@@ -274,7 +282,7 @@ async function main() {
     );
 
     const run = await waitForRunTerminal(port, deliveredTrigger.runId);
-    assert.equal(run.state, 'completed', 'triggered run should complete');
+    assert.equal(run.state, 'completed', 'triggered run should complete: ' + run.failureReason);
 
     await sleep(300);
     const sourceEvents = await getEvents(port, session.id);
@@ -302,7 +310,7 @@ async function main() {
       const response = await request(port, 'POST', '/api/triggers', {
         sessionId: session.id, title: 'Conversation execution', conversation: binding,
         scheduledAt: new Date(Date.now() + 200).toISOString(), text: 'Publish the scheduled reply.', tool: 'fake-codex',
-      });
+      }, true);
       assert.equal(response.status, 201);
       assert.equal(response.json.trigger.model, 'fake-model', 'an explicit Harness should resolve its matching model');
       assert.equal(response.json.trigger.effort, 'low', 'an explicit Harness should resolve its matching effort');
@@ -329,9 +337,9 @@ async function main() {
     const boundSession = (await request(port, 'GET', `/api/sessions/${firstOccurrence.executionSessionId}`)).json.session;
     assert.equal(boundSession.conversation.target.rootId, 'scheduled-root');
     const humanFollowUp = await request(port, 'POST', `/api/sessions/${boundSession.id}/messages`, {
-      text: 'Explain the report.', requestId: 'human-report-follow-up', tool: 'fake-codex', model: 'fake-model', effort: 'low',
+      text: '请做周复盘，说明 .bashrc 的变更。', requestId: 'human-report-follow-up', tool: 'fake-codex', model: 'fake-model', effort: 'low',
       sourceDelivery: boundSession.conversation,
-    });
+    }, true);
     assert.equal(humanFollowUp.status, 202);
     await waitForRunTerminal(port, humanFollowUp.json.run.id);
     const humanReply = await waitFor(async () => {
@@ -603,6 +611,11 @@ async function main() {
     const { canonicalJson } = await import('../lib/durable-records.mjs');
     const store = createRequestStore(join(home, '.config', 'remotelab', 'requests'));
     const accepted = await store.byRequest(deliveredTrigger.executionSessionId, trigger.requestId);
+    const attribution = accepted.options.automationAttribution;
+    assert.equal(attribution.triggerId, trigger.id);
+    assert.equal(attribution.identityVerified, true);
+    assert.equal(attribution.sourceSessionId, session.id);
+    assert.ok(attribution.identityId && attribution.personId);
     await store.mutate(accepted.key, current => {
       const options = { ...current.options, queueIfBusy: false, requireIdle: true,
         sourceDelivery: { connector: 'feishu', sourceRouteId: 'legacy-bot', target: { chatId: 'legacy-group' } } };

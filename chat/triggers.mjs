@@ -897,7 +897,9 @@ async function admitAndMarkTriggerDelivered(trigger, session) {
     });
 
     const deliveredAt = nowIso();
-    const accessDenied = outcome.accessDenied === true || Boolean(accepted?.options?.accessGuard?.category);
+    // Older releases could settle a refusal as a completed reply before saving
+    // the trigger acknowledgement. Preserve that historical failure on replay.
+    const accessDenied = Boolean(accepted?.options?.accessGuard?.category);
     const next = {
       ...current,
       status: accessDenied ? TRIGGER_STATUS_FAILED : TRIGGER_STATUS_DELIVERED,

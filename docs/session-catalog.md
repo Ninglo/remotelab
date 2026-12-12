@@ -32,7 +32,7 @@ Web 首屏只拉未归档会话；打开归档视图才加载归档条目。`wit
 
 ### SG Codex 标题目录的可见性
 
-`sg-codex:<绑定>:<thread id>` 是旧标题目录，只给绑定本人看。绑定来自 root 所有的 `/var/lib/sg-codex-directory/bindings.json`，可用 `REMOTELAB_SG_CODEX_BINDINGS` 配置。私人历史检索与个人上下文可返回兼容的 `codexReferences`，包括标题、时间、账号和续聊命令。HR 受限运行时、HR guard 命中的标题和未绑定账号均排除，撤销绑定后立即停止该引用。
+`sg-codex:<绑定>:<thread id>` 是旧标题目录，只给绑定本人看。绑定来自 root 所有的 `/var/lib/sg-codex-directory/bindings.json`，可用 `REMOTELAB_SG_CODEX_BINDINGS` 配置。私人历史检索与个人上下文可返回兼容的 `codexReferences`，包括标题、时间、账号和续聊命令。受限运行时与未绑定账号沿用原有排除规则，标题按本人绑定返回，撤销绑定后立即停止该引用。
 
 SG Index 的 Claude／Codex 正文查询使用独立快照和[公司范围规则](platform-skills/sg-codex-content.md)。Web、飞书与群话题的查询边界见该文档。
 

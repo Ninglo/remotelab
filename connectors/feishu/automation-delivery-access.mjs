@@ -14,7 +14,7 @@ export function isScheduledReportDelivery(delivery) {
 // A scheduled Request has no authenticated Feishu inbound message. Authorize
 // its saved output from the scheduler's exact grant, never a fabricated sender.
 export async function authorizeAutomationDelivery(runtime, delivery) {
-  const configPath = process.env.REMOTELAB_REQUEST_ACCESS_GUARD;
+  const configPath = process.env.REMOTELAB_HR_POLICY_CONFIG;
   if (!configPath || !isScheduledReportDelivery(delivery) || !isFinalAnswerDelivery(delivery)
       || delivery.attachment || typeof delivery.text !== 'string' || !delivery.text.trim()
       || delivery.processingState || delivery.memoryReview || delivery.automationControl

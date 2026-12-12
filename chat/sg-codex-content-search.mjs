@@ -4,9 +4,8 @@ import { routingPilotCardScope } from '../lib/group-routing-pilot.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import {
   boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readSgCodexBindings,
-  SG_CODEX_COMPANY_TENANT, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, SG_CODEX_PROJECTION_VERSION,
+  SG_CODEX_COMPANY_TENANT, SG_CODEX_CONTENT_DIR, SG_CODEX_PROJECTION_VERSION,
 } from '../lib/sg-codex-content-store.mjs';
-import { loadReferenceContentFilter } from './request-access-guard.mjs';
 import { hrBrowserRestricted, isSessionAdministrator } from './session-access.mjs';
 import { monitoringIm } from './monitoring-alert-message.mjs';
 
@@ -37,13 +36,12 @@ async function internalFeishuGroup(group) {
 
 export function createSgCodexContentSearch({
   root = SG_CODEX_CONTENT_DIR, loadBindings = readSgCodexBindings,
-  loadFilter = () => loadReferenceContentFilter(process.env.REMOTELAB_REQUEST_ACCESS_GUARD || SG_CODEX_GUARD_FILE),
   registeredGroup = routingPilotCardScope,
   internalGroup = internalFeishuGroup, companySharing = Boolean(SG_CODEX_COMPANY_TENANT),
   restrictedRuntime = () => runtimeHrPolicy()?.restrictedRuntime,
 } = {}) {
   return async function searchCodex({ principal, global = false, group, companyReader = false, personalOnly = false,
-    allowContent, match, limit = 5 }) {
+    match, limit = 5 }) {
     const response = { rows: [], incomplete: false, available: false };
     const ownerOnly = companySharing && personalOnly;
     if (restrictedRuntime() || hrBrowserRestricted(principal)
@@ -67,7 +65,6 @@ export function createSgCodexContentSearch({
       if (companySharing && state.projectionVersion !== SG_CODEX_PROJECTION_VERSION)
         return { ...response, incomplete: true };
       const accounts = await loadBindings();
-      const referenceAllowed = await loadFilter();
       const isOwner = binding => principal?.personId === binding.personId;
       const canReadCodex = !companySharing && global && principal?.authKind !== 'service'
         && isSessionAdministrator(principal, getAuthReadSnapshot());
@@ -101,9 +98,6 @@ export function createSgCodexContentSearch({
             response.incomplete ||= !row.complete;
             const hit = match(row);
             if (!hit) continue;
-            if (!referenceAllowed(row.title + '\n' + row.cwd) || !allowContent(row.title + '\n' + row.cwd)
-                || row.segments.some(segment => !referenceAllowed(row.title + '\n' + segment.text)
-                  || !allowContent(row.title + '\n' + segment.text))) continue;
             best.push({ ...job, ...hit });
             best.sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt)
               || a.account.localeCompare(b.account) || a.id.localeCompare(b.id));

@@ -316,17 +316,32 @@
           ]
         },
         {
-          "id": "request-access-guard",
-          "name": "模型前资料与操作访问检查",
-          "purpose": "按已核验身份、明确索取的资料和操作授权，在模型启动前拒绝受限请求；普通维护与防护讨论可继续处理。",
-          "entry": "Core 与连接器通过 REMOTELAB_REQUEST_ACCESS_GUARD 加载实例私有策略。",
-          "condition": "v2 只继承明确延续的同一目标，权限变更另核精确授权；不是任意 shell、历史或外部副本的完整隔离。观察器暂停时不恢复通知或补发。",
-          "example": "用合成数据验证普通配置维护可通过、未授权资料读取被拒绝、无关话题不继承旧判定。",
+          "id": "hr-business-access",
+          "name": "HR 业务角色与授权",
+          "purpose": "从业务服务读取现行角色与资源范围，并按版本核对变更。",
+          "entry": "remotelab hr-access show",
+          "condition": "部署须配置业务服务，服务根据真实身份核对操作权限。",
+          "example": "查看当前业务角色和来源，核对面试官分配的候选人范围。",
+          "sourceRevision": "524b75ecf7cf2032b7e5b76d0b1d93063388d2aa",
           "sources": [
-            "docs/request-access-guard.md",
-            "chat/request-access-guard.mjs",
-            "chat/access-intent.mjs",
-            "lib/hr-access-authorization.mjs"
+            "docs/platform-skills/hr-access.md",
+            "lib/hr-access-command.mjs",
+            "lib/hr-policy.mjs"
+          ],
+          "commands": ["hr-access"]
+        },
+        {
+          "id": "request-routing-and-access",
+          "name": "消息路由与资源访问",
+          "purpose": "核对请求身份、会话和回复目标后，将普通消息交给当前模型理解。",
+          "entry": "网页、连接器和定时任务共用 Request 入口。",
+          "condition": "文件访问由操作系统控制，飞书和业务资源使用各自的身份与权限。历史检索受会话归属和共享范围约束。",
+          "example": "定时复盘与配置维护进入正常执行流程。浏览器伪造的连接器来源会被拒绝。",
+          "sources": [
+            "docs/project-architecture.md",
+            "chat/session-manager.mjs",
+            "chat/session-access.mjs",
+            "chat/router-session-main-routes.mjs"
           ],
           "commands": []
         }
@@ -376,6 +391,7 @@
         },
         {
           "id": "server-antigravity-auth",
+          "commands": [],
           "name": "标准 Antigravity 服务器登录与飞书公共账号池",
           "purpose": "个人和多个团队 Google 账号可分别授权服务器上的 Antigravity CLI。公用账号逐个显示可用状态和 Google 返回的额度。",
           "entry": "设置 → 账号 → Google / Antigravity；个人用服务器登录，团队账号在公共账号展开 SG Antigravity · 飞书公用账号。",
@@ -411,7 +427,6 @@
             "chat/personal-antigravity.mjs",
             "chat/router-personal-antigravity.mjs",
             "chat/personal-antigravity-context.mjs",
-            "chat/request-access-guard.mjs",
             "chat/session-log-search.mjs",
             "chat/session-access.mjs",
             "chat/feishu-personal-workspace.mjs",

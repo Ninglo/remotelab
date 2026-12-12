@@ -1,12 +1,12 @@
 # SG Codex 与 claudemuka 正文同步与检索
 
-> 在 SG 的 Index 实例按指定 Git 版本上线正文同步。用生产同步任务的账号、挂载视图和 HR guard 做只读覆盖审计，按预计产物核对数据盘空间。空间足够时先回填到私有目录，再切换正文快照、更新同步任务并发布 Index。用非原作者的公司成员、登记群及拒绝用例验收。
+> 在 SG 的 Index 实例按指定 Git 版本上线正文同步。用生产同步任务的账号与挂载视图 做只读覆盖审计，按预计产物核对数据盘空间。空间足够时先回填到私有目录，再切换正文快照、更新同步任务并发布 Index。用非原作者的公司成员、登记群及拒绝用例验收。
 
 ## Index 能看到什么
 
 - 正文来自已绑定 Index 身份的普通 SG 账号，包含新旧会话。Codex 读取 `~/.codex` 和 `~/.codex-sg` 下的 `sessions`、`archived_sessions`。Claude 读取 `~/.claudemuka/sessions/projects` 下的主会话 JSONL。辅助进程以源账号 UID 读取，跳过符号链接、硬链接及非本人文件。重复线程取最新原始文件。Codex 同时间优先归档和明文。
 - 正文只取 user 和 assistant 消息的文字。排除工具调用与输出、附件、内部事件、配置目录、凭据文件和识别为凭据的文字。Codex 标题按线程索引、会话元数据、首条用户消息的顺序取得。快照写入 `$REMOTELAB_CONFIG_DIR/sg-codex-content`，目录权限为 0700，文件权限为 0600。
-- HR 账号和工作目录排除。同步与查询使用 `REMOTELAB_REQUEST_ACCESS_GUARD`，SG 默认文件为 `/etc/remotelab/hr-access-guard-index.json`。保护判断检查完整字段和消息，先于缩短标题和命中片段。现有 guard 的长度上限继续生效。
+- 排除服务账号和 HR 工作目录。已授权来源的标题、路径和消息正文不再按业务词表筛选。升级前复核来源绑定、公司共享范围与群登记。新同步程序会按投影版本重新核对旧索引，首次运行需预留完整解析和落盘空间。
 - 单文件落盘和解压大小上限均为 512 MiB，单行 32 MiB，单线程抽取文本 16 MiB。追加时校验已消费前缀的 SHA-256，压缩文件变化时重新读取。活跃会话尾行尚未写全时保留已完成的行并报缺口。
 
 ## 谁能查
@@ -23,14 +23,13 @@ Index 设置 `REMOTELAB_SG_CODEX_COMPANY_TENANT` 后启用 SG 默认共享。登
 
    ```bash
    REMOTELAB_CONFIG_DIR=/home/index/.config/remotelab \
-   REMOTELAB_REQUEST_ACCESS_GUARD=/etc/remotelab/hr-access-guard-index.json \
    node scripts/sg-codex-content.mjs sync --all --dry-run --json
    ```
 
    用 `--account <账号>` 检查单个绑定。报告含每账号、分来源的线程数，落盘原始文件总字节数 `bytesSource`，本次成功解析数 `parsed`、复用数 `skipped`、可查询数 `indexed`、投影排除数 `excluded` 及缺口 `gaps`。 `bytesText` 是净正文，`bytesParsed` 是本次解析进入的原始字节，`bytesStored` 是预计线程 JSON 字节数。磁盘预算另加清单、块开销、暂存和回退所需空间。退出码 2 表示有缺口，1 表示初始化或执行失败。报告只含定位和统计信息。
 
-2. 在同一文件系统的 0700 暂存目录中用同一同步命令移除 `--dry-run` 后回填。验收快照和版本后，短暂停用现有 timer，等正在运行的 oneshot 完成，再切换快照并保留原目录供回退。同步继续通过已有 `sg-codex-directory-sync.timer` 与 `/usr/local/lib/sg-codex-directory/sync-sg-codex.mjs` 执行。核对 `SG_CODEX_CONTENT_RELEASE_ROOT` 指向新源码，且 `SG_CODEX_CLAUDEMUKA_ONLY=0`。已安装脚本与仓库一致时直接复用。更新 systemd 配置后先 `systemctl daemon-reload`，恢复 timer 并核验 `~/.local/state/sg-codex-directory/last-sync.json` 的 `content.accounts`。
+2. 在同一文件系统的 0700 暂存目录中用同一同步命令移除 `--dry-run` 后回填。验收快照和版本后，短暂停用现有 timer，等正在运行的 oneshot 完成，再切换快照并保留原目录供回退。同步继续通过已有 `sg-codex-directory-sync.timer` 与 `/usr/local/lib/sg-codex-directory/sync-sg-codex.mjs` 执行。核对 `SG_CODEX_CONTENT_RELEASE_ROOT` 指向新源码，且 `SG_CODEX_CLAUDEMUKA_ONLY=0`。切换源码前，同步更新已安装的目录脚本并核对外部导出程序的模块依赖，避免定时任务仍导入已删除的模块。更新 systemd 配置后先 `systemctl daemon-reload`，恢复 timer 并核验 `~/.local/state/sg-codex-directory/last-sync.json` 的 `content.accounts`。
 
-3. 仅在 SG Index 装入已确认的公司飞书租户配置，按 [服务管理规范](service-access.md) 发布和重启。验证非所有者查到两种来源的正文、内部群和话题命中，以及外部群、未登记群、无来源服务和 HR 保护内容返回零条 SG 结果。维护者可用覆盖回执和 `incomplete` 跟踪大小、解析与访问校验缺口。查询逐份检查快照及清单哈希，耗时随已授权正文量增长。
+3. 仅在 SG Index 装入已确认的公司飞书租户配置，按 [服务管理规范](service-access.md) 发布和重启。验证非所有者查到两种来源的正文、内部群和话题命中，以及外部群、未登记群、无来源服务和已排除的工作目录返回零条 SG 结果。维护者可用覆盖回执和 `incomplete` 跟踪大小、解析与访问校验缺口。查询逐份检查快照及清单哈希，耗时随已授权正文量增长。
 
 回退时还原旧 Index 版本、systemd 同步配置、正文目录和登录提示。源会话继续由 SG 用户持有。

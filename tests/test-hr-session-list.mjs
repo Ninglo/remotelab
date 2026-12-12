@@ -25,7 +25,7 @@ const policyFile = join(home, 'policy.json'), guard = join(home, 'guard.json');
 await writeFile(policyFile, JSON.stringify(policy));
 await writeFile(guard, JSON.stringify({ hrPolicyPath: policyFile, hrInstance: 'hr',
   hrRestrictedRuntime: true, hrEnforceAfter: '2026-01-01T00:00:00Z' }));
-process.env.REMOTELAB_REQUEST_ACCESS_GUARD = guard;
+process.env.REMOTELAB_HR_POLICY_CONFIG = guard;
 const records = [
   ['1', 'owner', false, '2025-12-01'], ['2', 'owner', true, '2025-12-02'],
   ['3', 'peer', false, '2025-12-03'], ['4', 'shared', false, '2025-12-04'],
@@ -91,18 +91,16 @@ try {
   async function submit(id, token = 'f'.repeat(64)) {
     const res = await fetch(base + '/api/sessions/' + '1'.repeat(32) + '/messages', {
       method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: 'Vault private', requestId: id }),
+      body: JSON.stringify({ text: 'Vault private', requestId: id, sourceDelivery: { connector: 'invalid' } }),
     });
     return { status: res.status, body: await res.json() };
   }
   try {
-    const { getRun } = await import('../chat/runs.mjs');
     for (const id of ['connector-admission-1', 'connector-admission-2']) {
       const before = reads;
       const result = await submit(id);
-      assert.equal(result.status, 202);
-      assert.equal(result.body.response.state, 'ready');
-      assert.equal(await getRun(result.body.run.id), null, 'guard still refuses before creating a model Run');
+      assert.equal(result.status, 400, 'connector route is validated before any execution');
+      assert.match(result.body.error, /sourceDelivery/);
       assert.equal(reads - before, 1, 'each service message loads current policy once, with no cross-request reuse');
     }
     const beforeUnauthenticated = reads;
@@ -115,7 +113,7 @@ try {
     assert.equal((await submit('restricted-registry-down')).status, 503);
     assert.equal(reads - beforeUnauthenticated, 2, 'restricted runtime still rejects at the authentication boundary');
   } finally { globalThis.fetch = fetchOriginal; }
-  console.log('PASS: once per service message, no model on refusal, browser refresh, and restricted runtime failure gate');
+  console.log('PASS: connector validation, browser refresh, and restricted runtime failure gate');
 } finally {
   server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   await rm(home, { recursive: true, force: true });

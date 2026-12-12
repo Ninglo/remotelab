@@ -6,14 +6,13 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { loadReferenceContentFilter } from '../chat/request-access-guard.mjs';
 import { writeDurableJson } from '../lib/durable-records.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import {
   boundSgAccount, CLAUDEMUKA_PREFIX, digest, isClaudemukaThread, MAX_ROLLOUT_BYTES, ordinarySgAccount,
   privateContentDirectory, readSgContentSnapshot, readContentState, readSgCodexBindings,
-  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_GUARD_FILE, SG_CODEX_PROJECTION_VERSION, validSgThreadId,
+  SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_PROJECTION_VERSION, validSgThreadId,
 } from '../lib/sg-codex-content-store.mjs';
 import { assignmentLease } from './sg-codex-directory/assignment-lease.mjs';
 
@@ -60,11 +59,10 @@ async function storedSnapshot(root, account, frame, prior) {
   return row?.threadId === frame.threadId ? row : null;
 }
 
-function merge(frame, result, base, account, prior, allow) {
+function merge(frame, result, base, account, prior) {
   const segments = base ? [...base.segments] : [];
   let bytesText = base ? prior.bytesText : 0;
   for (const segment of result.segments) {
-    if (!allow(segment.text)) return null;
     const text = stripHiddenBlocks(segment.text);
     if (!text) continue;
     bytesText += Buffer.byteLength(text);
@@ -76,8 +74,6 @@ function merge(frame, result, base, account, prior, allow) {
     || [...(segments.find(segment => segment.role === 'user')?.text || '')].slice(0, 80).join('');
   const title = [...stripHiddenBlocks(candidateTitle)].slice(0, 240).join('') || '未命名会话';
   const cwd = result.metadata.cwd ?? base?.cwd ?? '';
-  if (!allow(cwd + '\n' + candidateTitle)
-      || segments.some(segment => !allow(candidateTitle + '\n' + segment.text))) return null;
   const latest = [iso(result.metadata.timestamp), base ? prior.latest : ''].sort().at(-1);
   const row = { schema: 1, source: isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex', account, threadId: frame.threadId, title, cwd,
     updatedAt: latest || new Date(frame.mtimeMs).toISOString(), archived: frame.archived,
@@ -85,7 +81,7 @@ function merge(frame, result, base, account, prior, allow) {
   return { row, bytesText, latest, explicitTitle: Boolean(explicitTitle) };
 }
 
-async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, allow, policyHash, claudemukaOnly }) {
+async function collectAccount({ root, account, binding, previous, dryRun, maxBytes, home, openSource, claudemukaOnly }) {
   const report = reportFor(account);
   const files = {}, records = {};
   const child = await openSource(account, binding, home);
@@ -117,7 +113,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         const titleHash = digest(frame.indexTitle);
         let prior = previous.files[frame.path];
         if (prior?.bindingId !== binding.id || prior?.threadId !== frame.threadId || prior?.titleHash !== titleHash
-            || prior?.policyHash !== policyHash || prior?.maxBytes !== maxBytes) prior = null;
+            || prior?.projectionVersion !== SG_CODEX_PROJECTION_VERSION || prior?.maxBytes !== maxBytes) prior = null;
         if (prior?.recordHash && prior.stamp === frame.stamp) {
           const info = await lstat(snapshotFile(root, account, frame.threadId), { bigint: true }).catch(() => null);
           if (!info?.isFile() || snapshotStamp(info) !== prior.snapshotStamp) prior = null;
@@ -136,7 +132,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         const { frame: source, prior, base, titleHash, skip } = pending;
         pending = null;
         let entry = { size: source.size, mtimeMs: source.mtimeMs, inode: source.inode, stamp: source.stamp,
-          bytesConsumed: 0, threadId: source.threadId, bindingId: binding.id, titleHash, policyHash, maxBytes };
+          bytesConsumed: 0, threadId: source.threadId, bindingId: binding.id, titleHash, projectionVersion: SG_CODEX_PROJECTION_VERSION, maxBytes };
         if (frame.kind === 'skipped') {
           if (!skip) throw new Error('INVALID_SOURCE_FRAME');
           entry = prior;
@@ -149,7 +145,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
           if (frame.append && !base) throw new Error('INVALID_SOURCE_FRAME');
           report.bytesParsed += frame.bytesParsed;
           let projection;
-          try { projection = merge(source, frame, frame.append ? base : null, account, prior, allow); }
+          try { projection = merge(source, frame, frame.append ? base : null, account, prior); }
           catch (error) {
             if (error.message !== 'rollout-text-too-large') throw error;
             entry.gap = error.message;
@@ -171,8 +167,6 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
             report.parsed++;
           } else if (projection) {
             entry.restricted = true;
-          } else if (!entry.gap) {
-            entry.gap = 'reference-content-filtered';
           }
         }
         if (entry.gap) report.gaps.push({ threadId: source.threadId, reason: entry.gap });
@@ -224,15 +218,11 @@ export async function syncSgCodexContent({
   account, dryRun = false, claudemukaOnly = false, root = SG_CODEX_CONTENT_DIR, bindingsFile = SG_CODEX_BINDINGS_FILE,
   lockFile = join(bindingsFile, '..', 'assignment.lock'), loadBindings = () => readSgCodexBindings(bindingsFile),
   openSource = systemSource, homeFor = name => `/data/home/${name}`, maxBytes = MAX_ROLLOUT_BYTES,
-  guardFile = process.env.REMOTELAB_REQUEST_ACCESS_GUARD || (openSource === systemSource ? SG_CODEX_GUARD_FILE : undefined),
 } = {}) {
   if (account !== undefined && !ordinarySgAccount(account)) {
     return [{ ...reportFor('(invalid)'), gaps: [{ reason: 'account-not-bound' }] }];
   }
   async function sync() {
-    const policyHash = digest(JSON.stringify([SG_CODEX_PROJECTION_VERSION,
-      guardFile ? digest(await readFile(guardFile)) : 'unconfigured']));
-    const allow = await loadReferenceContentFilter(guardFile);
     const previous = await readContentState(root) || emptyState();
     const bindings = await loadBindings();
     const selection = account ? [account] : Object.keys(bindings).filter(name => boundSgAccount(name, bindings)).sort();
@@ -251,7 +241,7 @@ export async function syncSgCodexContent({
             if (binding.id !== known.id) throw new Error('BINDING_CHANGED');
             if (!dryRun) await privateContentDirectory(join(root, name), true);
             return collectAccount({ root, account: name, binding, previous, dryRun, maxBytes, home,
-              openSource, allow, policyHash, claudemukaOnly });
+              openSource, claudemukaOnly });
           });
         } catch {
           result.report.gaps.push({ reason: 'account-source-unavailable' });

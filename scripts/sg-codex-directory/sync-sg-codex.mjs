@@ -78,16 +78,15 @@ async function indexPeople() {
   const { canReferenceOwnSession } = await import(pathToFileURL(join(ROOT, 'chat/session-access.mjs')));
   const { getAuthReadSnapshot, findIdentity, loadAuthDocument } = await import(pathToFileURL(join(ROOT, 'lib/auth-config.mjs')));
   await loadAuthDocument({ persistMigration: false }); // read-only: never rewrite auth.json
-  const { loadReferenceContentFilter } = await import(pathToFileURL(join(ROOT, 'chat/request-access-guard.mjs')));
   const { readSessionCatalog } = await import(pathToFileURL(join(ROOT, 'lib/session-catalog.mjs')));
-  const sessions = await readSessionCatalog(CATALOG), allow = await loadReferenceContentFilter(), document = getAuthReadSnapshot();
+  const sessions = await readSessionCatalog(CATALOG), document = getAuthReadSnapshot();
   const base = (process.env.REMOTELAB_PUBLIC_BASE_URL || '').replace(/\/+$/, '');
   return {
     async ownIndexSessions(personId) {
       const person = document.people.find(p => p.id === personId);
       const actor = { personId, identityId: person?.identities?.[0]?.id };
       if (!person || !findIdentity(document, actor.identityId)) return [];
-      return sessions.filter(s => !s.archived && canReferenceOwnSession(actor, s, document) && allow(s.name || ''))
+      return sessions.filter(s => !s.archived && canReferenceOwnSession(actor, s, document))
         .map(s => ({ id: s.id, title: s.name || '未命名会话', updatedAt: s.updatedAt || s.created || null, url: `${base}/?session=${s.id}&tab=sessions` }));
     },
   };

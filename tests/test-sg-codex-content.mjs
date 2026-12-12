@@ -137,26 +137,23 @@ test('non-bound and HR accounts never launch the reader and a failed UID is visi
   assert.equal(unavailable.gaps[0].reason, 'account-source-unavailable');
 });
 
-test('protected workspace stops source parsing and the reference filter keeps protected text off disk', async t => {
+test('excluded workspace stops parsing while ordinary accounts retain text regardless of keywords', async t => {
   const f = await fixture(t);
-  const guardFile = join(f.dir, 'guard.json');
-  await writeFile(guardFile, JSON.stringify({ version: 2, policyId: 'synthetic', allowPairs: [],
-    rules: [{ id: 'synthetic-hr', category: 'protected', all: ['SYNTHETIC_RESTRICTED'] }] }));
   await writeFile(f.rollout(ids[0]), event('session_meta', { id: ids[0], cwd: '/home/hr/example' }) + 'junk after protected header\n');
   await writeFile(f.rollout(ids[1]), message('user', 'ordinary fixture'));
-  await f.run({ guardFile });
-  await appendFile(f.rollout(ids[1]), message('assistant', 'SYNTHETIC_RESTRICTED'));
-  const report = await f.run({ guardFile });
-  assert.deepEqual(report.gaps, [{ threadId: ids[1], reason: 'reference-content-filtered' }]);
-  for (const id of ids.slice(0, 2)) await assert.rejects(f.snapshot(id), { code: 'ENOENT' });
+  await f.run();
+  await appendFile(f.rollout(ids[1]), message('assistant', 'HR 配置与 .bashrc 周复盘'));
+  const report = await f.run();
+  assert.deepEqual(report.gaps, []);
+  await assert.rejects(f.snapshot(ids[0]), { code: 'ENOENT' });
+  assert.equal((await f.snapshot(ids[1])).segments.at(-1).text, 'HR 配置与 .bashrc 周复盘');
 });
 
-test('global and registered group history searches enforce shared thread, live policy and coverage', async t => {
+test('global and registered group history searches enforce shared threads, live bindings and coverage', async t => {
   const f = await fixture(t);
   const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
   const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
   const { readSgCodexBindings } = await import('../lib/sg-codex-content-store.mjs');
-  const { loadReferenceContentFilter } = await import('../chat/request-access-guard.mjs');
   const { routingPilotCardScope } = await import('../lib/group-routing-pilot.mjs');
   const group = { sourceRouteId: 'fixture-bot', tenantKey: 'fixture-tenant', chatId: 'fixture-group' };
   const groupSession = { id: 'a'.repeat(32), name: 'Fixture group', conversation: {
@@ -170,18 +167,14 @@ test('global and registered group history searches enforce shared thread, live p
   const writeBindings = (threadShares, personId = 'person-owner') => writeFile(bindingFile,
     JSON.stringify({ schema: 1, accounts: { employee: { uid: 1200, personId, threadShares } } }), { mode: 0o640 });
   await writeBindings({ [ids[0]]: [group], [ids[1]]: [group] });
-  const guardFile = join(f.dir, 'guard.json');
-  await writeFile(guardFile, JSON.stringify({ version: 2, policyId: 'synthetic', allowPairs: [],
-    rules: [{ id: 'synthetic-hr', category: 'protected', all: ['SYNTHETIC_POLICY_HIT'] }] }));
   await writeFile(f.rollout(ids[0]), event('session_meta', { id: ids[0], title: 'Shared title' })
     + message('user', 'A '.repeat(300) + ' sharedneedle ' + 'end '.repeat(200)));
   await writeFile(f.rollout(ids[1]), message('user', 'Shared candidate sharedneedle')
-    + message('assistant', 'SYNTHETIC_POLICY_HIT outside the matching segment'));
+    + message('assistant', 'HR 周复盘 outside the matching segment'));
   await writeFile(f.rollout(ids[2]), message('user', 'Unshared thread privateneedle'));
   await f.run();
   const codexContent = createSgCodexContentSearch({ root: f.root,
     loadBindings: () => readSgCodexBindings(bindingFile, { owner: process.getuid() }),
-    loadFilter: () => loadReferenceContentFilter(guardFile),
     registeredGroup: origin => routingPilotCardScope(origin, registry) });
   const search = createSessionLogSearch({ codexContent, historyDir: join(f.dir, 'history'),
     indexDir: join(f.dir, 'index'), list: async () => [groupSession, otherGroup], readCaseConfig: async () => ({}) });
@@ -189,8 +182,8 @@ test('global and registered group history searches enforce shared thread, live p
   const scoped = { scope: 'group', sourceSessionId: groupSession.id, authSession: service };
   const hit = await search('sharedneedle', scoped);
   assert.equal(hit.incomplete, false);
-  assert.deepEqual(hit.sessions.map(row => row.id), [ids[0]]);
-  const [row] = hit.sessions;
+  assert.deepEqual(hit.sessions.map(row => row.id).sort(), ids.slice(0, 2));
+  const row = hit.sessions.find(item => item.id === ids[0]);
   assert.equal(row.title, 'Shared title');
   assert.equal(row.account, 'employee');
   assert.equal(row.updatedAt, timestamp);
@@ -276,7 +269,7 @@ test('claudemuka scans historical transcripts and projects main user/assistant t
   } };
   const account = { uid: 1200, personId: 'person-owner', threadShares: { [nativeId]: [group] } };
   const codexContent = createSgCodexContentSearch({ root: f.root, loadBindings: async () => ({ employee: account }),
-    loadFilter: async () => () => true, registeredGroup: async () => true });
+    registeredGroup: async () => true });
   const search = createSessionLogSearch({ codexContent, historyDir: join(f.dir, 'history'), indexDir: join(f.dir, 'index'),
     list: async () => [groupSession], readCaseConfig: async () => ({}) });
   const q = 'bodyonlyneedle';
@@ -297,10 +290,6 @@ test('company search requires a signed-in Person or verified source and an inter
   const f = await fixture(t);
   const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
   const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
-  const { loadReferenceContentFilter } = await import('../chat/request-access-guard.mjs');
-  const guardFile = join(f.dir, 'guard.json');
-  await writeFile(guardFile, JSON.stringify({ version: 2, policyId: 'synthetic', allowPairs: [],
-    rules: [{ id: 'synthetic-hr', category: 'protected', all: ['SYNTHETIC_HR_POLICY'] }] }));
   const needle = 'bodyonlycompany';
   await writeFile(f.rollout(ids[0], true), event('session_meta', { id: ids[0], title: 'Old Codex' })
     + message('user', needle) + event('response_item', { type: 'function_call_output', output: 'tooloutputneedle' })
@@ -308,13 +297,13 @@ test('company search requires a signed-in Person or verified source and an inter
     + message('user', '<user_shell_command>tooloutputneedle</user_shell_command>'));
   await writeFile(f.rollout(ids[1]), event('session_meta', { id: ids[1], cwd: '/data/home/hr/team' })
     + message('user', 'synthetichronly'));
-  await writeFile(f.rollout(ids[2]), message('user', 'SYNTHETIC_HR_POLICY synthetichronly'));
+  await writeFile(f.rollout(ids[2]), message('user', 'HR 周复盘 ordinaryreview'));
   const project = join(f.home, '.claudemuka', 'sessions', 'projects', '-fixture');
   await mkdir(project, { recursive: true });
   await writeFile(join(project, ids[3] + '.jsonl'),
     JSON.stringify({ type: 'user', sessionId: ids[3], timestamp, cwd: '/fixture',
       message: { role: 'user', content: needle } }) + '\n');
-  await f.run({ account: undefined, guardFile });
+  await f.run({ account: undefined });
 
   const people = [{ id: 'other', identities: [{ id: 'other-identity', kind: 'web' }] }];
   const service = { authKind: 'service', personId: 'other' };
@@ -338,7 +327,7 @@ test('company search requires a signed-in Person or verified source and an inter
       sourceContext: sessions.find(session => session.id === id)?.sourceContext,
     } } : null,
     codexContent: createSgCodexContentSearch({ root: f.root, companySharing: true,
-      loadBindings: f.options.loadBindings, loadFilter: () => loadReferenceContentFilter(guardFile),
+      loadBindings: f.options.loadBindings,
       registeredGroup: async origin => origin.target.chatId !== 'e',
       internalGroup: async origin => ['b', 'c'].includes(origin.target.chatId),
       restrictedRuntime: () => restricted }),
@@ -355,6 +344,7 @@ test('company search requires a signed-in Person or verified source and an inter
     { ...from(group, 'group'), sourceRequestId: 'unknown' },
     { ...webOptions, scope: 'personal-context' }])
     assert.deepEqual(await idsFor(needle, opts), []);
+  assert.deepEqual(await idsFor('ordinaryreview', webOptions), [ids[2]]);
   for (const query of ['synthetichronly', 'tooloutputneedle', 'credential'])
     assert.deepEqual(await idsFor(query, webOptions), []);
   assert.deepEqual(await idsFor('websessionneedle', from(web, 'all')), []);

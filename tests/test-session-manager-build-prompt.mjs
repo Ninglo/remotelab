@@ -40,6 +40,22 @@ await fs.writeFile(
 
 const { buildPrompt } = await import('../chat/session-manager.mjs');
 const { appendEvent } = await import('../chat/history.mjs');
+const policyFile = path.join(tempHome, 'roles.json');
+const policyConfig = path.join(tempHome, 'business.json');
+await fs.writeFile(policyFile, JSON.stringify({ schema: 1, version: 'fixture', roles: {}, subjects: [] }));
+await fs.writeFile(policyConfig, JSON.stringify({ hrInstance: 'fixture', hrPolicyPath: policyFile }));
+const { refreshRuntimeHrPolicy } = await import('../lib/hr-policy.mjs');
+process.env.REMOTELAB_HR_POLICY_CONFIG = policyConfig;
+try {
+  assert.equal((await refreshRuntimeHrPolicy()).policy.version, 'fixture');
+  const text = '周复盘，检查 .bashrc 和每日 9 点主线 O 复盘';
+  const prompt = await buildPrompt('ordinary-request', { id: 'ordinary-request' }, text, null, 'codex');
+  assert.ok(prompt.includes(text));
+  assert.doesNotMatch(prompt, /当前请求者未取得当麻|本次请求的服务端 HR 权限/);
+} finally {
+  delete process.env.REMOTELAB_HR_POLICY_CONFIG;
+  await refreshRuntimeHrPolicy();
+}
 await appendEvent('existing-workboard', { type: 'message', role: 'assistant', source: 'workboard_checklist', runId: 'old-run',
   content: '目标：原任务\n[ ] 交付 — 可读\n[ ] 验收 — 可查', workboard: {
     taskId: 'stable-task', revision: 2, goal: '原任务', status: 'blocked', reason: '等待输入',
