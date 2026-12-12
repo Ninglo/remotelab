@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isOwnerPrivateMessage, restrictToOwnerPrivateReplies } from '../connectors/feishu/owner-private-replies.mjs';
 import { createGroupProactivity, isProactiveInput, refreshGroupProactivity } from '../connectors/feishu/group-proactivity.mjs';
 import { acceptInterviewScorecard, processInterviewScorecard } from '../connectors/feishu/interview-scorecard.mjs';
 import { refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
@@ -446,7 +447,13 @@ async function loadConfig(pathname) {
     || (resolve(pathname) === resolve(CANONICAL_DEFAULT_CONFIG_PATH)
       ? 'default'
       : (sanitizeIdPart(basename(configDir)) || 'default'));
+  const ownerPrivateReplies = parsed.ownerPrivateReplies;
+  if (ownerPrivateReplies && (!/^[a-z0-9]+$/i.test(ownerPrivateReplies.userId || '')
+      || !/^[a-z0-9]+$/i.test(ownerPrivateReplies.tenantKey || ''))) {
+    throw new Error('Owner-only Feishu requires the verified user and tenant IDs');
+  }
   return {
+    ownerPrivateReplies,
     appId,
     appSecret,
     region: normalizeRegion(parsed?.region),
@@ -740,7 +747,9 @@ async function recordConnectorEvent(runtime, sourceLabel, summary, raw, allowed)
 async function recordInboundEvent(runtime, summary, raw, sourceLabel) {
   if (runtime.config.accessPolicy?.roles?.hrPolicy) await refreshRuntimeHrPolicy();
   const role = feishuAccessRole(runtime.config.accessPolicy, summary);
-  const allowed = ['interviewer', 'recruiting_intern'].includes(role) || await isAllowedByPolicy(runtime.config.accessPolicy, summary);
+  const allowed = runtime.config.ownerPrivateReplies
+    ? sourceLabel === 'im.message.receive_v1' && isOwnerPrivateMessage(summary, runtime.config.ownerPrivateReplies)
+    : ['interviewer', 'recruiting_intern'].includes(role) || await isAllowedByPolicy(runtime.config.accessPolicy, summary);
   // Resolve names for every authenticated human event, including blocked and pre-model intercepted messages.
   const recordedSummary = trimString(summary?.sender?.senderType).toLowerCase() === 'user'
     ? await enrichSummaryWithSenderProfile(runtime, summary) : summary;
@@ -813,7 +822,9 @@ function createRuntimeContext(config, storagePaths) {
     config,
     storagePaths,
     appClient: new Lark.Client({
-      httpInstance: createFeishuHttpInstance(Lark.defaultHttpInstance, 30000, {
+      httpInstance: createFeishuHttpInstance(config.ownerPrivateReplies
+        ? restrictToOwnerPrivateReplies(Lark.defaultHttpInstance, config.ownerPrivateReplies, storagePaths.eventsLogPath)
+        : Lark.defaultHttpInstance, 30000, {
         appId: config.appId, sourceRouteId: config.sourceRouteId, component: 'connector',
       }),
       appId: config.appId,
@@ -1682,6 +1693,13 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
   acknowledgeFailure, prepareAcknowledgement, acknowledge, withPublicationFence,
 }) {
   const delivery = claim.delivery;
+  if (runtime.config.ownerPrivateReplies && (delivery.kind !== 'content' || delivery.automationControl
+      || !/^om_[a-z\d]+$/i.test(delivery.target?.messageId || ''))) {
+    const resolved = await request(`/api/source-deliveries/${delivery.id}/resolve`, { method: 'POST',
+      body: { state: 'cancelled', leaseId: claim.leaseId, reason: 'Owner-only Feishu accepts message replies only' } });
+    if (!resolved.response.ok) throw new Error('Unable to suppress non-reply Feishu delivery');
+    return resolved.json?.delivery;
+  }
   const recordFailure = async failure => {
     const receipt = { deliveryId: delivery.id, leaseId: claim.leaseId, failure };
     await failures.record(receipt);
@@ -2890,6 +2908,10 @@ async function main() {
     const receivedAt = performance.now();
     const ingressReceivedAt = Date.now();
     const summary = summarize(raw);
+    if (config.ownerPrivateReplies && !isOwnerPrivateMessage(summary, config.ownerPrivateReplies)) {
+      console.log('[feishu-connector] owner-only private admission rejected');
+      return {};
+    }
     if (sourceLabel === 'im.message.receive_v1') {
       await refreshGroupProactivity(runtime, summary.chatId).catch(error =>
         console.warn(`[feishu-proactivity] config read failed: ${error.message}`));
@@ -2944,7 +2966,9 @@ async function main() {
     });
     return {};
   };
-  const eventDispatcher = new Lark.EventDispatcher({}).register({
+  const eventDispatcher = new Lark.EventDispatcher({}).register(config.ownerPrivateReplies
+    ? { 'im.message.receive_v1': persist('im.message.receive_v1', summarizeEvent) }
+    : {
     ...projectMemberSync.handlers,
     ...meetingObserver.handlers,
     'im.chat.access_event.bot_p2p_chat_entered_v1': async raw => {

@@ -475,6 +475,7 @@ export function shouldReplyInFeishuThread(summary) {
 export function shouldReplyToFeishuMessage(summary) {
   if (!trimString(summary?.messageId)) return false;
   if (shouldReplyInFeishuThread(summary)) return true;
+  if (process.env.REMOTELAB_FEISHU_OWNER_PRIVATE_REPLIES === '1') return true;
   if (['p2p', 'private'].includes(trimString(summary?.chatType).toLowerCase())) return false;
   return summary?.chatType === 'group' || summary?.chatMode === 'group'
     || summary?.conversationKind === 'main';
