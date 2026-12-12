@@ -82,7 +82,7 @@ also starts collapsed. Voice settings are under This device. Connections keeps
 external-service authorization, not model-provider or voice configuration.
 
 New Sessions start in Auto. Switching to Custom without an existing concrete
-selection uses `gpt-6.2-sol` with `low` effort. Keep the fallback values in
+selection uses `gpt-6.3-astra` with `xhigh` effort. Keep the fallback values in
 `bootstrap.js`, `sidebar-ui.js`, and `tooling.js` aligned with
 `lib/legacy-micro-agent.mjs`; preserve saved concrete selections. Auto tier
 models and efforts come from the server settings described in

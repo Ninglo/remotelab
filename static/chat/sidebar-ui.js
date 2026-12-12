@@ -85,7 +85,7 @@ async function selectRuntimeMode(mode) {
     sessionId: currentSessionId,
     tool: auto ? "codex" : session.tool || "codex",
     model: auto ? "auto" : session.model && session.model !== "auto" ? session.model : PRODUCT_DEFAULT_CODEX_MODEL,
-    effort: auto ? "" : session.model && session.model !== "auto" ? session.effort || "low" : "low",
+    effort: auto ? "" : session.model && session.model !== "auto" ? session.effort || PRODUCT_DEFAULT_CODEX_EFFORT : PRODUCT_DEFAULT_CODEX_EFFORT,
     thinking: auto ? false : session.thinking === true,
   });
   if (result !== false && typeof loadModelsForCurrentTool === "function") await loadModelsForCurrentTool();
@@ -108,7 +108,7 @@ function buildNewSessionCreateAction(options = pendingNewSessionCreateOptions ||
   const inherited = options.runtimeMode ? null : options.defaultRuntime;
   const tool = inherited?.tool || selectedTool || preferredTool || toolsList[0]?.id;
   const model = auto ? "auto" : inherited?.model || (selectedModel === "auto" ? PRODUCT_DEFAULT_CODEX_MODEL : selectedModel);
-  const effort = auto ? "" : inherited?.effort ?? (selectedModel === "auto" ? "low" : selectedEffort);
+  const effort = auto ? "" : inherited?.effort ?? (selectedModel === "auto" ? PRODUCT_DEFAULT_CODEX_EFFORT : selectedEffort);
   if (!quick && !auto && !tool) return null;
   return {
     action: "create",

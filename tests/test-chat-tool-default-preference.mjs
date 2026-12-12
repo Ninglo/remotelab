@@ -13,8 +13,8 @@ const layoutToolingSource = readFileSync(join(repoRoot, 'static', 'chat', 'layou
 
 assert.match(
   bootstrapSource,
-  /const PRODUCT_DEFAULT_CODEX_MODEL = "gpt-6.2-sol";/,
-  'the browser default should stay aligned with the GPT-6.2 Sol product default',
+  /const PRODUCT_DEFAULT_CODEX_MODEL = "gpt-6\.3-astra";/,
+  'the browser default should stay aligned with the GPT-6.3 Astra product default',
 );
 
 function extractFunctionSource(source, functionName) {
@@ -74,8 +74,12 @@ const localStorageValues = new Map([
 const context = {
   console,
   DEFAULT_TOOL_ID: 'codex',
-  PRODUCT_DEFAULT_CODEX_MODEL: 'gpt-6.2-sol',
+  PRODUCT_DEFAULT_CODEX_MODEL: 'gpt-6.3-astra',
   CURRENT_CODEX_MODEL_IDS: new Set([
+    'gpt-6.3-astra',
+    'gpt-6.2-sol',
+    'gpt-6.2-astra',
+    'gpt-6.1-terra',
     'gpt-6-astra',
     'gpt-6.1-sol',
     'gpt-6-sol',

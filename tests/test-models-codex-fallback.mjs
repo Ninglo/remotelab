@@ -59,6 +59,7 @@ try {
   const { getModelsForTool } = await import(pathToFileURL(join(repoRoot, 'chat', 'models.mjs')).href);
   const result = await getModelsForTool('codex');
   const hardcodedModelIds = [
+    'gpt-6.3-astra',
     'gpt-6.2-sol',
     'gpt-6.2-astra',
     'gpt-6.1-sol',
@@ -78,7 +79,7 @@ try {
   );
   assert.deepEqual(
     result.models.slice(0, 6).map((model) => model.id),
-    ['auto', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol'],
+    ['auto', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'],
     'Codex should expose Jev auto first followed by the current model catalog',
   );
   assert.deepEqual(result.models[0].reasoning, { kind: 'none', label: 'Thinking' });
@@ -89,16 +90,16 @@ try {
   );
   assert.equal(result.models.some(model => model.id === 'gpt-6-astra'), true,
     'Astra must remain available for explicit SOTA sessions');
-  assert.equal(result.models.find(model => model.id === 'gpt-6-sol').defaultEffort, 'low',
+  assert.equal(result.models.find(model => model.id === 'gpt-6.3-astra').defaultEffort, 'xhigh',
     'the product-default model should keep the product effort default');
   assert.deepEqual(result.models.find(model => model.id === 'gpt-6.1-sol').effortLevels,
     ['low', 'medium', 'high', 'xhigh', 'max'], 'GPT-6.1 Sol must not advertise none or ultra');
-  assert.deepEqual(result.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual(result.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.deepEqual(result.reasoning, {
     kind: 'enum',
     label: 'Thinking',
-    levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    default: 'low',
+    levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+    default: 'xhigh',
   });
   writeFileSync(join(codexDir, 'models_cache.json'), JSON.stringify({ models: [{
     slug: 'gpt-future-refresh',
@@ -117,7 +118,7 @@ try {
   const fresh = await import(`${pathToFileURL(join(repoRoot, 'chat', 'models.mjs')).href}?product-default`);
   const configured = await fresh.getModelsForTool('codex');
   assert.equal(configured.defaultModel, 'auto', 'CLI model preferences must not replace the configured Jev default');
-  assert.equal(configured.reasoning.default, 'low', 'CLI effort must not replace the product default');
+  assert.equal(configured.reasoning.default, 'xhigh', 'CLI effort must not replace the product default');
   assert.ok(configured.models.some(model => model.id === 'gpt-5.6-sol'), 'explicit older model selection remains available');
   delete process.env.TYPESAFE_API_KEY;
   process.env.TYPESAFE_KEY_FILE = join(tempHome, 'missing-typesafe.env');

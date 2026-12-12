@@ -76,20 +76,20 @@ dropdowns showing the concrete model and effort. Later messages keep that
 selection unless the user changes it. Each new Session uses the default again.
 The built-in tier mappings are as follows.
 
-- `quick`: GPT-6.2 Sol with `low` reasoning and a short-answer developer prompt
+- `quick`: GPT-6.3 Astra with `low` reasoning and a short-answer developer prompt
   for focused, low-risk requests that clearly prioritize fast turnaround.
   Straightforward reads or lookups can use tools; urgency does not justify
   less reasoning for complex or consequential work.
-- `balanced`: GPT-6.2 Sol with `medium` reasoning, retained for an explicit
+- `balanced`: GPT-6.3 Astra with `medium` reasoning, retained for an explicit
   medium-reasoning preference. Routine work does not automatically use it.
-- `quality`: GPT-6.2 Sol with `xhigh` reasoning is the default for the vast
+- `quality`: GPT-6.3 Astra with `xhigh` reasoning is the default for the vast
   majority of requests, including routine tasks, research, ordinary development,
   debugging, and tool use. A task seeming easy is not a reason to downgrade.
-- `sota`: GPT-6.2 Astra with `xhigh` reasoning for large engineering projects
+- `sota`: GPT-6.3 Astra with `xhigh` reasoning for large engineering projects
   requiring serious architecture design or implementation, coupled components,
   and difficult system tradeoffs. Jev can choose it from the task itself without
   an explicit upgrade request. Explicit strongest/SOTA requests also qualify;
-  quality uses Sol/xhigh and sota uses Astra/xhigh.
+  quality and sota currently share Astra/xhigh.
 - `economy`: GPT-6 Luna with `low` reasoning is exceptional, used only for an
   explicit Luna or absolute-lowest-cost preference on a trivial, low-risk task.
   Asking for speed selects Quick when appropriate.
@@ -102,13 +102,13 @@ An Auto-selected Quick Session can still use tools when a later request needs
 them. Legacy Quick Sessions and Feishu `/quick` remain compatible, but the Web
 new-session switch no longer exposes Quick as a separate mode.
 
-Both 6.2 models are included in the Codex and Pi baseline catalogs before a
+GPT-6.3 Astra and the 6.2 models are included in the Codex and Pi baseline catalogs before a
 native catalog refresh. Default context limits match Codex: Sol 500K, Astra 272K.
 Standard API prices are token estimates, not subscription bills.
 Sources: [Codex models](https://developers.openai.com/codex/models),
 [API pricing](https://developers.openai.com/api/docs/pricing).
 
-GPT-6.2 Sol and GPT-6.2 Astra availability can differ by ChatGPT workspace and Codex CLI
+GPT-6.3 Astra availability can differ by ChatGPT workspace and Codex CLI
 version. Codex CLI 0.169.1 has been verified with both models; 0.159.2 rejected
 them as unavailable on the same account. Before enabling these mappings, update Codex,
 refresh the native model catalog, and run one real low-effort canary for each
@@ -133,10 +133,10 @@ JSON file. The file can also be edited directly:
 
 ```json
 {
-  "quick": { "model": "gpt-6.2-sol", "effort": "low" },
-  "sota": { "model": "gpt-6.2-astra", "effort": "xhigh" },
-  "quality": { "model": "gpt-6.2-sol", "effort": "xhigh" },
-  "balanced": { "model": "gpt-6.2-sol", "effort": "medium" },
+  "quick": { "model": "gpt-6.3-astra", "effort": "low" },
+  "sota": { "model": "gpt-6.3-astra", "effort": "xhigh" },
+  "quality": { "model": "gpt-6.3-astra", "effort": "xhigh" },
+  "balanced": { "model": "gpt-6.3-astra", "effort": "medium" },
   "economy": { "model": "gpt-6-luna", "effort": "low" },
   "quickPrompt": "Answer directly and concisely in the user's language..."
 }

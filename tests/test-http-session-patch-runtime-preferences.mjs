@@ -138,7 +138,7 @@ try {
     assert.equal(quickCreate.status, 201, 'Quick Session creation should succeed for owners');
     assert.equal(quickCreate.json.session?.executionProfile, 'quick');
     assert.equal(quickCreate.json.session?.tool, 'codex', 'Quick Session should pin its single Harness');
-    assert.equal(quickCreate.json.session?.model, 'gpt-6.2-sol', 'Quick Session should pin its single model');
+    assert.equal(quickCreate.json.session?.model, 'gpt-6.3-astra', 'Quick Session should pin its single model');
     assert.equal(quickCreate.json.session?.effort, 'low', 'Quick Session should pin its single effort');
     assert.equal(quickCreate.json.session?.thinking, false, 'Quick Session should disable the legacy thinking flag');
     assert.equal(quickCreate.json.session?.systemPrompt, undefined, 'Quick Session should not apply a custom system prompt');
@@ -224,7 +224,7 @@ try {
     );
     const autoSettings = await request(port, 'GET', '/api/auto-routing');
     assert.equal(autoSettings.status, 200);
-    assert.equal(autoSettings.json.settings?.tiers?.quick?.model, 'gpt-6.2-sol');
+    assert.equal(autoSettings.json.settings?.tiers?.quick?.model, 'gpt-6.3-astra');
     const savedAutoSettings = await request(port, 'PATCH', '/api/auto-routing', {
       tiers: { quick: { model: 'gpt-6-sol', effort: 'low' } },
       quickPrompt: 'Answer briefly. Use tools when needed.',
@@ -240,7 +240,7 @@ try {
     const sotaPreset = await request(port, 'PATCH', `/api/sessions/${older.id}`, { runtimeTier: 'sota' });
     assert.equal(sotaPreset.status, 200);
     assert.equal(sotaPreset.json.session?.runtimeTier, 'sota');
-    assert.equal(sotaPreset.json.session?.model, 'gpt-6.2-astra');
+    assert.equal(sotaPreset.json.session?.model, 'gpt-6.3-astra');
     assert.equal(sotaPreset.json.session?.effort, 'xhigh');
     assert.equal(
       (await request(port, 'POST', '/api/runtime-selection', {
@@ -335,7 +335,7 @@ try {
     assert.equal(staleModelPatch.status, 200, 'PATCH should accept stale Codex models by upgrading them');
     assert.equal(
       staleModelPatch.json.session?.model,
-      'gpt-6.2-sol',
+      'gpt-6.3-astra',
       'stale Codex session preferences should upgrade to the product default model',
     );
     assert.equal(staleModelPatch.json.session?.effort, 'xhigh', 'model upgrade should preserve the requested effort');

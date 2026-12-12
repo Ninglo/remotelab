@@ -350,7 +350,7 @@ values, then the session's saved preferences for the same tool/model, then the
 provider catalog defaults. The resolved snapshot is persisted separately from
 the submitted payload, so retries keep their original identity and queued runs
 retain the accepted configuration across preference changes and restarts.
-RemoteLab's Codex product default is `gpt-6.2-sol` with `low` effort; native CLI
+RemoteLab's Codex product default is `gpt-6.3-astra` with `xhigh` effort; native CLI
 configuration and recently used models only enrich the model catalog. Explicit
 Harness/model/effort profiles remain supported. The `openai-codex/` route prefix
 is retained for Pi but removed from the model ID sent to native Codex, including

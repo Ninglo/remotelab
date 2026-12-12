@@ -20,6 +20,10 @@ const ids = CODEX_MODEL_CATALOG.map((model) => `openai-codex/${model.id}`);
 
 try {
   const baselineCosts = Object.fromEntries(getPiBaselineModels().map((model) => [model.id, model.cost]));
+  assert.deepEqual(baselineCosts['gpt-6.3-astra'], {
+    input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+    tiers: [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+  }, 'GPT-6.3 Astra uses its own published prices, not the fallback model');
   assert.deepEqual(baselineCosts['gpt-6.2-sol'], {
     input: 2,
     output: 10,
@@ -161,9 +165,9 @@ if (process.argv.includes('--list-models')) {
   assert(found.models.some((model) => model.id === 'deepseek/deepseek-chat'));
   assert(!found.models.some((model) => model.provider === 'openai'));
   assert.equal(found.defaultModel, 'openai-codex/gpt-5.6-sol', 'an explicit current Pi route should remain selected');
-  assert.equal(found.models[0].id, 'openai-codex/gpt-6.2-sol');
+  assert.equal(found.models[0].id, 'openai-codex/gpt-6.3-astra');
   assert.equal(found.models[0].providerDefault, true);
-  assert.equal(found.models[0].reasoning.default, 'low');
+  assert.equal(found.models[0].reasoning.default, 'xhigh');
   assert.equal(found.models.find((model) => model.id === 'openai-codex/gpt-6-sol').providerDefault, undefined);
   assert.equal(found.models.find((model) => model.id === 'openai-codex/gpt-6-sol').reasoning.default, 'medium');
   assert.equal(found.models.find((model) => model.id === 'openai-codex/gpt-6.1-sol').providerDefault, undefined);
@@ -174,7 +178,7 @@ if (process.argv.includes('--list-models')) {
     const result = await discoverPiModels({ command, env: { ...env, TEST_PI_SCENARIO: scenario }, refresh: true });
     assert.deepEqual(result.models.map((model) => model.id), ids, scenario);
     assert.deepEqual(result.models[0].effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
-    assert.equal(result.models[0].reasoning.default, 'low');
+    assert.equal(result.models[0].reasoning.default, 'xhigh');
     assert.equal(result.models[0].providerDefault, true);
     assert.equal(result.models.find((model) => model.id === 'openai-codex/gpt-6-sol').reasoning.default, 'medium');
     assert.equal(result.models.find((model) => model.id === 'openai-codex/gpt-6-sol').providerDefault, undefined);
