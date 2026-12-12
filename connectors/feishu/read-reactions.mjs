@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { createKeyedTaskQueue } from '../../chat/fs-utils.mjs';
 import { createRecordStore } from '../../lib/durable-records.mjs';
 
 const keyFor = messageId => createHash('sha256').update(messageId).digest('hex').slice(0, 24);
@@ -13,33 +14,42 @@ const reactionAlreadyGone = error => [231003, 231011].includes(
 // The same store survives connector restarts and event redelivery.
 export function createFeishuReadReactionStore(root) {
   const records = createRecordStore(join(root, 'read-reactions'));
+  const serialize = createKeyedTaskQueue();
   return {
     active: records.active,
-    async add(messageId, create, source = null) {
+    async ownsReceipt(messageId, reactionId) {
+      const receipt = await records.getActive(keyFor(messageId));
+      return Boolean(receipt?.reactionId && !receipt.removed && encodeURIComponent(receipt.reactionId) === reactionId);
+    },
+    add(messageId, create, source = null) {
       const key = keyFor(messageId);
-      const previous = await records.get(key);
-      if (previous?.reactionId) return { reactionId: previous.reactionId };
-      const receipt = await create();
-      if (!receipt?.reactionId) return receipt;
-      await records.mutate(key, current => current || {
-        messageId, reactionId: receipt.reactionId, removed: false, sequence: Date.now(),
-        ...(source ? { source } : {}),
+      return serialize(key, async () => {
+        const previous = await records.get(key);
+        if (previous?.reactionId) return { reactionId: previous.reactionId };
+        const receipt = await create();
+        if (!receipt?.reactionId) return receipt;
+        await records.mutate(key, current => current || {
+          messageId, reactionId: receipt.reactionId, removed: false, sequence: Date.now(),
+          ...(source ? { source } : {}),
+        });
+        return receipt;
       });
-      return receipt;
     },
     async remove(messageId, removeReaction) {
       if (!messageId) return false;
       const key = keyFor(messageId);
-      const receipt = await records.get(key);
-      if (!receipt?.reactionId || receipt.removed) return false;
-      try {
-        await removeReaction(messageId, receipt.reactionId);
-      } catch (error) {
-        if (!reactionAlreadyGone(error)) throw error;
-      }
-      await records.mutate(key, current => ({ ...current, removed: true }));
-      await records.archive(key);
-      return true;
+      return serialize(key, async () => {
+        const receipt = await records.get(key);
+        if (!receipt?.reactionId || receipt.removed) return false;
+        try {
+          await removeReaction(messageId, receipt.reactionId);
+        } catch (error) {
+          if (!reactionAlreadyGone(error)) throw error;
+        }
+        await records.mutate(key, current => ({ ...current, removed: true }));
+        await records.archive(key);
+        return true;
+      });
     },
   };
 }

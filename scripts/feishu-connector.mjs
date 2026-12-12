@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { isOwnerPrivateMessage, restrictToOwnerPrivateReplies } from '../connectors/feishu/owner-private-replies.mjs';
+import { isOwnerPrivateMessage, OWNER_PRIVATE_RECEIPT_EMOJI, restrictToOwnerPrivateReplies } from '../connectors/feishu/owner-private-replies.mjs';
+import { isFinalAnswerDelivery } from '../lib/reply-deliveries.mjs';
 import { createGroupProactivity, isProactiveInput, refreshGroupProactivity } from '../connectors/feishu/group-proactivity.mjs';
 import { acceptInterviewScorecard, processInterviewScorecard } from '../connectors/feishu/interview-scorecard.mjs';
 import { refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
@@ -818,12 +819,16 @@ async function loadLatestReplayableSummary(eventsLogPath) {
 }
 
 function createRuntimeContext(config, storagePaths) {
+  const readReactionStore = config.ownerPrivateReplies ? createFeishuReadReactionStore(config.storageDir) : null;
   const runtime = {
     config,
     storagePaths,
+    ...(readReactionStore ? { readReactionStore } : {}),
     appClient: new Lark.Client({
       httpInstance: createFeishuHttpInstance(config.ownerPrivateReplies
-        ? restrictToOwnerPrivateReplies(Lark.defaultHttpInstance, config.ownerPrivateReplies, storagePaths.eventsLogPath)
+        ? restrictToOwnerPrivateReplies(Lark.defaultHttpInstance, config.ownerPrivateReplies, storagePaths.eventsLogPath, {
+          ownsReceipt: readReactionStore.ownsReceipt,
+        })
         : Lark.defaultHttpInstance, 30000, {
         appId: config.appId, sourceRouteId: config.sourceRouteId, component: 'connector',
       }),
@@ -1421,7 +1426,7 @@ function startJevReaction(runtime, summary, receipt, helpers, controller) {
   jobs.set(key, job);
 }
 
-async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', { track = true } = {}) {
+async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', { track = emojiType === 'THINKING' } = {}) {
   if (isFeishuDocumentCommentSummary(summary)) {
     return withTimeout(() => addFeishuCommentProcessingReaction(runtime, summary, emojiType),
       DEFAULT_PROCESSING_REACTION_TIMEOUT_MS, 'Feishu comment processing reaction');
@@ -1431,7 +1436,7 @@ async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', {
   if (!messageId || typeof createReaction !== 'function') {
     return null;
   }
-  if (track && emojiType === 'THINKING' && runtime.config?.storageDir) {
+  if (track && runtime.config?.storageDir) {
     const store = runtime.readReactionStore ||= createFeishuReadReactionStore(runtime.config.storageDir);
     const receipt = await store.add(messageId, () => addProcessingReaction(runtime, summary, emojiType, { track: false }), {
       chatId: summary.chatId, tenantKey: summary.tenantKey || summary.sender?.tenantKey || '',
@@ -1476,7 +1481,7 @@ function createQuickParticipationReaction(runtime) {
 
 async function removeProcessingReaction(runtime, messageId, reactionId) {
   const response = await runtime.appClient.im.v1.messageReaction.delete({
-    path: { message_id: messageId, reaction_id: reactionId },
+    path: { message_id: messageId, reaction_id: encodeURIComponent(reactionId) },
   });
   if (response.code !== undefined && response.code !== 0) {
     const error = new Error(response.msg || 'Failed to remove Feishu processing reaction');
@@ -1627,8 +1632,7 @@ function createSourceDeliveryWorker(runtime, helpers = {}) {
         (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(
           runtime, messageId, reactionId));
       if (['p2p', 'private'].includes(receipt.target?.chatType)) await readReactionStore.remove(receipt.target?.messageId,
-        (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(
-          runtime, messageId, reactionId));
+        (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(runtime, messageId, reactionId));
     }
     await recordFeishuBotHandoffScope(runtime, receipt.target, {
       sessionId: receipt.sessionId, threadId: receipt.threadId, messageId: receipt.messageId,
@@ -1653,6 +1657,12 @@ function createSourceDeliveryWorker(runtime, helpers = {}) {
       ...(receipt.confirmedAt ? { now: receipt.confirmedAt } : {}),
     } });
     if (!completed.response.ok) throw new Error(completed.json?.error || 'Failed to record delivery receipt');
+    // The reply is already recorded as delivered. The durable receipt can
+    // retry cleanup even when Feishu is temporarily unable to remove the emoji.
+    if (receipt.ownerPrivateFinal) {
+      await readReactionStore.remove(receipt.target?.messageId,
+        (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(runtime, messageId, reactionId));
+    }
     return completed.json.delivery;
   };
   // Known topics already have a routing address. Only publication that can
@@ -1880,6 +1890,7 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
         ? { confirmedAt: nowIso() } : {}),
       target: privateAutomationControl ? { ...summary, chatId: sent.chatId } : summary,
       kind: delivery.kind, ...(delivery.processingState ? { processingState: delivery.processingState } : {}),
+      ...(runtime.config.ownerPrivateReplies && isFinalAnswerDelivery(delivery) ? { ownerPrivateFinal: true } : {}),
       ...(delivery.kind === 'content' ? { text: delivery.text } : {}) };
     await receipts.record(receipt);
     // Prepare under the publication fence, but never hold it across the core
@@ -2481,10 +2492,12 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
     if (groupSettings.quickReactions && runtime.quickParticipation) {
       runtime.quickParticipation.handle(summary);
     }
-    if (['p2p', 'private'].includes(summary.chatType)) void Promise.resolve((helpers.addProcessingReaction || addProcessingReaction)(runtime, summary))
-      .catch(error => {
-        console.warn(`[feishu-connector] failed to add processing reaction for ${summary.messageId}: ${error?.message || error}`);
-      });
+    if (!runtime.config.ownerPrivateReplies && ['p2p', 'private'].includes(summary.chatType)) {
+      void Promise.resolve((helpers.addProcessingReaction || addProcessingReaction)(runtime, summary))
+        .catch(error => {
+          console.warn(`[feishu-connector] failed to add processing reaction for ${summary.messageId}: ${error?.message || error}`);
+        });
+    }
   } catch (error) {
     console.warn(`[feishu-connector] failed to add processing reaction for ${summary.messageId}: ${error?.message || error}`);
   }
@@ -2639,7 +2652,13 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
       }
       try {
         if (await captureAutomationReviewTextReply(runtime, entry.summary, choiceDeps.request)) return { automationReviewReply: true };
-        return await handleMessage(runtime, entry.summary, entry.sourceLabel, {
+        const acknowledgeOwnerMessage = runtime.config.ownerPrivateReplies && isProcessableMessage(entry.summary);
+        if (acknowledgeOwnerMessage) {
+          void addProcessingReaction(runtime, entry.summary, OWNER_PRIVATE_RECEIPT_EMOJI, { track: true }).catch(error => {
+            console.warn(`[feishu-connector] failed to acknowledge owner message ${entry.summary.messageId}: ${error?.message || error}`);
+          });
+        }
+        const receipt = await handleMessage(runtime, entry.summary, entry.sourceLabel, {
           ingressReceivedAt: entry.ingressReceivedAt, intakeStartedAt,
           preparedSubmission: entry.submission,
           participationSnapshot: entry.participationSnapshot,
@@ -2655,6 +2674,11 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
             });
           },
         });
+        if (acknowledgeOwnerMessage && (receipt?.ignored || receipt?.blocked)) {
+          await runtime.readReactionStore.remove(entry.summary.messageId,
+            (messageId, reactionId) => removeProcessingReaction(runtime, messageId, reactionId));
+        }
+        return receipt;
       } catch (error) {
         if (error.retryable !== false || isFeishuBotSender(entry.summary)) throw error;
         await reportFailure(entry, error);
@@ -2804,7 +2828,7 @@ async function main() {
       return receipt;
     },
   });
-  runtime.readReactionStore = createFeishuReadReactionStore(config.storageDir);
+  runtime.readReactionStore ||= createFeishuReadReactionStore(config.storageDir);
   const quickParticipation = createFeishuQuickParticipationPilot(runtime, {
     react: createQuickParticipationReaction(runtime),
   });

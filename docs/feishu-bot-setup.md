@@ -254,6 +254,9 @@ Notes:
   or blocked messages do not start processing feedback. Private-chat receipts
   keep their existing behavior. Set `groups[chatId].processingReactions: false`
   to disable automatic processing indicators for that group and its topics
+- in owner-only private mode, the Bot adds a temporary Get reaction to an
+  accepted owner message and removes its own reaction after the final reply is
+  delivered. This requires the Feishu scope `im:message.reactions:write_only`.
 - the connector forwards mostly the rendered user message plus mention-token hints, not a large blob of transport metadata
 - `accessPolicy.mode` defaults to `all`; use `whitelist` when only selected senders may use the Bot
 
