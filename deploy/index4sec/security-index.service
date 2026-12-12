@@ -1,0 +1,20 @@
+[Unit]
+Description=RemoteLab Security Index
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=security-index
+Group=security-index
+UMask=0077
+WorkingDirectory=/opt/security-index/current
+EnvironmentFile=/etc/security-index/environment
+ExecStart=/opt/security-index-runtime/node-v24.20.0-linux-x64/bin/node /opt/security-index/current/chat-server.mjs
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

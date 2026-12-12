@@ -1,0 +1,22 @@
+[Unit]
+Description=RemoteLab Security Index Feishu Connector
+After=network-online.target security-index.service
+Wants=network-online.target
+Requires=security-index.service
+
+[Service]
+User=security-index-feishu
+Group=security-index-feishu
+UMask=0077
+WorkingDirectory=/opt/security-index/current
+EnvironmentFile=/etc/security-index/environment
+EnvironmentFile=/etc/security-index/feishu-environment
+ExecStart=/opt/security-index-runtime/node-v24.20.0-linux-x64/bin/node /opt/security-index/current/scripts/feishu-connector.mjs
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
