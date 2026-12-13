@@ -759,16 +759,30 @@ async function readConnectorToken() {
   return readServiceToken(AUTH_FILE);
 }
 
-async function loginWithToken(baseUrl, token) {
-  const response = await fetch(`${normalizeBaseUrl(baseUrl)}/?token=${encodeURIComponent(token)}`, {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(30000),
-  });
-  const setCookie = response.headers.get('set-cookie');
-  if (response.status !== 302 || !setCookie) {
-    throw new Error(`Failed to authenticate to RemoteLab at ${baseUrl} (status ${response.status})`);
+async function loginWithToken(baseUrl, token, shutdown) {
+  // The server listens while recovering and temporarily returns 503. Only
+  // retry the login GET, never a business request or an invalid credential.
+  const timeout = AbortSignal.timeout(30_000);
+  const signal = shutdown ? AbortSignal.any([timeout, shutdown]) : timeout;
+  for (let backoff = 250; ; backoff = Math.min(2000, backoff * 2)) {
+    let response;
+    try {
+      response = await fetch(`${normalizeBaseUrl(baseUrl)}/?token=${encodeURIComponent(token)}`, {
+        redirect: 'manual', signal,
+      });
+    } catch (error) {
+      if (signal.aborted || !['ECONNREFUSED', 'ECONNRESET'].includes(error.cause?.code)) throw error;
+    }
+    if (response) {
+      await response.body?.cancel();
+      const setCookie = response.headers.get('set-cookie');
+      if (response.status === 302 && setCookie) return setCookie.split(';')[0];
+      if (response.status !== 503) {
+        throw new Error(`Failed to authenticate to RemoteLab at ${baseUrl} (status ${response.status})`);
+      }
+    }
+    await delay(backoff, undefined, { signal });
   }
-  return setCookie.split(';')[0];
 }
 
 async function requestJson(baseUrl, path, { method = 'GET', cookie, body, signal } = {}) {
@@ -825,6 +839,7 @@ function createRuntimeContext(config, storagePaths) {
     botIdentity: null,
     authToken: '',
     authCookie: '',
+    loginAbort: new AbortController(),
   };
   runtime.requestRemoteLab = (path, options) => requestRemoteLab(runtime, path, options);
   return runtime;
@@ -1005,21 +1020,24 @@ async function reconcileKnownFeishuPeople(runtime) {
 }
 
 async function ensureAuthCookie(runtime, forceRefresh = false) {
-  if (!forceRefresh && runtime.authCookie) {
-    return runtime.authCookie;
-  }
+  if (runtime.authPending) return runtime.authPending;
+  if (!forceRefresh && runtime.authCookie) return runtime.authCookie;
   if (forceRefresh) {
     runtime.authCookie = '';
     runtime.authToken = '';
   }
-  if (!runtime.authToken) {
-    runtime.authToken = typeof runtime.readServiceToken === 'function'
-      ? await runtime.readServiceToken()
-      : await readConnectorToken();
-  }
-  const login = typeof runtime.loginWithToken === 'function' ? runtime.loginWithToken : loginWithToken;
-  runtime.authCookie = await login(runtime.config.chatBaseUrl, runtime.authToken);
-  return runtime.authCookie;
+  runtime.authPending = (async () => {
+    if (!runtime.authToken) {
+      runtime.authToken = typeof runtime.readServiceToken === 'function'
+        ? await runtime.readServiceToken()
+        : await readConnectorToken();
+    }
+    const login = typeof runtime.loginWithToken === 'function' ? runtime.loginWithToken : loginWithToken;
+    runtime.authCookie = await login(runtime.config.chatBaseUrl, runtime.authToken, runtime.loginAbort?.signal);
+    return runtime.authCookie;
+  })();
+  try { return await runtime.authPending; }
+  finally { delete runtime.authPending; }
 }
 
 async function requestRemoteLab(runtime, path, options = {}) {
@@ -2849,6 +2867,7 @@ async function main() {
   const closeConnection = (reason) => {
     if (closed) return;
     closed = true;
+    runtime.loginAbort.abort();
     cardsStopped = cardRecovery?.stop();
     stopSourceDeliveryPoller(runtime);
     runtime.projectSurface?.stop();

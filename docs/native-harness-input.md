@@ -303,6 +303,21 @@ An uncertain creation is fenced rather than automatically sent again.
 
 ## Ownership and recovery
 
+When returning to an existing native thread after using another Harness in
+the same Session, normal prompts include a bounded excerpt of the intervening
+conversation. Preferences may already name the new selection. The input's
+actual runtime family and history sequence numbers determine the gap.
+A fresh thread still uses the existing continuation path.
+
+The history index starts with new turns after upgrade. It references up to 16
+turns and eight additional inputs per turn. A return reads the latest 32
+candidate messages within the normal continuation text budget. Additional
+inputs need an acceptance receipt from that execution. The excerpt uses the
+last final or ordinary unphased answer, excluding tool transcripts, hidden
+assistant blocks and progress. It may omit older history and does not migrate
+private provider state. Internal operations and explicit continuation opt-outs
+skip this return path.
+
 The main process owns request identity, source context, attachments, history and
 reply delivery. It does not choose a tool-result boundary or inject fabricated
 tool results to make steering possible.
@@ -352,6 +367,10 @@ Native lifecycle events determine completion. A single `turn.completed`, Pi
 Harness has more work.
 RemoteLab does not terminalize native runs from intermediate spool status events.
 This also lets native error recovery finish before RemoteLab declares failure.
+For Pi, if the last completed message belongs to the user and the provider
+settles with an idle queue, the run reports a missing assistant response.
+A subsequent assistant message during a native retry can clear that condition.
+The connector does not resubmit an acknowledged prompt to repair an empty result.
 
 Codex preserves native item IDs, tool events and raw text deltas; the existing
 transcript continues to publish finalized text items. Reasoning summaries stream

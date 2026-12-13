@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedNativeTestAccount } from './isolate-test-environment.mjs';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
@@ -30,7 +31,8 @@ const timer = setInterval(() => {
 let child;
 let nextId = 0;
 const pending = new Map();
-const env = { PATH: `${bin}:${process.env.PATH}`, HOME: root, SHELL: '/bin/sh',
+const codexHome = await seedNativeTestAccount(root, config, bin);
+const env = { REMOTELAB_MACHINE_CODEX_HOME: codexHome, PATH: `${bin}:${process.env.PATH}`, HOME: root, SHELL: '/bin/sh',
   REMOTELAB_CONFIG_DIR: config, REMOTELAB_MEMORY_DIR: join(root, 'memory'),
   REMOTELAB_WORK_ROOT_DIR: root, REMOTELAB_MEMORY_WRITEBACK: 'off',
   REMOTELAB_DISABLE_SYSTEMD_DETACHED_RUNNER: '1',

@@ -105,6 +105,11 @@ export function createPiDriver({ send, onEvent = () => {}, onSettled = () => {},
         revision += 1;
       }
       if (message.type === 'queue_update') revision += 1;
+      // A prompt acknowledgement and an idle queue alone do not prove that
+      // Pi answered. Keep this provisional until native retries have drained.
+      if (message.type === 'message_end' && message.message?.role === 'user') {
+        lastAssistantFailure = 'Pi 已接收输入，但结束时未返回助手消息。';
+      }
       if (message.type === 'message_end' && message.message?.role === 'assistant') {
         const assistant = message.message;
         lastAssistantFailure = ['error', 'aborted'].includes(assistant.stopReason)

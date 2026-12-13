@@ -1428,6 +1428,13 @@ explicit event ID; do not remove the original receipt or reset its attempt count
 
 ## Success state
 
+When the core and connector restart together, startup workers share one
+login attempt per connector. A recovering core (HTTP 503), refused connection
+or reset connection triggers backoff starting at 250 ms and capped at 2 s
+within the existing 30 s login timeout. The retry covers the login GET only.
+Credential errors surface immediately. Check both the Feishu connection and,
+when known senders exist, the identity reconciliation log after startup.
+
 - the connector log contains `persistent connection ready`
 - the tester can search the bot and open a private chat
 - an inbound message reaches RemoteLab

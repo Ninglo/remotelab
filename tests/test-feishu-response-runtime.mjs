@@ -98,6 +98,12 @@ try {
   assert.doesNotMatch(result.deliveries[1].text, /feishu-response|尚未完成/);
   assert.equal(extraResult.deliveries.length, 0);
   const history = await loadHistory(session.id, { includeBodies: true });
+  assert.equal(history.find(e => e.requestId === 'response-root' && e.role === 'user').harnessFamily, 'codex-json');
+  assert.equal(history.find(e => e.requestId === 'response-link' && e.role === 'user').steeredInto, root.run.id);
+  const back = await manager.buildPrompt(session.id, { claudeSessionId: 'prior' }, '继续。', 'claude', 'claude');
+  assert.match(back, /核对这些分类/);
+  assert.match(back, /补充链接，请一起考虑/);
+  assert.match(back, /已读链接/);
   assert.equal(history.filter(e => e.type === 'work_event' && e.action === 'mainline-input-reply').length, 1);
   assert(!history.some(e => e.type === 'tool_use' && /work reply/.test(JSON.stringify(e))),
     'native final owns coverage without an additional model tool call');

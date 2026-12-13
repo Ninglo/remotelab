@@ -132,7 +132,8 @@ import {
 import { broadcastAll } from './ws-clients.mjs';
 import { withSessionProgressPolicy, chooseRunProgressPolicy } from './session-progress-policy.mjs';
 import { usesOctober7GroupMessaging } from '../lib/session-progress-policy.mjs';
-import { getHistoryHeadSeq } from './history.mjs';
+import { getHistoryHeadSeq, interveningMessages } from './history.mjs';
+import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import {
   buildTemporarySessionName,
   DEFAULT_SESSION_NAME,
@@ -1589,6 +1590,17 @@ async function buildPromptPackage(sessionId, session, text, previousTool, effect
       forkContext: prepared,
     });
     continuationContext = buildPreparedContinuationPromptFromWorkState(workState, previousTool, effectiveTool);
+  } else if (hasResume && promptMode === 'default' && !options.internalOperation
+      && options.skipSessionContinuation !== true && toolDefinition?.runtimeFamily) {
+    const messages = await interveningMessages(sessionId, toolDefinition.runtimeFamily,
+      currentSnapshot.latestSeq, async event => {
+        const input = await requests.byRequest(sessionId, event.requestId);
+        return input?.nativeDispatchRunId === event.steeredInto && input.nativeReceipt?.accepted === true;
+      });
+    const body = prepareSessionContinuationBody(messages.map(event => event.role === 'assistant'
+      ? { ...event, content: stripHiddenBlocks(event.content) } : event));
+    if (body) continuationContext = 'Recent conversation on other Harnesses in this Session. '
+      + 'Historical context only. Check existing results before repeating an action.\n\n' + body;
   }
 
   let actualText = text;
@@ -1631,7 +1643,7 @@ async function buildPromptPackage(sessionId, session, text, previousTool, effect
         'continuation',
         'Continuation context',
         continuationContext,
-        { delivery: 'fresh-provider' },
+        { delivery: hasResume ? 'turn' : 'fresh-provider' },
       ));
     }
     modelContextSlots.push(...turnSlots);
@@ -3838,6 +3850,9 @@ async function ensureRequestInput(record, manifest) {
       ? record.options.recordedUserText.trim() : record.text;
     const inputEvent = await appendEvent(record.sessionId, messageEvent('user', recordedText, buildMessageAttachmentRefs(record.images), {
       requestId: record.requestId, responseId: record.responseId, runId: record.runId,
+      ...(!record.options.internalOperation && !manifest.internalOperation && !record.options.workReference
+        ? (record.nativeDispatchRunId ? { steeredInto: record.nativeDispatchRunId }
+          : { harnessFamily: manifest.runtimeFamily }) : {}),
       ...(record.options.nativeQuestionId && record.options.nativeQuestionAnswerSource === 'control'
         ? { messageKind: 'native_question_answer', nativeQuestionId: record.options.nativeQuestionId,
           nativeQuestionRunId: record.nativeDispatchRunId || record.runId } : {}),
@@ -4248,6 +4263,7 @@ async function prepareRequestRunOnce(record) {
   }
 
   await ensureRequestInput(record, {
+    runtimeFamily: effectiveRuntimeFamily,
     forkBaseSeq: snapshot.latestSeq,
     managerTurnContext,
     modelContext: promptPackage.modelContext,

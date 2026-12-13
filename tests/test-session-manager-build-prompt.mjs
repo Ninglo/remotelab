@@ -383,7 +383,38 @@ assert.doesNotMatch(retiredWelcomePrompt, /WELCOME SYSTEM PROMPT/);
 
 // --- Regression: bare-user micro-agent with claude-stream-json should include continuation context ---
 
-const { setForkContext } = await import('../chat/history.mjs');
+const { setForkContext, appendEvents } = await import('../chat/history.mjs');
+// Preferences can change before the next input, so previousTool is already
+// Codex here. A resumed Codex thread still needs the intervening Claude turn.
+const switched = 'switch-back-test';
+const both = { ...baseSession, codexThreadId: 'old-codex', claudeSessionId: 'old-claude' };
+const input = (runId, family, content) => ({ type: 'message', role: 'user', runId, content, harnessFamily: family });
+await appendEvents(switched, [
+  input('one', 'codex-json', 'ALREADY_SEEN'),
+  input('two', 'claude-stream-json', 'Correction: keep the blue version.'),
+  { type: 'message', role: 'assistant', phase: 'commentary', runId: 'two', content: 'INTERIM_ONLY' },
+  ...Array.from({length: 100}, () => ({ type: 'tool_result', runId: 'two', output: 'TOOL_ONLY' })),
+  { type: 'message', role: 'user', runId: 'extra', requestId: 'unacknowledged', steeredInto: 'two', content: 'UNACKED' },
+  { type: 'message', role: 'assistant', runId: 'two', content: '<private>PROTOCOL_ONLY</private>Saved blue.txt.' },
+  { type: 'message', role: 'assistant', runId: 'two', messageKind: 'todo_list', content: 'CHECKLIST_ONLY' },
+], { observeUsage: false });
+const back = await buildPrompt(switched, both, 'Continue here', 'codex', 'codex');
+assert.ok(back.includes('Correction: keep the blue version.'), 'a resumed thread must see corrections from the other Harness');
+assert.match(back, /Saved blue\.txt/);
+assert.doesNotMatch(back, /ALREADY_SEEN|INTERIM_ONLY|TOOL_ONLY|PROTOCOL_ONLY|UNACKED|CHECKLIST_ONLY/);
+assert.ok(back.indexOf('Saved blue.txt') < back.indexOf('Continue here'));
+assert.doesNotMatch(await buildPrompt(switched, both, 'New task', 'codex', 'codex', null,
+  { skipSessionContinuation: true }), /Saved blue/);
+assert.doesNotMatch(await buildPrompt(switched, both, 'Same tool', 'claude', 'claude'), /Saved blue/);
+await appendEvents(switched, [input('three', 'codex-json', 'Continue here'),
+  { type: 'message', role: 'assistant', phase: 'final_answer', runId: 'three', content: 'Got the correction.' },
+  { type: 'message', role: 'assistant', runId: 'three', content: 'LATER_PROJECTION' },
+], { observeUsage: false });
+assert.doesNotMatch(await buildPrompt(switched, both, 'Next turn', 'codex', 'codex'), /Saved blue/);
+const backAgain = await buildPrompt(switched, both, 'Resume', 'claude', 'claude');
+assert.match(backAgain, /Continue here/);
+assert.match(backAgain, /Got the correction/);
+assert.doesNotMatch(backAgain, /Saved blue|LATER_PROJECTION/);
 await setForkContext('session-test-bare-user-cont', {
   mode: 'history',
   summary: '',

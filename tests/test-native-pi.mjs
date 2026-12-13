@@ -155,3 +155,43 @@ test('Pi successful native retry clears the earlier provider error', async () =>
   assert.equal(h.settled[0].error, undefined);
   h.driver.close();
 });
+
+test('Pi user-only settlement is a failure, never an empty success or an automatic replay', async () => {
+  const h = harness();
+  const first = h.driver.start('first');
+  h.respond(h.sent[0]);
+  await first;
+  h.driver.handle({ type: 'agent_start' });
+  h.driver.handle({ type: 'turn_start' });
+  h.driver.handle({ type: 'message_start', message: { role: 'user' } });
+  h.driver.handle({ type: 'message_end', message: { role: 'user' } });
+  const second = h.driver.submit({ id: 'extra', text: 'correction' });
+  h.respond(h.sent.at(-1));
+  await second;
+  h.driver.handle({ type: 'agent_settled' });
+  h.state();
+  assert.equal(h.settled.length, 1);
+  assert.equal(h.settled[0].status, 'failed');
+  assert.match(h.settled[0].error, /未返回/);
+  assert.equal(h.sent.filter(e => e.type === 'prompt').length, 2);
+  h.driver.close();
+});
+
+test('Pi pending steering cannot finish early and a later answer clears the missing response', async () => {
+  const h = harness();
+  const first = h.driver.start('first');
+  h.respond(h.sent[0]);
+  await first;
+  h.driver.handle({ type: 'agent_start' });
+  h.driver.handle({ type: 'message_end', message: { role: 'user' } });
+  h.driver.handle({ type: 'agent_settled' });
+  h.state({ pendingMessageCount: 1 });
+  assert.equal(h.settled.length, 0);
+  h.driver.handle({ type: 'agent_start' });
+  h.driver.handle({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+    content: [{ type: 'text', text: 'done' }] } });
+  h.driver.handle({ type: 'agent_settled' });
+  h.state();
+  assert.equal(h.settled[0].status, 'completed');
+  h.driver.close();
+});

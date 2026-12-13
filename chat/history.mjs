@@ -377,9 +377,50 @@ function getUserMessageTimestamp(currentStamp, event) {
   return event.timestamp || currentStamp || Date.now();
 }
 
+// Keep references instead of copying text. Native context belongs to the running
+// Harness, which may differ from the Session's already edited preferences.
+function indexConversationEvent(meta, event) {
+  indexSourceEvent(meta, event);
+  if (event.type !== 'message' || !event.runId) return;
+  if (event.role === 'user' && event.harnessFamily) {
+    const turns = meta.recentHarnessTurns ||= [];
+    turns.push({ family: event.harnessFamily, runId: event.runId, seq: event.seq });
+    if (turns.length > 16) turns.shift();
+    return;
+  }
+  const turn = meta.recentHarnessTurns?.at(-1);
+  if (!turn) return;
+  // Claude and some Pi providers emit ordinary replies without a phase.
+  // Do not replace a tagged answer with a later unphased projection.
+  if (event.role === 'assistant' && event.runId === turn.runId && !event.parentToolCallId) {
+    if (['final', 'final_answer'].includes(event.phase)) turn.answer = event.seq;
+    else if (!event.phase && !event.messageKind && !event.source) turn.unphased = event.seq;
+  }
+  if (event.role === 'user' && event.steeredInto === turn.runId) {
+    const inputs = turn.inputs ||= [];
+    inputs.push(event.seq);
+    if (inputs.length > 8) inputs.shift();
+  }
+}
+
+export async function interveningMessages(sessionId, family, throughSeq, accepted) {
+  const meta = await loadMeta(sessionId);
+  const turns = (meta.recentHarnessTurns || []).filter(turn => turn.seq <= throughSeq);
+  const gap = turns.slice(turns.findLastIndex(turn => turn.family === family) + 1);
+  const seqs = gap.flatMap(turn => [turn.seq, ...(turn.inputs || []), turn.answer || turn.unphased])
+    .filter(seq => seq && seq <= throughSeq).sort((a, b) => a - b).slice(-32);
+  const messages = [];
+  for (const seq of seqs) {
+    const event = await loadStoredEvent(sessionId, seq);
+    if (event?.type !== 'message') continue;
+    if (event.steeredInto && !await accepted(event)) continue;
+    messages.push(await hydrateEvent(sessionId, event));
+  }
+  return messages;
+}
+
 // Bound the lookup by source activity, independent of how many tools ran.
-// Only sequence numbers live in meta. Acceptance and revisions are rechecked
-// against the original records by the connector on every projection.
+// The connector rechecks acceptance and revisions against original records.
 const RECEIPT_WINDOW = 80;
 function indexSourceEvent(meta, event) {
   if (event.seq === 1) meta.recentSourceSeqs = [];
@@ -420,7 +461,7 @@ async function recoverHistoryHead(sessionId) {
     const event = await readJson(nextPath, null);
     if (!event) throw new Error('History head disappeared during recovery');
     if (event.seq !== meta.latestSeq + 1) throw new Error('History sequence mismatch; original preserved');
-    indexSourceEvent(meta, event);
+    indexConversationEvent(meta, event);
     meta = { ...meta, latestSeq: event.seq, size: meta.size + 1,
       lastEventAt: event.timestamp,
       lastUserMessageAt: getUserMessageTimestamp(meta.lastUserMessageAt, event),
@@ -442,7 +483,7 @@ async function appendEventUnlocked(sessionId, event) {
   const normalized = normalizeStoredEvent(event, seq);
   normalized.seq = seq;
   const stored = await storeEvent(sessionId, normalized);
-  indexSourceEvent(meta, stored);
+  indexConversationEvent(meta, stored);
   await saveMetaUnlocked(sessionId, {
     ...meta,
     latestSeq: seq,
@@ -474,7 +515,7 @@ async function appendEventsUnlocked(sessionId, events) {
     const normalized = normalizeStoredEvent(event, latestSeq);
     normalized.seq = latestSeq;
     const stored = await storeEvent(sessionId, normalized);
-    indexSourceEvent(meta, stored);
+    indexConversationEvent(meta, stored);
     appended.push(stored);
     lastEventAt = stored.timestamp || lastEventAt;
     lastUserMessageAt = getUserMessageTimestamp(lastUserMessageAt, stored);

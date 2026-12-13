@@ -631,6 +631,30 @@ assert.equal(
 assert.equal(authRefreshRuntime.authToken, 'fresh-token');
 assert.equal(authRefreshRuntime.authCookie, 'session_token=fresh-token');
 
+// Recovery is a property of the login GET. Concurrent startup jobs must
+// share one login, and permanent credential failures must surface immediately.
+const loginProbe = { statuses: [503, 302, 403, 302], attempts: 0 };
+const loginServer = http.createServer((req, res) => {
+  const status = loginProbe.statuses[loginProbe.attempts++] || 500;
+  res.writeHead(status, status === 302 ? { 'set-cookie': 'session_token=ready; HttpOnly' } : {});
+  res.end();
+});
+await new Promise(resolve => loginServer.listen(0, '127.0.0.1', resolve));
+try {
+  const runtime = { authToken: 'fixture', readServiceToken: async () => 'fixture',
+    config: { chatBaseUrl: `http://127.0.0.1:${loginServer.address().port}` } };
+  const cookies = await Promise.all(Array.from({ length: 6 }, () => ensureAuthCookie(runtime)));
+  assert.deepEqual(cookies, Array(6).fill('session_token=ready'));
+  assert.equal(loginProbe.attempts, 2);
+  await assert.rejects(ensureAuthCookie(runtime, true), /status 403/);
+  assert.equal(loginProbe.attempts, 3);
+  assert.equal(await ensureAuthCookie(runtime), 'session_token=ready');
+  assert.equal(loginProbe.attempts, 4);
+} finally {
+  loginServer.closeAllConnections();
+  await new Promise(resolve => loginServer.close(resolve));
+}
+
 let attachmentDownloadCookie = '';
 const attachmentDownloadServer = http.createServer((req, res) => {
   attachmentDownloadCookie = String(req.headers.cookie || '');

@@ -74,6 +74,32 @@ result = await requestResponseTime('s', 'extra', steeredStore);
 assert.equal(result.metricsMs.finalDelivery, null, 'unattributed root output does not answer a supplement');
 await assert.rejects(requestResponseTime('s', 'missing', store), /not found/);
 
+for (const state of ['unknown', 'delivery_failed', 'cancelled']) {
+  const copy = structuredClone(root);
+  copy.deliveries.at(-1).state = state;
+  result = await requestResponseTime('s', 'r', { byRequest: async () => copy });
+  assert.equal(result.replyState, state);
+  assert.equal(result.metricsMs.finalDelivery, null);
+}
+const plan = { connector: 'feishu', sourceRouteId: 'test',
+  target: { chatId: 'g', threadId: 't', conversationKind: 'thread' } };
+const pending = { ...extra, mainlineReply: null, deliveryPlan: plan, nativeReceipt: { accepted: true },
+  result: { state: 'failed' } };
+const parent = { ...root, deliveryPlan: plan, deliveries: [delivery('unlinked', 'final', plan)] };
+const unclaimed = () => requestResponseTime('s', 'extra', {
+  byRequest: async () => pending, byRunId: async () => parent,
+});
+result = await unclaimed();
+assert.equal(result.followupEvidence, 'other-reply-in-conversation');
+assert.equal(result.metricsMs.finalDelivery, null);
+assert.deepEqual(result.receiptIds, []);
+parent.deliveries[0].createdAt = t;
+assert.equal((await unclaimed()).followupEvidence, 'no-owner-reply-evidence');
+parent.mainlineReply = { contract: { noTextReason: 'fixture' } };
+assert.equal((await unclaimed()).followupEvidence, 'owner-chose-silence');
+parent.deliveryPlan = { ...plan, target: { ...plan.target, threadId: 'foreign' } };
+assert.equal((await unclaimed()).followupEvidence, undefined);
+
 // Runtime family is the accepted launch manifest, not a guess from model name.
 const id='run_'+'a'.repeat(24), rec={...root,runId:id};
 for (const [family,mode,ackResult,want] of [

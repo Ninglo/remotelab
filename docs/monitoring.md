@@ -48,6 +48,8 @@ The presentation asset allowlist includes `organization-view.js`. Validate proxy
 省略 Session 时沿当前执行环境。仅定点读取本实例 Request 及已关联的答复所属记录，不遍历目录或读取日志正文。
 运行中补充须有明确归属的回执；合并答复沿原契约追溯，不把整次执行的所有消息都算作已回答。
 最终正文及声明附件全部送达才提供完整交付耗时，运行状态另列，送达不等于任务验收。
+终答投递失败、结果未知、已取消时，单条查询的 `replyState` 分别显示 `delivery_failed`、`unknown`、`cancelled`，只有尚待确认的投递才显示 `awaiting-delivery`。
+对已接收但结算失败、没有单独归属的追加输入，`followupEvidence` 区分原对话另有文字送达、原交办明确静默和未查到相关回执。只查同一执行的原交办，不把相关消息的正文、回执或耗时转记到追加输入，也不据此重发。
 具体消息查询不接受 `--base-url`，避免把远端汇总与本地回执混用。
 
 这个入口不创建采集器、定时任务或模型判断，也不增加每轮注入规则。
