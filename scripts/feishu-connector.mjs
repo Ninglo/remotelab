@@ -162,6 +162,7 @@ import {
   normalizeFeishuResponsePolicy,
   isFeishuBotSender,
   mentionsFeishuBot,
+  missingRequiredFeishuMention,
   resolveFeishuBotIdentity,
   shouldRouteFeishuMessageToRemoteLab,
 } from '../connectors/feishu/response-policy.mjs';
@@ -2618,6 +2619,14 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
     process: async (entry, update) => {
       const intakeStartedAt = nowIso();
       if (entry.summary.sourceKind === 'choice_card') return processFeishuChoiceAction(runtime, entry, update, choiceDeps);
+      // Retain the transport receipt. Apply the same policy to queued events
+      // before any guest model, special command, project stream or attachment.
+      // An already prepared submission owns its retry and must be reconciled.
+      if (['im.message.receive_v1', 'replay'].includes(entry.sourceLabel) && !entry.submission
+          && entry.guestQaAnswer === undefined && !entry.admissionFailure
+          && missingRequiredFeishuMention(runtime, entry.summary)) {
+        return { ignored: true, reason: 'group_mention_required' };
+      }
       if (isFeishuSharedQaGroup(runtime, entry.summary)) {
         const eligible = isFeishuGuestQaMessage(runtime, entry);
         await appendFeishuEvent(runtime.storagePaths.eventsLogPath, {
@@ -2933,6 +2942,7 @@ async function main() {
     const accepted = await inbox.accept(summary.messageId || summary.eventId, { summary, raw, sourceLabel, ingressReceivedAt,
       ...(status ? { participationSnapshot: { key: status.key, mode: status.receptionMode, epoch: status.epoch, receivedAt: Date.now() } } : {}),
     });
+    if (sourceLabel === 'im.message.receive_v1' && missingRequiredFeishuMention(runtime, summary)) return {};
     if (!accepted.complete && await isAllowedByPolicy(config.accessPolicy, summary)) {
       if (sourceLabel === 'im.message.receive_v1') await displayChanged(sourceLabel, raw);
       if (runtime.config.groups?.[summary.chatId]?.proactivity) return {};

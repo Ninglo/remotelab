@@ -7,7 +7,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const testHome = await mkdtemp(join(tmpdir(), 'feishu-response-policy-'));
 setIsolatedTestHome(testHome);
-const { addProcessingReaction, handleMessage, loadConfig } = await import('../scripts/feishu-connector.mjs');
+const { addProcessingReaction, handleMessage, initializeInbox, loadConfig } = await import('../scripts/feishu-connector.mjs');
 const base = {
   messageId: 'routing-test', chatId: 'group-1', chatType: 'group',
   chatMode: 'group', messageType: 'text', messageText: 'hello', mentions: [],
@@ -238,6 +238,7 @@ try {
   await writeFile(configPath, JSON.stringify({ appId: 'test', appSecret: 'test', groups: {
     'work-topic': { responseMode: 'all' },
     'sharing-topic': { responseMode: 'mention_only' },
+    'quiet-topic': { responseMode: 'mention_required' },
   } }));
   const workTopicConfig = await loadConfig(configPath);
   const topicRuntime = {
@@ -248,7 +249,7 @@ try {
     }) } } } },
   };
   for (const [chatId, expected] of [
-    ['work-topic', ['submit']], ['sharing-topic', ['submit']], ['new-native-topic', ['submit']],
+    ['work-topic', ['submit']], ['sharing-topic', ['submit']], ['new-native-topic', ['submit']], ['quiet-topic', []],
   ]) {
     effects = [];
     await handleMessage(topicRuntime, { ...base, chatId, chatMode: '', threadId: `${chatId}-first`,
@@ -287,6 +288,56 @@ try {
   await check('failed submission does not activate subsequent unmentioned topic messages', {
     threadId: 'failed-admission',
   }, []);
+
+  const { shouldRouteFeishuMessageToRemoteLab: route } = await import('../connectors/feishu/response-policy.mjs');
+  const { loadFeishuConversationContext } = await import('../connectors/feishu/conversation-context.mjs');
+  const { loadLinkedFeishuProjectContext } = await import('../connectors/feishu/linked-project-context.mjs');
+  const strict = { ...base, chatId: 'quiet-topic', chatMode: 'topic', tenantKey: 'tenant-1' };
+  assert.equal(resolveFeishuGroupSettings(workTopicConfig, strict).responseMode, 'mention_required');
+  for (const chatMode of ['group', 'topic']) {
+    const root = { ...strict, chatMode, messageId: chatMode + '-root', threadId: chatMode + '-thread' };
+    const invited = { ...root, mentions: [{ openId: 'bot-self' }] };
+    effects = [];
+    await handleMessage(topicRuntime, invited, 'test', helpers);
+    assert.deepEqual(effects, ['submit']);
+    assert.equal((await findFeishuThreadSessionBinding(topicRuntime, root)).sessionId, 'routing-session');
+    for (const patch of [
+      {}, { mentions: [{ openId: 'all' }] }, { mentions: [{ openId: 'other-user' }] },
+      { messageText: '@Bot', mentionedBot: true, mentions: [{ name: 'Bot', openId: 'bot-union' }] },
+      { messageType: 'file' }, { messageType: 'merge_forward' }, { messageText: '/thread\n\nan explicit command' },
+      { parentId: root.messageId }, { threadId: '' }, { threadId: 'sibling' },
+    ]) {
+      const msg = { ...root, messageId: chatMode + '-followup', ...patch };
+      assert.equal(await route(topicRuntime, msg, { explicitCommand: true }), false);
+      effects = [];
+      const receipt = await handleMessage(topicRuntime, msg, 'test', helpers);
+      assert.equal(receipt.ignored, true);
+      assert.deepEqual(effects, []);
+    }
+    assert.equal(await route(topicRuntime, { ...root, mentions: [{ unionId: 'bot-union' }] }), true);
+    assert.equal(await route(topicRuntime, { ...invited, sender: { senderType: 'app', openId: 'bot-self' } }), false);
+    assert.equal(await route(topicRuntime, { ...root, chatType: 'p2p', chatMode: 'p2p' }), true);
+  }
+  // Test receipt processing without any transport, model or attachment clients.
+  const isolated = { config: { ...workTopicConfig, storageDir: join(testHome, 'inbox-test'),
+    projectLinks: [{ projectId: 'p', discussionChatId: 'quiet-topic', workChatId: 'work-topic' }] },
+    botIdentity: runtime.botIdentity, storagePaths: {} };
+  const inbox = initializeInbox(isolated);
+  for (const sourceLabel of ['im.message.receive_v1', 'replay']) {
+    const messageId = 'uninvited-' + sourceLabel;
+    const event = await inbox.accept(messageId, { summary: { ...strict, messageType: 'file',
+      messageId, resources: [{ fileKey: 'no-download' }] }, sourceLabel });
+    await inbox.tick();
+    await inbox.idle();
+    assert.deepEqual((await inbox.store.get(event.key)).receipt, { ignored: true, reason: 'group_mention_required' });
+  }
+  assert.equal(await loadFeishuConversationContext(isolated, { ...strict, mentions: [{ openId: 'bot-self' }] }), null);
+  assert.equal(await loadLinkedFeishuProjectContext(isolated, { chatId: 'work-topic' }), null);
+  for (const conflict of [{ participationMode: 'active' }, { proactivity: 'test' }]) {
+    await writeFile(configPath, JSON.stringify({ appId: 'test', appSecret: 'test',
+      groups: { target: { responseMode: 'mention_required', ...conflict } } }));
+    await assert.rejects(loadConfig(configPath), /mention_required/);
+  }
 
   console.log('Feishu access, response, durable thread continuation and processing acknowledgement tests passed');
 } finally {

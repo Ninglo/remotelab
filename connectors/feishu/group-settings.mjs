@@ -1,6 +1,6 @@
 import { normalizeProactivity } from './group-proactivity.mjs';
 import { buildFeishuResponseDecisionPrompt } from '../../lib/feishu-response-decision.mjs';
-import { buildFeishuTopicId, isFeishuTopicGroup } from './index.mjs';
+import { buildFeishuTopicId, isFeishuDocumentCommentSummary, isFeishuTopicGroup } from './index.mjs';
 import { normalizeDailyReportMemory } from './daily-report-memory.mjs';
 import { FEISHU_REACTION_CATALOG, normalizeFeishuReactionCandidates } from '../../lib/feishu-reaction-catalog.mjs';
 
@@ -23,10 +23,19 @@ export function defaultFeishuGroupParticipation(config = {}) {
   return config.defaultGroupParticipation || (config.responsePolicy?.group === 'mention_only' ? 'mention_only' : 'active');
 }
 
+// Exact chat configuration only. Missing topic metadata must never turn a
+// group message into an invitation. Private chats and document events have
+// their own admission rules.
+export function requiresFeishuGroupMention(config, summary) {
+  return config?.groups?.[summary?.chatId]?.responseMode === 'mention_required'
+    && !['p2p', 'private'].includes(summary.chatType) && !isFeishuDocumentCommentSummary(summary);
+}
+
 // Explicit per-chat policies survive the default for newly added groups.
 export function effectiveFeishuGroup(config = {}, chatId = '') {
   const group = config.groups?.[chatId] || {};
-  if (group.participationControls === false || (group.responseMode === 'mention_only' && !group.participationMode)) return group;
+  if (group.responseMode === 'mention_required' || group.participationControls === false
+    || (group.responseMode === 'mention_only' && !group.participationMode)) return group;
   const explicit = ['active', 'listening', 'paused'].includes(group.participationMode);
   if (explicit) return { participationControls: true, groupFeed: true, quickReactions: true, jevReactions: true, ...group,
     participationMode: 'ambient', initialParticipationMode: group.participationMode === 'listening' ? 'paused' : group.participationMode };
@@ -53,7 +62,10 @@ export function normalizeFeishuGroups(value = {}) {
     if (raw.participationControls && !['ambient', 'active', 'listening', 'paused'].includes(raw.participationMode)) throw new Error('participationControls requires ambient mode');
     if (raw.participationStatusCard !== undefined && typeof raw.participationStatusCard !== 'boolean') throw new Error('Invalid participationStatusCard');
     if (raw.participationStatusMessageId !== undefined && !/^om_[A-Za-z0-9_]+$/.test(raw.participationStatusMessageId)) throw new Error('Invalid participationStatusMessageId');
-    if (raw.responseMode !== undefined && !['all', 'mention_only'].includes(raw.responseMode)) throw new Error('Invalid group responseMode');
+    if (raw.responseMode !== undefined && !['all', 'mention_only', 'mention_required'].includes(raw.responseMode)) throw new Error('Invalid group responseMode');
+    if (raw.responseMode === 'mention_required' && (raw.participationMode || raw.proactivity || raw.groupFeed)) {
+      throw new Error('Group mention_required cannot be combined with participationMode, proactivity or groupFeed');
+    }
     if (raw.replyMode !== undefined && !['inline', 'thread'].includes(raw.replyMode)) throw new Error('Invalid group replyMode');
     if (raw.participationMode !== undefined && !['ambient', 'active', 'listening', 'paused'].includes(raw.participationMode)) throw new Error('Invalid group participationMode');
     if (raw.quickReactions !== undefined && typeof raw.quickReactions !== 'boolean') throw new Error('Invalid group quickReactions');
@@ -98,9 +110,8 @@ export function resolveFeishuGroupSettings(config = {}, summary = {}) {
     // No inherited bot-wide default: every group starts off independently.
     selfReview: !privateChat && group.selfReview === true,
     selfReviewRevision: group.selfReviewRevision || 0,
-    // Native topic groups always receive humans; ordinary groups keep their policies.
-    responseMode: topicGroup || group.participationMode === 'ambient' ? 'all' : group.responseMode
-      ?? 'mention_only',
+    responseMode: requiresFeishuGroupMention(config, summary) ? 'mention_required'
+      : topicGroup || group.participationMode === 'ambient' ? 'all' : group.responseMode ?? 'mention_only',
     replyMode: group.replyMode ?? config.replyPolicy?.chats?.[summary.chatId]
       ?? (ambient ? 'inline' : privateChat ? config.replyPolicy?.private : config.replyPolicy?.group) ?? (privateChat ? 'inline' : 'thread'),
     ...(ambient ? { participationMode: 'ambient' } : {}),

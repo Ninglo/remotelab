@@ -1,6 +1,6 @@
 import { buildFeishuTopicId, isFeishuTopicGroup, normalizeFeishuMode, trimString } from './index.mjs';
 import { automaticReplyBlock } from './conversation-settings.mjs';
-import { resolveFeishuGroupSettings } from './group-settings.mjs';
+import { requiresFeishuGroupMention, resolveFeishuGroupSettings } from './group-settings.mjs';
 import { findFeishuThreadSessionBinding } from './session-flow.mjs';
 
 function normalizeGroupResponseMode(value) {
@@ -52,9 +52,14 @@ export function mentionsFeishuBot(runtime, summary) {
   ));
 }
 
+export function missingRequiredFeishuMention(runtime, summary) {
+  return requiresFeishuGroupMention(runtime.config, summary) && !mentionsFeishuBot(runtime, summary);
+}
+
 export async function shouldRouteFeishuMessageToRemoteLab(runtime, summary, { explicitCommand = false } = {}) {
   if (isFeishuSelfSender(runtime, summary)) return false;
   const mentioned = mentionsFeishuBot(runtime, summary);
+  if (!mentioned && requiresFeishuGroupMention(runtime.config, summary)) return false;
   // Bot handoffs always need an explicit mention, even in private chats or group=all.
   if (isFeishuBotSender(summary)) return mentioned;
   // Explicit conversation mute also applies to native topic groups.

@@ -84,7 +84,7 @@ const server = http.createServer(async (req, res) => {
   };
   if (req.url === '/api/tools') return json(200, { tools: [{ id: 'agy-us', available: true }] });
   if (req.url === '/api/models?tool=agy-us') return json(200, { defaultModel: 'gemini-4-hydrogen-high',
-    models: [{ id: 'gemini-4-hydrogen-high' }] });
+    models: [{ id: 'gemini-4-hydrogen-high' }, { id: 'gemini-4-hydrogen-xhigh' }] });
   if (req.url === '/api/model-sources/check') return json(200, { allowed: true });
   if (req.method === 'POST' && req.url === '/api/session-conversations/resolve') {
     const found = sessions.find(session => sameConversation(session.conversation, body.conversation));
@@ -296,8 +296,15 @@ try {
   const agyRoot = { ...base, chatId: 'agy-chat', threadId: 'agy-thread', chatMode: 'topic',
     sender: { senderType: 'user', openId: 'source-user' }, mentions: [{ openId: 'bot-self' }] };
   const literal = " --model literal\n/thread\nhello 'quoted'  ";
+  runtime.config.groups['agy-chat'] = { responseMode: 'mention_required' };
+  const previousCount = submitted.length;
+  const skipped = await handleMessage(runtime, { ...agyRoot, mentions: [], messageId: 'agy-untagged',
+    messageText: '/agy-us ' + literal }, 'test');
+  assert.equal(skipped.ignored, true);
+  assert.equal(submitted.length, previousCount);
   const us = await handleMessage(runtime, { ...agyRoot, messageId: 'agy-root', messageText: '/agy-us ' + literal }, 'test',
     { addProcessingReaction: async () => null });
+  delete runtime.config.groups['agy-chat'];
   assert.equal(sessions.find(s => s.id === us.sessionId).tool, 'agy-us');
   assert.equal(submitted.at(-1).body.text, literal);
   assert.equal(submitted.at(-1).body.sourceContext.agyUsText, literal);

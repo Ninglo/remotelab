@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { feishuParticipantKey, feishuParticipantLabel } from './participant-attribution.mjs';
+import { requiresFeishuGroupMention } from './group-settings.mjs';
 
 const MAX_EVENT_TAIL_BYTES = 2 * 1024 * 1024;
 const MAX_CONTEXT_AGE_MS = 24 * 60 * 60 * 1000;
@@ -198,6 +199,8 @@ export async function loadLinkedFeishuProjectContext(runtime, summary) {
   const link = runtime?.config?.projectLinks?.find((entry) => linkedSource(entry, summary?.chatId));
   if (!link) return null;
   const source = linkedSource(link, summary.chatId);
+  // Historical audit records can predate a stricter per-message policy.
+  if (requiresFeishuGroupMention(runtime.config, source)) return null;
   const [legacyEvents, projectEvents] = await Promise.all([
     runtime?.storagePaths?.eventsLogPath ? readFeishuEventWindow(runtime.storagePaths.eventsLogPath, { now: parseTime(summary.createTime) || Date.now(),
       since: (parseTime(summary.createTime) || Date.now()) - MAX_CONTEXT_AGE_MS })

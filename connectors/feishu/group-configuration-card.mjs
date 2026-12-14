@@ -9,9 +9,11 @@ export function buildGroupConfigurationCard(record, view) {
   const states = { active: '主动参与', paused: '暂停' };
   const mode = record.mode === 'listening' ? 'paused' : record.mode || 'active';
   const selection = view.selection || {};
-  const responseLabel = view.participationControls === false
+  const requireMention = view.responseMode === 'mention_required';
+  const responseLabel = requireMention ? '每条消息需 @' : view.participationControls === false
     ? (view.responseMode === 'mention_only' ? '点名回应' : '按需回应（控制关闭）') : states[mode];
-  const elements = [md(view.nativeTopicGroup ? '本群每个话题独立承接工作。' : view.participationControls === false && view.responseMode === 'mention_only'
+  const elements = [md(requireMention ? '每次需要我回复时，请在当前消息中直接 @ 我。新话题、跟帖和命令都适用。'
+    : view.nativeTopicGroup ? '本群每个话题独立承接工作。' : view.participationControls === false && view.responseMode === 'mention_only'
     ? '沿用本群的点名回应设置。' : { active: '持续接收群消息，按讨论需要参与。',
     paused: '默认不参与群主线和话题讨论；@我可邀请我参加当前讨论，同一话题后续无需重复 @，其他讨论保持静默。' }[mode])];
   if (record.cardRenewalNotice) elements.unshift(md(record.cardRenewalNotice));

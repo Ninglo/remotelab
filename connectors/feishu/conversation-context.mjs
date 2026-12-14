@@ -6,6 +6,7 @@ import {
 } from './index.mjs';
 import { withTimeout } from '../../lib/connector-driver-transports.mjs';
 import { feishuParticipantLabel } from './participant-attribution.mjs';
+import { requiresFeishuGroupMention } from './group-settings.mjs';
 
 export const FEISHU_CONTEXT_MAX_MESSAGES = 100;
 export const FEISHU_CONTEXT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -232,7 +233,8 @@ export function boundFeishuGroupContext(source) {
 }
 
 export async function loadFeishuConversationContext(runtime, summary, options = {}) {
-  if (isFeishuDocumentCommentSummary(summary)) return null;
+  // A later mention must not import the skipped discussion as recent history.
+  if (isFeishuDocumentCommentSummary(summary) || requiresFeishuGroupMention(runtime.config, summary)) return null;
   const chatId = trimString(summary?.chatId);
   if (!chatId) return null;
   const currentMessageId = trimString(summary?.messageId);

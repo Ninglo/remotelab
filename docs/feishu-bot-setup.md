@@ -335,8 +335,8 @@ set an individual group's `responseMode: "mention_only"`. Connector-wide legacy
 `responsePolicy.group` remains accepted for compatibility; the new setting controls
 the default. Self and peer-Bot guards apply in every mode. Explicitly passive
 groups filter uninvited messages before attachment handling or model submission.
-An accepted topic binding permits later human follow-ups in that same topic;
-other groups, tenants and Bots never inherit it.
+Outside strict per-message mode an accepted topic binding permits later follow-ups in that topic.
+Other groups, tenants and Bots never inherit it.
 
 Only the managed group top-notice card is continuously maintained. A background
 refresh first compares displayed content and controls; unchanged data never
@@ -350,26 +350,42 @@ Unknown replacement sends stay pending across restart. See
 [group card presentation](feishu-project-links.md) for binding evidence and
 provider readback limitations.
 
-Work and learning topic groups that are intended as assistant task entry points
-must explicitly set `groups[chatId].responseMode: "all"`; do not infer their role
-from `chat_mode=topic` or their name. A sharing topic group can retain
-`responseMode: "mention_only"`. Review the actual group purpose and prior
-participation decisions when repairing a missing entry-point configuration;
-new groups otherwise use the active default. This intake setting does not remove explicit mute
-or the self/peer-Bot guards.
+### Require a direct mention on every group message
+
+Ask the operator to require a direct mention for the chosen Bot and chat, preserve
+other chats, and verify a fresh topic, a follow-up after a mention, and a direct
+mention. Supply the exact group and Bot identity. Set only that chat's
+`groups[chatId].responseMode` to `"mention_required"` and reload its connector.
+Remove any prompt that asks the model to stay silent. The setting conflicts with
+`participationMode`, active `proactivity` and `groupFeed`.
+
+| Per-chat mode | Ordinary group | Native topic group |
+| --- | --- | --- |
+| `all` | Existing participation rules | Human inputs admitted by default |
+| `mention_only` | Invite once, then continue in that thread | Legacy default admission |
+| `mention_required` | Direct mention on each message | Direct mention on each message |
+
+The strict mode checks the current event's structured Bot identifiers before
+model submission, reaction selection and attachment handling. It covers new
+topics, existing threads and slash commands. Plain names, quotes, mentions of
+other people and @all do not qualify. Skipped discussion is excluded from automatic
+history loading and linked-chat context. The connector can still store transport
+receipts. A new mention can continue the same Session. Private chats, sender
+access checks, self/peer-Bot guards, card actions, already admitted work and
+outbound notifications keep their existing rules.
 
 Each invited Thread creates or continues its own Session, scoped by Bot, tenant, chat
 and topic. The Session answers directed requests and relevant supplements;
 human-to-human chatter may remain silent,
 including forwarded messages, unless explicitly told to stay silent or paused.
 An accepted binding preserves Session continuity across connector restarts and
-admits later unmentioned human follow-ups. Quoting a message outside a Thread does not
+admits later unmentioned human follow-ups unless the chat requires a mention every time. Quoting a message outside a Thread does not
 create topic identity; it follows the group's mainline admission policy.
 Private messages are always admitted immediately after access control.
 The response filter runs before commands, reactions, attachments and AI submission,
 including stored-message replay. Mention matching uses the Bot's API identity.
 Session fallback never bypasses sender access control or Bot loop protection.
-Only an explicit mute on that topic pauses its reception; group mainline state is independent.
+An explicit topic mute applies independently of the group mainline.
 Session-start routing
 can be overridden per group with `groups` below.
 
@@ -783,6 +799,7 @@ exact plan before applying it, so retries keep the admitted Session snapshot.
 
 ### Mute a discussion
 
+In chats configured with `mention_required`, address commands to the Bot with a direct mention.
 Send `/mute` in a task thread to stop ordinary discussion messages from starting
 AI turns, including in native topic groups. Explicit conversation mute takes
 precedence over their default all-message admission. The Connector drops these
@@ -1142,7 +1159,7 @@ cancellation matches that conversation's Requests rather than unrelated work in
 a shared Session.
 
 Native topic groups and ordinary groups have different participation rules.
-In a native topic group, human messages enter their topic Session by default and
+Unless the group requires a mention on each message, human inputs in a native topic group enter their topic Session by default and
 receive replies through normal Harness conversation/steer. No Jev participation
 decision or participation status card gates these messages. Explicit `/mute` still
 blocks ordinary input in its conversation scope; a mention of this Bot or a task
@@ -1312,11 +1329,11 @@ cancels the matching unsent lease without recording a provider send.
 `replyPolicy.group` defaults to `thread`; `replyPolicy.private` defaults to
 `inline`. `replyPolicy.chats[chatId]` and `groups[chatId].replyMode` override the
 default with `inline` or `thread`. `groups[chatId]` also supports
-`responseMode` (`all`/`mention_only`), optional `systemPrompt`, and the
+`responseMode` (`all`/`mention_only`/`mention_required`), optional `systemPrompt`, and the
 exact-chat `participationMode: "active" | "paused"` setting
 (`"ambient"` remains a compatibility alias). New ordinary group mainlines use
 `defaultGroupParticipation` (active by default when no legacy global mention-only policy is explicitly configured). An existing explicit `responsePolicy.group: "mention_only"` remains mention-only unless the operator selects the new default; explicit per-group policies take
-precedence. A successfully bound topic continues without another mention. The
+precedence. A bound topic continues without another mention unless `mention_required` applies. The
 group prompt is appended to global instructions and applied to existing Sessions
 on their next input, while already accepted Runs retain their instruction snapshots.
 
