@@ -119,7 +119,9 @@ export function createMeetingScopeChecker(runtime, api, options = {}) {
         || (botCalendar?.reason === 'bot_calendar_lookup_failed'
           && ['calendar_occurrence', 'calendar_attendee_list'].includes(botCalendar.stage)
           && [191002, 194001].includes(Number(botCalendar.error?.code)));
-      const fallback = unavailable && policy.scope.fallbackCalendarSource
+      const hasFallback = Boolean(policy.scope.fallbackCalendarSource)
+        || (Array.isArray(policy.scope.fallbackCalendarSources) && policy.scope.fallbackCalendarSources.length > 0);
+      const fallback = unavailable && hasFallback
         ? await checkFallbackCalendar(policy, data.meeting, savedMatches ? saved : null, endedAt, api, cli, botCalendar) : null;
       if (fallback?.allowed || unresolvedMeetingScope(fallback)) return fallback;
       if (unresolvedMeetingScope(botCalendar)) return botCalendar;

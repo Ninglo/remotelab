@@ -127,5 +127,65 @@ try {
   const exact = await expect('fallback_calendar_invited_group');
   assert(!exact.calls.some(([, url]) => url.endsWith('/instances')));
   await expect('fallback_calendar_instance_unverified', { meeting: { calendar_event_id: uid + '_1' } });
+
+  // Multi-calendar fallback chain with per-entry CLI profile and early exit on definite negative.
+  const chainCalls = [];
+  const chainApi = async ({ url, method, data }) => {
+    chainCalls.push(['bot', url]);
+    if (url === '/open-apis/vc/v1/meetings/' + id) return { meeting: { id, calendar_event_id: instance, start_time: start, owner: { id: 'ou_other' } } };
+    if (url === base + 'primary') return { calendars: [{ calendar: { calendar_id: 'bot' } }] };
+    if (url === base + 'bot/events/' + instance) fail(193001);
+    if (url === base + 'primarys') {
+      assert.equal(method, 'POST');
+      const u = data.user_ids[0];
+      return { calendars: [{ user_id: u, calendar: { type: 'primary', calendar_id: `${u}@cal` } }] };
+    }
+    if (url === `${base}ou_first%40cal/events/${instance}`) fail(193001);
+    if (url === `${base}ou_second%40cal/events/${instance}`) return { event };
+    if (url === `${base}ou_second%40cal/events/${instance}/attendees`) fail(194001);
+    if (url === '/open-apis/im/v1/chats/oc_team/members/is_in_chat') return { is_in_chat: true };
+    assert.fail('Unexpected chain Bot request: ' + url);
+  };
+  let chainRows = [invited];
+  const chainCli = async (args, identity, options) => {
+    assert.equal(identity, 'user');
+    chainCalls.push([options?.profile || 'default', args[0] === 'calendar' ? 'primary' : args[2]]);
+    if (args[0] === 'calendar') return { calendars: [{ user_id: 'ou_third', calendar: { type: 'primary', calendar_id: 'ou_third@cal' } }] };
+    if (args[2] === `${base}ou_third%40cal/events/${instance}`) return { event };
+    if (args[2] === `${base}ou_third%40cal/events/${instance}/attendees`) return { items: chainRows, has_more: false };
+    assert.fail('Unexpected chain CLI request: ' + args[2]);
+  };
+  const chainCheck = createMeetingScopeChecker({ config: { storageDir: root } }, chainApi, { cli: chainCli });
+  const chainDecision = await chainCheck({
+    ...policy,
+    scope: {
+      ...policy.scope,
+      fallbackCalendarSources: [
+        { ownerOpenId: 'ou_first', authorizationRef: 'feishu:om_1', reader: 'bot', notBefore: when },
+        { ownerOpenId: 'ou_second', authorizationRef: 'feishu:om_2', reader: 'bot', notBefore: when },
+        { ownerOpenId: 'ou_third', authorizationRef: 'feishu:om_3', ownerAuthorizationRef: 'feishu:om_3u', reader: 'owner', profile: 'bot-2-third', notBefore: when },
+      ],
+    },
+  }, discovery);
+  assert.equal(chainDecision.allowed, true);
+  assert.equal(chainDecision.reason, 'fallback_calendar_invited_group');
+  assert.equal(chainDecision.calendarOwnerOpenId, 'ou_third');
+  assert.equal(chainDecision.calendarProfile, 'bot-2-third');
+  assert(chainCalls.some(([who]) => who === 'bot-2-third'));
+
+  chainCalls.length = 0;
+  chainRows = [{ type: 'user', user_id: 'ou_third' }];
+  const stopDecision = await chainCheck({
+    ...policy,
+    scope: {
+      ...policy.scope,
+      fallbackCalendarSources: [
+        { ownerOpenId: 'ou_third', authorizationRef: 'feishu:om_3', ownerAuthorizationRef: 'feishu:om_3u', reader: 'owner', profile: 'bot-2-third', notBefore: when },
+        { ownerOpenId: 'ou_first', authorizationRef: 'feishu:om_1', reader: 'bot', notBefore: when },
+      ],
+    },
+  }, discovery);
+  assert.equal(stopDecision.reason, 'fallback_calendar_no_invited_group');
+  assert(!chainCalls.some(([, u]) => String(u).includes('ou_first')));
   console.log('meeting fallback calendar: identity, cutoff, exact instance, complete pagination, group membership and access failures passed');
 } finally { await rm(root, { recursive: true, force: true }); }

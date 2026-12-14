@@ -171,23 +171,27 @@ provider source chat, this route requires an exact registered calendar UID.
 `participantMatch: "invitation"` requires only the actual group invitation and
 Bot membership, not a human join or manual confirmation. `"any"` requires at
 least one listed person to have joined; `"all"` (the default) requires all listed
-people. A roster entry or invitation alone is not attendance. A native card in
+people. `"series"` admits an explicitly approved `confirmedBinding` without a
+human attendance filter while still verifying the exact confirmed occurrence,
+active Bot membership and any readable invitation list. Individual `targets[uid]`
+entries may override `participantMatch` and `requiredParticipantOpenIds`. A roster entry or invitation alone is not attendance. A native card in
 the registered chat locates the
 organizer's calendar; it does not prove an invitation. Read the exact confirmed
 occurrence, not the recurring master. If the meeting only supplies the master,
-resolve one matching occurrence in the meeting's own start/end window; reject
-ambiguous and cancelled occurrences. An active chat-type invitation and current
+resolve one matching occurrence in the meeting's own start/end window (falling
+back to the series-scoped `instances` endpoint when `instance_view` returns
+`191002`); reject ambiguous and cancelled occurrences. An active chat-type invitation and current
 Bot membership are required. A different UID is a new registration, even if the
 title is unchanged.
 
 Calendar details and invitation lists have separate resource permissions.
 A card may permit basic details while its attendee-list call returns `194001`;
 the organizer calendar can return the list or deny it independently. If the
-organizer explicitly approved an opaque series-to-chat binding, the registered
+organizer or authorized operator explicitly approved an opaque series-to-chat binding, the registered
 target may also specify `confirmedBinding: { organizerCalendarId, sourceRef }`
 (the exact organizer calendar and original `feishu:om_…` confirmation). That
 binding may locate the calendar without a card and substitutes only for a
-`194001` list denial in the `any`/`all` attendance modes, not in `invitation`
+`194001` list denial in the `any`/`all`/`series` modes, not in `invitation`
 mode and not for a proven missing or removed group invitation. Keep a denial
 without eligible evidence in the scope record and do not read materials.
 No new user OAuth or permission write is part of this path. To roll back, remove
@@ -254,7 +258,13 @@ access throughout. A free/busy reader may locate the event and still receive
 Only after the owner approves ongoing invitation checks, the operator can set
 `reader: "owner"`, record that decision in `ownerAuthorizationRef` as a
 `feishu:om_…` reference and set the activation cutoff to the approved time.
-The existing profile must have calendar and event read access. Its primary
+Multiple owners can be chained in order via `fallbackCalendarSources` (an array
+of the same objects, each optionally naming an isolated `lark-cli` `profile` so
+distinct personal logins never overwrite one another); when an earlier calendar
+cannot see the event (`193001`) or lacks attendee-list permission (`194001`),
+the next configured calendar is checked, whereas a readable list with no
+eligible Bot group stops immediately.
+The selected profile must have calendar and event read access. Its primary
 calendar ID and open ID must both match the Bot's lookup before any event
 read. The code never initiates login, changes sharing or selects another
 account on failure. Remove the fallback entry to stop these reads.

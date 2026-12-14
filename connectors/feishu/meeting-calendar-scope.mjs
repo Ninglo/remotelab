@@ -3,6 +3,7 @@ import { materialError } from './meeting-materials.mjs';
 const chatPattern = /^oc_[A-Za-z0-9]+$/;
 const eventPattern = /^([A-Za-z0-9-]+)_(0|[1-9]\d*)$/;
 const calendarPattern = /^[A-Za-z0-9_.@-]{1,250}$/;
+const profilePattern = /^[A-Za-z0-9_-]{1,64}$/;
 const calendarPath = id => `/open-apis/calendar/v4/calendars/${encodeURIComponent(id)}/events`;
 const joinIds = participants => new Set((Array.isArray(participants) ? participants : [])
   .filter(p => Number(p?.first_join_time) > 0 || Number(p?.in_meeting_duration) > 0)
@@ -15,14 +16,27 @@ async function readConfirmedOccurrence(get, base, eventId, startedAt, endedAt) {
     const start = Number(startedAt);
     const end = Math.floor(endedAt / 1000);
     if (!(start > 0 && end > start && end - start < 86400)) return null;
-    const { items } = await get(`${base}/instance_view`, { start_time: String(start), end_time: String(end) });
-    if (!Array.isArray(items)) throw Error('Incomplete calendar instance view');
     const uid = eventPattern.exec(eventId)?.[1];
-    const matches = items.filter(item => eventPattern.exec(item.event_id || '')?.[1] === uid
-      && !item.event_id.endsWith('_0') && item.status === 'confirmed'
-      && Number(item.start_time?.timestamp) < end && Number(item.end_time?.timestamp) > start);
-    if (matches.length !== 1) return null;
-    const exactId = matches[0].event_id;
+    const overlaps = row => Number(row?.start_time?.timestamp) < end && Number(row?.end_time?.timestamp) > start;
+    let exactId;
+    try {
+      const { items } = await get(`${base}/instance_view`, { start_time: String(start), end_time: String(end) });
+      if (!Array.isArray(items)) throw Error('Incomplete calendar instance view');
+      const matches = items.filter(item => eventPattern.exec(item.event_id || '')?.[1] === uid
+        && !item.event_id.endsWith('_0') && item.status === 'confirmed' && overlaps(item));
+      if (matches.length !== 1) return null;
+      exactId = matches[0].event_id;
+    } catch (error) {
+      if (Number(materialError(error).code) !== 191002) throw error;
+      for await (const item of calendarRows(get, `${base}/${eventId}/instances`,
+        { start_time: String(start), end_time: String(end) })) {
+        if (eventPattern.exec(item.event_id || '')?.[1] !== uid || item.event_id.endsWith('_0')
+          || item.status !== 'confirmed' || !overlaps(item)) continue;
+        if (exactId) return null;
+        exactId = item.event_id;
+      }
+      if (!exactId) return null;
+    }
     ({ event } = await get(`${base}/${exactId}`));
     if (event?.event_id !== exactId) return null;
   }
@@ -106,7 +120,8 @@ export async function checkBotCalendarMeetingSource(policy, meeting, endedAt, ap
 // Bind a single primary calendar to its owner through this app. Owner reads
 // require a separately recorded grant and the same profile's current identity.
 async function fallbackReader(config, api, cli) {
-  const { ownerOpenId, reader } = config;
+  const { ownerOpenId, reader, profile } = config;
+  const runCli = (args, identity) => profile ? cli(args, identity, { profile }) : cli(args, identity);
   const { calendars } = await api({ method: 'POST', url: '/open-apis/calendar/v4/calendars/primarys',
     params: { user_id_type: 'open_id' }, data: { user_ids: [ownerOpenId] } });
   const entry = calendars?.length === 1 && calendars[0];
@@ -114,10 +129,10 @@ async function fallbackReader(config, api, cli) {
   if (entry?.user_id !== ownerOpenId || entry?.calendar?.type !== 'primary'
     || !calendarPattern.test(id || '') || entry.calendar.is_deleted) return null;
   if (reader === 'bot') return { base: calendarPath(id), get: (url, params) => api({ method: 'GET', url, params }) };
-  const result = await cli(['calendar', 'calendars', 'primary', '--user-id-type', 'open_id'], 'user');
+  const result = await runCli(['calendar', 'calendars', 'primary', '--user-id-type', 'open_id'], 'user');
   const account = result?.calendars?.length === 1 && result.calendars[0];
   if (account?.user_id !== ownerOpenId || account?.calendar?.calendar_id !== id) return null;
-  return { base: calendarPath(id), get: (url, params) => cli(['api', 'GET', url,
+  return { base: calendarPath(id), get: (url, params) => runCli(['api', 'GET', url,
     ...(params ? ['--params', JSON.stringify(params)] : [])], 'user') };
 }
 
@@ -143,8 +158,7 @@ async function fallbackOccurrence(get, base, eventId, start, end) {
   return overlaps(event) ? event.event_id : null;
 }
 
-export async function checkFallbackCalendar(policy, meeting, saved, endedAt, api, cli, previous) {
-  const config = policy.scope.fallbackCalendarSource;
+async function checkSingleFallbackCalendar(config, meeting, saved, endedAt, api, cli, previous) {
   const cutoff = Date.parse(config?.notBefore);
   if (!Number.isFinite(cutoff) || !Number.isFinite(endedAt) || endedAt < cutoff) return null;
   const eventId = meeting.calendar_event_id;
@@ -154,11 +168,13 @@ export async function checkFallbackCalendar(policy, meeting, saved, endedAt, api
   const ref = /^feishu:om_[A-Za-z0-9]+$/;
   if (!/^ou_[A-Za-z0-9]+$/.test(config.ownerOpenId || '') || !ref.test(config.authorizationRef || '')
     || !['bot', 'owner'].includes(config.reader)
+    || (config.profile !== undefined && !profilePattern.test(config.profile))
     || (config.reader === 'owner' && !ref.test(config.ownerAuthorizationRef || ''))) {
     return reject('fallback_calendar_not_authorized');
   }
   evidence.calendarReader = config.reader;
   evidence.calendarOwnerOpenId = config.ownerOpenId;
+  if (config.profile) evidence.calendarProfile = config.profile;
   evidence.authorizationRef = config.reader === 'owner' ? config.ownerAuthorizationRef : config.authorizationRef;
   const start = Number(meeting.start_time), end = Math.floor(endedAt / 1000);
   const detail = eventPattern.exec(eventId || ''), observed = eventPattern.exec(saved?.calendarEventId || '');
@@ -194,6 +210,24 @@ export async function checkFallbackCalendar(policy, meeting, saved, endedAt, api
   }
 }
 
+export async function checkFallbackCalendar(policy, meeting, saved, endedAt, api, cli, previous) {
+  const configs = Array.isArray(policy.scope.fallbackCalendarSources)
+    ? policy.scope.fallbackCalendarSources
+    : (policy.scope.fallbackCalendarSource ? [policy.scope.fallbackCalendarSource] : []);
+  let unresolved = null, last = null;
+  for (const config of configs) {
+    const decision = await checkSingleFallbackCalendar(config, meeting, saved, endedAt, api, cli, previous);
+    if (!decision) continue;
+    if (decision.allowed) return decision;
+    if (['fallback_calendar_no_invited_group', 'fallback_calendar_bot_not_in_invited_group'].includes(decision.reason)) {
+      return decision;
+    }
+    if (!unresolved && decision.reason === 'fallback_calendar_lookup_failed') unresolved = decision;
+    last = decision;
+  }
+  return unresolved || last;
+}
+
 // This adds only designated calendar sources. A card is a locator, not proof
 // that this occurrence invited the chat. No personal identity or calendar scan.
 export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt, api) {
@@ -215,11 +249,18 @@ export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt
   if (detailId && observerId && detailId !== observerId
     && (!detail || !observer || detail[1] !== observer[1] || (detail[2] !== '0' && observer[2] !== '0')))
     return reject('calendar_instance_unverified');
-  const required = config.requiredParticipantOpenIds;
-  const participantMatch = config.participantMatch === undefined ? 'all' : config.participantMatch;
+  const confirmed = /^feishu:om_[A-Za-z0-9]+$/.test(target.confirmedBinding?.sourceRef || '')
+    && calendarPattern.test(target.confirmedBinding?.organizerCalendarId || '');
+  const required = target.requiredParticipantOpenIds ?? config.requiredParticipantOpenIds;
+  const participantMatch = target.participantMatch === undefined
+    ? (config.participantMatch === undefined ? 'all' : config.participantMatch)
+    : target.participantMatch;
   const invitationOnly = participantMatch === 'invitation';
+  const seriesOnly = participantMatch === 'series';
   evidence.participantMatch = participantMatch;
-  if (!invitationOnly) {
+  if (seriesOnly) {
+    if (!confirmed) return reject('calendar_participation_unconfigured');
+  } else if (!invitationOnly) {
     if (!Array.isArray(required) || !required.length || !required.every(id => /^ou_[A-Za-z0-9_]+$/.test(id))
       || !['any', 'all'].includes(participantMatch)) return reject('calendar_participation_unconfigured');
     const attended = joinIds(meeting.participants);
@@ -233,8 +274,6 @@ export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt
   try {
     // Registered organizer confirmation is a separate scoped authorization,
     // only a fallback for a denied attendee read, never for a known non-invite.
-    const confirmed = /^feishu:om_[A-Za-z0-9]+$/.test(target.confirmedBinding?.sourceRef || '')
-      && calendarPattern.test(target.confirmedBinding?.organizerCalendarId || '');
     let calendarId;
     if (/^om_[A-Za-z0-9]+$/.test(target.cardMessageId || '')) {
       const { items } = await get(`/open-apis/im/v1/messages/${target.cardMessageId}`);
@@ -288,7 +327,9 @@ export async function checkCalendarMeetingSource(policy, meeting, saved, endedAt
     if (member.is_in_chat !== true) return reject('calendar_bot_not_in_source_group');
     return { allowed: true, reason: source, ...evidence, evidence: invitationOnly
       ? 'exact_calendar_occurrence_group_invitation_and_bot_membership'
-      : 'exact_calendar_occurrence_actual_attendance_and_bot_membership' };
+      : seriesOnly
+        ? 'exact_calendar_occurrence_confirmed_series_and_bot_membership'
+        : 'exact_calendar_occurrence_actual_attendance_and_bot_membership' };
   } catch (error) {
     return reject('calendar_source_lookup_failed', { stage, error: materialError(error) });
   }

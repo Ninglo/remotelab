@@ -45,11 +45,16 @@ export function transcriptLink(xml) {
   }
   return '';
 }
+const profilePattern = /^[A-Za-z0-9_-]{1,64}$/;
 export function createMeetingCli(runtime) {
   return async (args, identity = 'bot', options = {}) => {
+    const profile = options.profile !== undefined
+      ? (profilePattern.test(options.profile) ? options.profile : '')
+      : (runtime.config.sourceRouteId || 'default');
+    if (!profile) throw new Error('Invalid Feishu CLI profile');
     let stdout;
     try {
-      ({ stdout } = await exec(process.execPath, [launcher, '--profile', runtime.config.sourceRouteId || 'default', ...args,
+      ({ stdout } = await exec(process.execPath, [launcher, '--profile', profile, ...args,
         '--as', identity, '--format', 'json'], { cwd: options.cwd, timeout: 60000, maxBuffer: 24 * 1024 * 1024,
         env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' } }));
     } catch (error) {
