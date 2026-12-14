@@ -5,6 +5,7 @@ import { startRuntimeHealth } from './chat/runtime-health.mjs';
 import { startRecentErrorServiceSource } from './chat/recent-error-service-source.mjs';
 import { startRecentErrorAlerts } from './chat/recent-error-alerts.mjs';
 import { startCacheRelease } from './chat/cache-release.mjs';
+import { startWorkbenchAdmission } from './lib/workbench-admission.mjs';
 
 const http = await import('http');
 // Finish the mail worker's shared async dependency graph before starting the
@@ -51,6 +52,7 @@ const [
   import('./chat/personal-codex-auth.mjs'),
 ]);
 
+await startWorkbenchAdmission(CONFIG_DIR);
 let ready = false;
 let resolveReady;
 const serverReady = new Promise(resolve => { resolveReady = resolve; });

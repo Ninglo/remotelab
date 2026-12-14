@@ -98,7 +98,8 @@ try {
   assert.equal(received.at(-1).headers.cookie, undefined);
   assert.equal(received.at(-1).headers.authorization, `Basic ${Buffer.from('desktop:private-upstream-password').toString('base64')}`);
   assert.equal((await request('/browser/app/ui.js')).headers.get('content-type'), 'text/javascript');
-  assert.equal((await request('/browser/app/ui.js', second)).status, 200, 'every authenticated person can use the shared desktop');
+  assert.equal((await request('/browser/app/ui.js', second)).status, 403, 'shared desktop remains administrator-only');
+  await rejectedUpgrade({ ...second, Origin: base }, 403);
   assert.equal((await request('/browser/vnc.html', primary, 'POST')).status, 405);
   assert.equal((await request('/browser/websockify')).status, 426);
   await rejectedUpgrade({ Origin: base }, 401);
@@ -106,7 +107,7 @@ try {
   await rejectedUpgrade({ ...primary, Origin: 'https://attacker.invalid' }, 403);
   await rejectedUpgrade({ ...primary, Origin: base }, 404, '/browser/other-socket');
   const ws = new WebSocket(`${base.replace('http:', 'ws:')}/browser/websockify`, ['binary'], {
-    headers: { ...second, Origin: base },
+    headers: { ...primary, Origin: base },
   });
   const banner = await once(ws, 'message');
   assert.equal(banner[0].toString(), 'RFB 003.008\n');
@@ -124,7 +125,7 @@ try {
   await rm(configFile);
   assert.equal((await request('/browser/')).status, 404);
   await rejectedUpgrade({ ...primary, Origin: base }, 404);
-  console.log('browser-desktop-proxy: authenticated people, expiry, private headers, assets, binary WS, Origin, disabled/config validation passed');
+  console.log('browser-desktop-proxy: administrator-only, expiry, private headers, assets, binary WS, Origin, disabled/config validation passed');
 } finally {
   for (const ws of upstreamWs.clients) ws.terminate();
   upstreamWs.close();

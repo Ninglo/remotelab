@@ -1,4 +1,5 @@
 import { isSessionAdministrator } from './session-access.mjs';
+import { admittedActor, workbenchAdmissionEnabled } from '../lib/workbench-admission.mjs';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -23,7 +24,7 @@ export function isBrowserDesktopPath(pathname) {
 async function authStatus(req) {
   await authenticateBearerToken(req);
   const session = getAuthSession(req);
-  return session ? (isSessionAdministrator(session) ? 200 : 403) : 401;
+  return session ? (admittedActor(session) && isSessionAdministrator(session) ? 200 : 403) : 401;
 }
 
 async function loadDesktop() {
@@ -162,6 +163,12 @@ export async function handleBrowserDesktopUpgrade(req, socket, head) {
     peer = upstreamSocket;
     if (socket.destroyed) { peer.destroy(); return; }
     connected = true;
+    if (workbenchAdmissionEnabled()) {
+      const actor = getAuthSession(req);
+      const timer = setInterval(() => { if (!admittedActor(actor)) socket.destroy(); }, 5_000);
+      timer.unref();
+      socket.once('close', () => clearInterval(timer));
+    }
     const headers = ['HTTP/1.1 101 Switching Protocols', 'Connection: Upgrade', 'Upgrade: websocket'];
     for (const name of ['sec-websocket-accept', 'sec-websocket-protocol']) {
       if (response.headers[name]) headers.push(`${name}: ${response.headers[name]}`);

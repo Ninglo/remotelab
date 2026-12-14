@@ -257,6 +257,17 @@ Notes:
 - the connector forwards mostly the rendered user message plus mention-token hints, not a large blob of transport metadata
 - `accessPolicy.mode` defaults to `all`; use `whitelist` when only selected senders may use the Bot
 
+#### Department admission
+
+Ask the agent: “Use this instance's Feishu directory departments for both Bot tasks and the web workbench. Verify the exact app, company, departments, existing accounts and administrator coverage before cutover. Keep employee websites and Session ownership unchanged.” Provide the target instance and exact departments. This mode is opt-in and uses direct members, not group membership or display names.
+
+- Verify `contact.v3.user.findByDepartment` with the connector's app identity, including pagination and directory visibility. Use the same app and realm as the Feishu device provider in `site-login.json`. Back up the old connector policy and sender file privately.
+- In the instance config directory set `workbench-admission.json` to `{"version":1,"appId":"cli_example","realm":"example","tenantKey":"company","departmentIds":["od-example"]}` with verified values. In `feishu-connectors/<realm>/config.json`, use `"accessPolicy":{"mode":"whitelist","workbenchDepartments":true}`. Do not combine this with tenant, group, guest or inline sender exceptions.
+- The connector owns its `allowed-senders.json` snapshot. Stage a complete snapshot with `syncDepartmentMembers` in `lib/workbench-admission.mjs`, verify counts, and restart the core and that connector together. Verify both membership counts, connector readiness and the [web login boundary](employee-site-login.md). Changing the department selection requires another coordinated restart. To revert, restore the previous policy and sender file together and restart both services.
+- The connector refreshes the department union every five minutes; the web service normally reads it within five seconds. Only a complete refresh replaces the snapshot. A failed refresh retries after 30 seconds. Without a matching snapshot less than 15 minutes old, human workbench and Bot admission close, not fall back to company-wide access. This does not revoke employee login or connector service authentication.
+
+#### Other whitelist modes
+
 To keep a Bot usable in external groups while admitting only your company's
 members, set `accessPolicy.mode` to `whitelist` and put only the company's
 verified tenant key in `allowed-senders.json`:

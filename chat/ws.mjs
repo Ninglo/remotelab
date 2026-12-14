@@ -1,4 +1,5 @@
 import { WebSocketServer } from 'ws';
+import { admittedActor, workbenchAdmissionEnabled } from '../lib/workbench-admission.mjs';
 import { isAuthenticated, getAuthSession } from '../lib/auth.mjs';
 import { setWss } from './ws-clients.mjs';
 import { getPageBuildInfo } from './router.mjs';
@@ -26,6 +27,15 @@ export function attachWebSocket(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const voiceRelayWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
   setWss(wss);
+  if (workbenchAdmissionEnabled()) {
+    const timer = setInterval(() => {
+      for (const client of [...wss.clients, ...voiceRelayWss.clients]) {
+        if (!admittedActor(client._authSession)) client.close(1008, 'Workbench access expired');
+      }
+    }, 5_000);
+    timer.unref();
+    server.once('close', () => clearInterval(timer));
+  }
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -38,7 +48,7 @@ export function attachWebSocket(server) {
       return;
     }
 
-    if (!isAuthenticated(req)) {
+    if (!isAuthenticated(req) || !admittedActor(getAuthSession(req))) {
       if (url.pathname === DOUBAO_VOICE_WS_PATH) {
         console.warn(`[voice-relay] rejected unauthenticated websocket upgrade path=${url.pathname}`);
       }

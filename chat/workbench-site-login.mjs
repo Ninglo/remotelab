@@ -1,5 +1,6 @@
 import { employeeSitePerson, sameSiteOrigin } from './employee-site-auth.mjs';
 import { readBody } from '../lib/utils.mjs';
+import { admittedPerson, admittedActor } from '../lib/workbench-admission.mjs';
 import { loadAuthDocument, getWebIdentity, updateAuthDocument } from '../lib/auth-config.mjs';
 import { loadEmployeeSiteSettings } from '../lib/site-publication-policy.mjs';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ async function registerWorkbenchPerson(employee, settings) {
   const saved = await updateAuthDocument(d => {
     const person = d.people.find(p => p.id === employee.id);
     const identity = configuredFeishuIdentity(person, settings);
-    if (!person || !identity) throw registrationError(403, '飞书身份已变化，请重新登录');
+    if (!person || !identity || !admittedPerson(person)) throw registrationError(403, '飞书身份已变化，请重新登录');
     if (workbenchCredential(person)) return person.id; // A retry never renames an enrolled account.
     if (d.administratorPersonIds.includes(person.id)) throw registrationError(403, '管理员账号恢复须使用专门的维护程序');
     person.discovered = false;
@@ -70,7 +71,7 @@ export function createWorkbenchSiteLogin({ personFor = employeeSitePerson,
     try {
       const existing = current(req);
       // Never switch an already authenticated browser to a second Person.
-      if (existing && existing.authKind !== 'service') return redirect(next);
+      if (existing && existing.authKind !== 'service' && admittedActor(existing)) return redirect(next);
       if (!explicit && parseCookies(req.headers.cookie || '').workbench_sso_paused === '1') return false;
       const employee = await personFor(req, res);
       if (!employee && completion) return send(401, { error: '请先完成飞书身份确认' });
@@ -78,6 +79,13 @@ export function createWorkbenchSiteLogin({ personFor = employeeSitePerson,
         ? redirect('/site-login?returnTo=' + encodeURIComponent('/login/feishu?next=' + encodeURIComponent(next))) : false;
       const auth = await document();
       let person = auth.people.find(p => p.id === employee.id);
+      if (!admittedPerson(person)) {
+        if (!explicit) return false;
+        const error = '此账号不在工作台使用范围内。已共享的产物可通过原链接访问。';
+        if (completion) return send(403, { error });
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(error); return true;
+      }
       let credential = workbenchCredential(person);
       let web = person && getWebIdentity(person);
       if (!credential || !web) {

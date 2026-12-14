@@ -179,7 +179,11 @@ export async function reconcileDocumentBinding(runtime, binding, summary) {
         if (!liveBinding?.enabled || liveBinding.generation !== binding.generation) throw new Error('Document binding disabled or changed before admission');
         const item = state.pending[0];
         const policy = runtime.config.accessPolicy;
-        if (policy?.mode === 'roles' && (runtime.config.appId !== policy.roles.appId
+        const source = item.payload?.sourceContext;
+        const departmentDenied = policy?.workbenchDepartments && !policy.departmentGate?.allowsSender({
+          ...source, sender: { senderType: 'user', ...source?.sender },
+        });
+        if (departmentDenied || policy?.mode === 'roles' && (runtime.config.appId !== policy.roles.appId
             || ![...policy.roles.hrOpenIds, ...(policy.roles.collaboratorOpenIds || [])]
               .includes(item.payload?.sourceContext?.sender?.openId))) {
           state.seen[item.key] = item.revision;

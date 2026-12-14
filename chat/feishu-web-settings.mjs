@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { admittedPerson } from '../lib/workbench-admission.mjs';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
 import { readRecord, writeDurableJson, serialQueue } from '../lib/durable-records.mjs';
@@ -29,6 +30,7 @@ function account(value) {
 async function personActor(actor) {
   const identity = findIdentity(await loadAuthDocument({ persistMigration: false }), actor?.identityId);
   if (!actor?.personId || actor.authKind === 'service' || identity?.person.id !== actor.personId) fail('请使用本人的登录账号连接消息设置。', 403);
+  if (!admittedPerson(identity.person)) fail('此账号不在工作台使用范围内。', 403);
   return { personId: actor.personId, identityId: actor.identityId, personName: identity.person.name };
 }
 async function mutateConnections(fn) {

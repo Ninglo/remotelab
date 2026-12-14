@@ -1,5 +1,6 @@
 import { readFile } from 'fs/promises';
 import { handleWorkbenchSiteLogin, workbenchAutoLoginCookie } from './workbench-site-login.mjs';
+import { admittedActor } from '../lib/workbench-admission.mjs';
 import { siteLoginConfigured, loadEmployeeSiteSettings } from '../lib/site-publication-policy.mjs';
 import { performance } from 'perf_hooks';
 import {
@@ -90,7 +91,7 @@ function getRequestProductBasePath(req) {
 
 async function mintAuthenticatedSessionFromInstallHandoff(handoffToken) {
   const handoffSession = await redeemInstallHandoff(handoffToken);
-  if (!handoffSession) return null;
+  if (!handoffSession || !admittedActor(handoffSession)) return null;
 
   const sessionToken = generateToken();
   sessions.set(sessionToken, createAuthenticatedSession({
@@ -107,7 +108,7 @@ async function mintAuthenticatedSessionFromInstallHandoff(handoffToken) {
 
 if (pathname === '/m/continue' && req.method === 'GET') {
   const authSession = getAuthSession(req);
-  if (authSession) {
+  if (authSession && admittedActor(authSession)) {
     res.writeHead(302, buildHeaders({
       'Location': '/?skipInstall=1',
       'Cache-Control': 'no-store, max-age=0, must-revalidate',
@@ -191,7 +192,7 @@ if (pathname === '/m/install' && req.method === 'GET') {
     typeof parsedUrl.query?.h === 'string' ? parsedUrl.query.h : '',
   );
 
-  if (!currentHandoffToken && authSession) {
+  if (!currentHandoffToken && authSession && admittedActor(authSession)) {
     const handoff = await createInstallHandoff(authSession);
     const params = new URLSearchParams();
     params.set('h', handoff.token);
@@ -244,7 +245,7 @@ if (queryToken) {
     return true;
   }
   const authenticatedIdentity = await authenticateTokenAsync(queryToken);
-  if (authenticatedIdentity) {
+  if (authenticatedIdentity && admittedActor(authenticatedIdentity)) {
     clearFailedAttempts(ip);
     const { token: sessionToken, created } = getOrCreateAuthenticatedSessionToken(authenticatedIdentity);
     if (created) await saveAuthSessionsAsync();
@@ -288,6 +289,10 @@ if (pathname === '/login' && req.method === 'POST') {
       params.get('username') || '',
       params.get('password') || '',
     );
+  }
+  if (authenticatedIdentity && !admittedActor(authenticatedIdentity)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('此账号不在工作台使用范围内。已共享的产物可通过原链接访问。'); return true;
   }
   if (authenticatedIdentity) {
     clearFailedAttempts(ip);

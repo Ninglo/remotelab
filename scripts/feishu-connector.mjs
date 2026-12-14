@@ -66,6 +66,7 @@ import { findConnectorMessageIndexRecord, initializeConnectorMessageIndex } from
 import { createDeliveryReceipts } from '../lib/delivery-receipts.mjs';
 import { classifyFeishuDeliveryError, feishuResponseError } from '../connectors/feishu/delivery-errors.mjs';
 import { AUTH_FILE, CHAT_PORT, CONFIG_DIR } from '../lib/config.mjs';
+import { startConnectorAdmission } from '../lib/workbench-admission.mjs';
 import { observeRecentError } from '../lib/recent-errors.mjs';
 import { readServiceToken } from '../lib/auth-config.mjs';
 import {
@@ -366,6 +367,10 @@ function normalizeAccessPolicy(value, options = {}) {
   const baseDir = options.baseDir || homedir();
   const defaultAllowedSendersPath = options.defaultAllowedSendersPath || join(baseDir, DEFAULT_ALLOWED_SENDERS_FILENAME);
   const groupIds = value?.allowedGroupChatIds;
+  if (value?.workbenchDepartments !== undefined && (value.workbenchDepartments !== true || mode !== 'whitelist'
+      || groupIds?.length || value.guestQa || Object.values(normalizeAllowedSenders(value.allowedSenders)).some(ids => ids.length))) {
+    throw Error('workbenchDepartments requires an exclusive whitelist without group or individual overrides');
+  }
   const guestQa = normalizeFeishuGuestQa(value?.guestQa, mode);
   if (groupIds !== undefined && (mode !== 'whitelist' || !Array.isArray(groupIds)
       || groupIds.some(id => typeof id !== 'string' || !/^oc_[a-z0-9]+$/i.test(id)))) {
@@ -377,6 +382,7 @@ function normalizeAccessPolicy(value, options = {}) {
   return {
     mode,
     ...(mode === 'roles' ? { roles: normalizeRoleAccess(value.roles) } : {}),
+    ...(value?.workbenchDepartments ? { workbenchDepartments: true } : {}),
     ...(guestQa ? { guestQa } : {}),
     ...(groupIds?.length ? { allowedGroupChatIds: normalizeStringArray(groupIds) } : {}),
     allowedSendersPath: resolveOptionalPath(value?.allowedSendersPath, baseDir, defaultAllowedSendersPath),
@@ -682,6 +688,7 @@ async function updateKnownSenders(pathname, summary) {
 }
 
 async function isAllowedByPolicy(policy, summary) {
+  if (policy.workbenchDepartments) return policy.departmentGate?.allowsSender(summary) === true;
   if (policy.mode === 'roles') return ['hr', 'collaborator'].includes(feishuAccessRole(policy, summary));
   if (policy.mode !== 'whitelist') return true;
   const sender = summary.sender || {};
@@ -2744,7 +2751,7 @@ async function main() {
     await releasePidLock();
     throw error;
   }
-  await loadPersistedAccessState(config.accessPolicy);
+  if (!config.accessPolicy.workbenchDepartments) await loadPersistedAccessState(config.accessPolicy);
   const storagePaths = {
     eventsLogPath: join(config.storageDir, 'events.jsonl'),
     knownSendersPath: join(config.storageDir, 'known-senders.json'),
@@ -2764,6 +2771,7 @@ async function main() {
     } finally { observer.stop(); ingest.stop(); await releasePidLock(); }
     return;
   }
+  await startConnectorAdmission(CONFIG_DIR, runtime);
   await initializeFeishuEventLog(storagePaths.eventsLogPath);
   runtime.cardReadSampler = createFeishuCardReadSampler(runtime);
   runtime.personalSettings = createPersonalSettingsController(runtime, { authorize: summary => isAllowedByPolicy(config.accessPolicy, summary) });
@@ -2779,6 +2787,8 @@ async function main() {
   const discussionHandoff = createDiscussionHandoffPilot(runtime, {
     submitWork: async (proposal, found) => {
       const source = proposal.source;
+      if (config.accessPolicy.workbenchDepartments && !await isAllowedByPolicy(config.accessPolicy,
+        { sender: { openId: proposal.confirmedBy, senderType: 'user' } })) throw Error('当前身份无权发起任务。');
       const sourceLink = source.threadId
         ? `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(source.chatId)}&open_thread_id=${encodeURIComponent(source.threadId)}`
         : `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(source.chatId)}`;

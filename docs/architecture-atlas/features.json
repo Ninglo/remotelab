@@ -1043,7 +1043,7 @@
           "name": "网站统一员工登录",
           "purpose": "内部站点复用飞书员工登录，控制台可按实例启用员工自动注册。",
           "entry": "沿托管网站入口接入；员工网站统一入口走 /site-login；配置 sso.issuerOrigin 后已登记独立域名和新托管产物复用跨域登录；控制台直接在原登录卡片完成飞书确认，启用注册后自动登记本人并返回原 Session 链接。公司 SSO 由已登记的网关完成登录和回调。",
-          "condition": "复用有效网页登录、员工和旧前沿身份；控制台默认仅映射已有账号；启用 workbenchRegistration 后，公司员工明确使用飞书登录即可自动注册普通账号，无需另填账号名、身份码或密码。会话仍按本人隔离，无权链接提供进入自己工作区的入口。旧 Basic 可映射原站服务端凭据，首次飞书进入无需旧密码；私人账号保留原人员与角色，原凭据调用继续有效；公开入口保持原访问方式。公司 SSO 暂停；主动退出暂停控制台自动重入，其他网站登录保留。",
+          "condition": "复用有效网页登录、员工和旧前沿身份；控制台默认仅映射已有账号；启用 workbenchRegistration 后，符合条件的员工明确使用飞书登录即可自动注册普通账号，无需另填账号名、身份码或密码。可按实例将飞书任务与控制台（含已有登录）限制为指定通讯录部门，不收紧员工网站访问。会话仍按本人隔离，无权链接提供进入自己工作区的入口。旧 Basic 可映射原站服务端凭据，首次飞书进入无需旧密码；私人账号保留原人员与角色，原凭据调用继续有效；公开入口保持原访问方式。公司 SSO 暂停；主动退出暂停控制台自动重入，其他网站登录保留。",
           "example": "发布一个内部网站，公司员工均可访问，由本次创建人负责。",
           "sources": [
             "lib/employee-site-identity.mjs",
@@ -1061,6 +1061,8 @@
             "docs/architecture-atlas/employee-login-demo.html",
             "examples/employee-site-login/README.md",
             "chat/workbench-site-login.mjs",
+            "lib/workbench-admission.mjs",
+            "tests/test-workbench-departments.mjs",
             "lib/legacy-site-login.mjs",
             "lib/preview-upstream-auth.mjs",
             "tests/test-site-login-migration.mjs",
@@ -1149,7 +1151,7 @@
           "name": "可操作的图形浏览器桌面",
           "purpose": "通过实例的认证网页进入持久浏览器，完成人只能亲自完成的登录或验证。",
           "entry": "已配置实例的 /browser/；让 Agent 核对入口。",
-          "condition": "需要本地 noVNC 等桌面服务和实例配置。打开桌面不等于目标网站已登录成功。",
+          "condition": "需要本地 noVNC 等桌面服务和实例配置。仅有工作台使用权限的管理员可进入。打开桌面不等于目标网站已登录成功。",
           "example": "打开这个实例的浏览器桌面，让我完成网站验证。",
           "sources": [
             "docs/browser-desktop.md",

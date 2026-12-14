@@ -1,6 +1,7 @@
 import { refreshRuntimeHrPolicy, runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import { randomBytes } from 'crypto';
-import { isAuthenticated, authenticateBearerToken } from '../lib/auth.mjs';
+import { isAuthenticated, authenticateBearerToken, getAuthSession } from '../lib/auth.mjs';
+import { admittedActor } from '../lib/workbench-admission.mjs';
 import { FILE_ASSET_ALLOWED_ORIGINS } from '../lib/config.mjs';
 import { getConnectorSurface, isConnectorSurfacePublicPath } from '../lib/connector-surface-registry.mjs';
 
@@ -96,6 +97,11 @@ async function allowsUnauthenticatedConnectorSurfaceRequest(pathname = '') {
  */
 export async function requireAuth(req, res, pathname) {
   if (isAuthenticated(req) || await authenticateBearerToken(req)) {
+    if (!admittedActor(getAuthSession(req))) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: '此账号不在工作台使用范围内。已共享的产物可通过原链接访问。' }));
+      return false;
+    }
     try { await refreshRuntimeHrPolicy(); }
     catch { if (runtimeHrPolicy()?.restrictedRuntime) { res.writeHead(503, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:'HR policy temporarily unavailable'})); return false; } }
     return true;
