@@ -1,5 +1,14 @@
 # Shared User Feedback Log
 
+### 2026-12-14 — Keep the idea when shortening a group reply
+
+A participant preferred the shorter reply that retained a concrete way to
+test a hypothesis. In a fixed example, asking for casual wording alone twice
+dropped the test. Asking to preserve the one new idea kept it both times.
+Treat usefulness, wording and timing as separate questions. Approval of
+wording does not establish that interruption was welcome. Test this guidance
+per group, with the same mute, delivery checks and daily quota.
+
 ### 2026-12-14 — Test unsolicited group replies in the whole exchange
 
 A participant reported excessive low-value replies. Review found three replies

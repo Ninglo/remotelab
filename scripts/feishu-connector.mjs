@@ -1300,6 +1300,7 @@ async function submitRemoteLabRequest(runtime, summary, {
         ? { feishuResponseProtocolVersion: 1, feishuProcessingReaction: pilot
           ? Boolean(directPilotInput) : groupSettings.processingReactions } : {}),
       ...(pilot ? { feishuProactivity: { epoch: pilot, direct: Boolean(directPilotInput),
+        ...(proactive && groupSettings.proactivityStyle ? { style: groupSettings.proactivityStyle } : {}),
         receivedAt: effectiveSummary.ingressReceivedAt, intakeStartedAt: effectiveSummary.intakeStartedAt,
         connectorContextReadyAt: nowIso() } } : {}),
       ...(threadBinding?.threadOriginRunId ? { feishuThreadOriginRunId: threadBinding.threadOriginRunId } : {}),

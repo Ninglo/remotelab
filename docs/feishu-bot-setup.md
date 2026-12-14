@@ -647,6 +647,20 @@ for new corrections or blockers. These are judgment guidelines. The context
 shows each source message ID separately from its parent and reports recent
 candidate delivery states so discarded drafts stay out of the shared history.
 
+To try a different participation style on one approved group's main timeline,
+set `groups.<chatId>.proactivityStyle` to `"colleague"` alongside its pilot
+epoch. The connector loads the style at startup. Use a fresh epoch on a style
+change and restart the target connector. Omit the style and rotate the epoch
+again to restore the default pilot guidance. Changing the style alone never
+enables the pilot or clears a mute.
+
+This variant asks the Harness to anticipate a useful question, check one
+relevant source and allow one further lookup only for an independent gap.
+Keep the one finding that helps the reader, including the conditions that
+matter, and put it in ordinary conversation. These are prompt guidelines.
+Direct mentions, thread replies, other groups and the send checks below
+keep their existing behavior.
+
 The connector sends only a committed final candidate. It checks that the
 source still exists, drops candidates when a newer human
 message appears in the same discussion, and expires candidates after 10

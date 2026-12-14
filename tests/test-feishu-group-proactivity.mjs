@@ -14,6 +14,7 @@ const { createRequestStore } = await import('../chat/requests.mjs');
 const { publishNativeFeishuResponses } = await import('../chat/feishu-response-publication.mjs');
 const { publishFeishuResponse } = await import('../chat/feishu-response.mjs');
 const { buildFeishuRequestDeliveryTarget } = await import('../connectors/feishu/reply-routing.mjs');
+const { feishuProactivityPrompt } = await import('../lib/feishu-response-decision.mjs');
 const chatId = 'oc_pilot';
 const createTime = Date.parse('2026-12-10T15:59:30Z');
 let now = createTime + 1000;
@@ -39,6 +40,23 @@ const target = { chatId, messageId: source.messageId, proactivityEpoch: pilot, p
 
 try {
   assert.throws(() => normalizeFeishuGroups({ [chatId]: { proactivity: true } }));
+  assert.throws(() => normalizeFeishuGroups({ [chatId]: { ...group, proactivityStyle: 'unknown' } }), /proactivityStyle/);
+  const style = 'colleague';
+  const variants = { groups: normalizeFeishuGroups({
+    [chatId]: { ...group, proactivityStyle: style },
+    oc_other: group, oc_off: { ...group, proactivity: false, proactivityStyle: style },
+  }) };
+  assert.equal(resolveFeishuGroupSettings(variants, source).proactivityStyle, style);
+  for (const override of [{ chatId: 'oc_other' }, { chatId: 'oc_off' }, { chatType: 'p2p' },
+    { threadId: 'omt_thread', conversationKind: 'thread' }]) {
+    assert.equal(resolveFeishuGroupSettings(variants, { ...source, ...override }).proactivityStyle, undefined);
+  }
+  assert.equal(feishuProactivityPrompt({ direct: true, style }), feishuProactivityPrompt({ direct: true }));
+  assert.doesNotMatch(feishuProactivityPrompt({}), /坐在他们旁边/);
+  const guidance = feishuProactivityPrompt({ style, direct: false });
+  for (const rule of ['值得你提出并回答', '一次不同的补查', '单独用它不能决定', '只动一个条件', '删字别删掉它', '只读查证', 'verify_then_reply', 'mute_today']) {
+    assert.ok(guidance.includes(rule), rule);
+  }
   assert.equal(participationEnabled(runtime, source), false);
   assert.equal(resolveFeishuGroupSettings(runtime.config, source).quickReactions, undefined);
   const accepted = [];
