@@ -4,6 +4,7 @@ const chatPattern = /^oc_[A-Za-z0-9]+$/;
 const eventPattern = /^([A-Za-z0-9-]+)_(0|[1-9]\d*)$/;
 const calendarPattern = /^[A-Za-z0-9_.@-]{1,250}$/;
 const profilePattern = /^[A-Za-z0-9_-]{1,64}$/;
+const slotPattern = /^[a-z0-9_-]{1,32}$/;
 const calendarPath = id => `/open-apis/calendar/v4/calendars/${encodeURIComponent(id)}/events`;
 const joinIds = participants => new Set((Array.isArray(participants) ? participants : [])
   .filter(p => Number(p?.first_join_time) > 0 || Number(p?.in_meeting_duration) > 0)
@@ -120,8 +121,9 @@ export async function checkBotCalendarMeetingSource(policy, meeting, endedAt, ap
 // Bind a single primary calendar to its owner through this app. Owner reads
 // require a separately recorded grant and the same profile's current identity.
 async function fallbackReader(config, api, cli) {
-  const { ownerOpenId, reader, profile } = config;
-  const runCli = (args, identity) => profile ? cli(args, identity, { profile }) : cli(args, identity);
+  const { ownerOpenId, reader, profile, cliSlot } = config;
+  const cliOpts = profile || cliSlot ? { ...(profile ? { profile } : {}), ...(cliSlot ? { cliSlot } : {}) } : null;
+  const runCli = (args, identity) => cliOpts ? cli(args, identity, cliOpts) : cli(args, identity);
   const { calendars } = await api({ method: 'POST', url: '/open-apis/calendar/v4/calendars/primarys',
     params: { user_id_type: 'open_id' }, data: { user_ids: [ownerOpenId] } });
   const entry = calendars?.length === 1 && calendars[0];
@@ -169,12 +171,14 @@ async function checkSingleFallbackCalendar(config, meeting, saved, endedAt, api,
   if (!/^ou_[A-Za-z0-9]+$/.test(config.ownerOpenId || '') || !ref.test(config.authorizationRef || '')
     || !['bot', 'owner'].includes(config.reader)
     || (config.profile !== undefined && !profilePattern.test(config.profile))
+    || (config.cliSlot !== undefined && !slotPattern.test(config.cliSlot))
     || (config.reader === 'owner' && !ref.test(config.ownerAuthorizationRef || ''))) {
     return reject('fallback_calendar_not_authorized');
   }
   evidence.calendarReader = config.reader;
   evidence.calendarOwnerOpenId = config.ownerOpenId;
   if (config.profile) evidence.calendarProfile = config.profile;
+  if (config.cliSlot) evidence.calendarCliSlot = config.cliSlot;
   evidence.authorizationRef = config.reader === 'owner' ? config.ownerAuthorizationRef : config.authorizationRef;
   const start = Number(meeting.start_time), end = Math.floor(endedAt / 1000);
   const detail = eventPattern.exec(eventId || ''), observed = eventPattern.exec(saved?.calendarEventId || '');

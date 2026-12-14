@@ -149,7 +149,7 @@ try {
   let chainRows = [invited];
   const chainCli = async (args, identity, options) => {
     assert.equal(identity, 'user');
-    chainCalls.push([options?.profile || 'default', args[0] === 'calendar' ? 'primary' : args[2]]);
+    chainCalls.push([`${options?.profile || 'default'}:${options?.cliSlot || ''}`, args[0] === 'calendar' ? 'primary' : args[2]]);
     if (args[0] === 'calendar') return { calendars: [{ user_id: 'ou_third', calendar: { type: 'primary', calendar_id: 'ou_third@cal' } }] };
     if (args[2] === `${base}ou_third%40cal/events/${instance}`) return { event };
     if (args[2] === `${base}ou_third%40cal/events/${instance}/attendees`) return { items: chainRows, has_more: false };
@@ -163,15 +163,16 @@ try {
       fallbackCalendarSources: [
         { ownerOpenId: 'ou_first', authorizationRef: 'feishu:om_1', reader: 'bot', notBefore: when },
         { ownerOpenId: 'ou_second', authorizationRef: 'feishu:om_2', reader: 'bot', notBefore: when },
-        { ownerOpenId: 'ou_third', authorizationRef: 'feishu:om_3', ownerAuthorizationRef: 'feishu:om_3u', reader: 'owner', profile: 'bot-2-third', notBefore: when },
+        { ownerOpenId: 'ou_third', authorizationRef: 'feishu:om_3', ownerAuthorizationRef: 'feishu:om_3u', reader: 'owner', profile: 'bot-2', cliSlot: 'third', notBefore: when },
       ],
     },
   }, discovery);
   assert.equal(chainDecision.allowed, true);
   assert.equal(chainDecision.reason, 'fallback_calendar_invited_group');
   assert.equal(chainDecision.calendarOwnerOpenId, 'ou_third');
-  assert.equal(chainDecision.calendarProfile, 'bot-2-third');
-  assert(chainCalls.some(([who]) => who === 'bot-2-third'));
+  assert.equal(chainDecision.calendarProfile, 'bot-2');
+  assert.equal(chainDecision.calendarCliSlot, 'third');
+  assert(chainCalls.some(([who]) => who === 'bot-2:third'));
 
   chainCalls.length = 0;
   chainRows = [{ type: 'user', user_id: 'ou_third' }];

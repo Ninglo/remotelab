@@ -259,8 +259,9 @@ Only after the owner approves ongoing invitation checks, the operator can set
 `reader: "owner"`, record that decision in `ownerAuthorizationRef` as a
 `feishu:om_…` reference and set the activation cutoff to the approved time.
 Multiple owners can be chained in order via `fallbackCalendarSources` (an array
-of the same objects, each optionally naming an isolated `lark-cli` `profile` so
-distinct personal logins never overwrite one another); when an earlier calendar
+of the same objects, each optionally naming an isolated `cliSlot` under
+`calendar-readers/<cliSlot>` or a `lark-cli` `profile` so distinct personal
+logins on the same app never overwrite one another); when an earlier calendar
 cannot see the event (`193001`) or lacks attendee-list permission (`194001`),
 the next configured calendar is checked, whereas a readable list with no
 eligible Bot group stops immediately.

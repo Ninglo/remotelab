@@ -46,17 +46,27 @@ export function transcriptLink(xml) {
   return '';
 }
 const profilePattern = /^[A-Za-z0-9_-]{1,64}$/;
+const slotPattern = /^[a-z0-9_-]{1,32}$/;
 export function createMeetingCli(runtime) {
   return async (args, identity = 'bot', options = {}) => {
     const profile = options.profile !== undefined
       ? (profilePattern.test(options.profile) ? options.profile : '')
       : (runtime.config.sourceRouteId || 'default');
     if (!profile) throw new Error('Invalid Feishu CLI profile');
+    if (options.cliSlot !== undefined && !slotPattern.test(options.cliSlot)) {
+      throw new Error('Invalid Feishu CLI config slot');
+    }
+    const cliEnv = {
+      ...process.env,
+      LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1',
+      LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1',
+      ...(options.cliSlot ? { LARKSUITE_CLI_CONFIG_DIR: resolve(runtime.config.storageDir, 'calendar-readers', options.cliSlot) } : {}),
+    };
     let stdout;
     try {
       ({ stdout } = await exec(process.execPath, [launcher, '--profile', profile, ...args,
         '--as', identity, '--format', 'json'], { cwd: options.cwd, timeout: 60000, maxBuffer: 24 * 1024 * 1024,
-        env: { ...process.env, LARKSUITE_CLI_NO_UPDATE_NOTIFIER: '1', LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' } }));
+        env: cliEnv }));
     } catch (error) {
       stdout = error.stdout || error.stderr;
       if (!stdout) throw new Error(`Feishu material CLI failed: ${error.code || 'transport'}`);
