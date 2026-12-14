@@ -12,13 +12,16 @@ const args = process.argv.slice(2);
 const [action] = args;
 const value = flag => { const i = args.indexOf(flag); return i < 0 ? '' : args[i + 1] || ''; };
 if (!['status', 'retry', 'retry-pending', 'repair-digest'].includes(action) || !value('--storage-dir')) {
-  console.log('Usage: node scripts/feishu-meeting-ingest.mjs status|retry|retry-pending|repair-digest --storage-dir <connector-state> [--dry-run] [--meeting-id <id>] [--minute-url <url>] [--note-url <url>] [--source-ref <ref>]');
+  console.log('Usage: node scripts/feishu-meeting-ingest.mjs status|retry|retry-pending|repair-digest --storage-dir <connector-state> [--dry-run] [--meeting-id <id>] [--reply-id <verified-topic-answer>] [--minute-url <url>] [--note-url <url>] [--source-ref <ref>]');
   process.exitCode = action === '--help' ? 0 : 1;
 } else {
   try {
     if (args.includes('--dry-run') && action !== 'retry-pending') throw new Error('--dry-run requires retry-pending');
     const root = join(value('--storage-dir'), 'meeting-ingest');
     const meetingId = value('--meeting-id');
+    const replyId = value('--reply-id') || undefined;
+    if (args.includes('--reply-id') && (action !== 'repair-digest' || !/^om_[a-z0-9]+$/i.test(replyId || '')))
+      throw Error('A valid --reply-id is only supported by repair-digest');
     if (meetingId && !/^\d{10,30}$/.test(meetingId)) throw new Error('Invalid meeting ID');
     if (action === 'status' || action === 'retry-pending') {
       const records = new Map(), digestJobs = new Map();
@@ -103,7 +106,7 @@ if (!['status', 'retry', 'retry-pending', 'repair-digest'].includes(action) || !
       if (action === 'repair-digest' && Object.keys(hints).length) throw Error('repair-digest does not accept material hints');
       const key = createHash('sha256').update(randomUUID()).digest('hex').slice(0, 24);
       await mkdir(join(root, 'commands'), { recursive: true, mode: 0o700 });
-      await writeDurableJson(join(root, 'commands', key + '.json'), { action, meetingId, hints, requestedAt: new Date().toISOString() });
+      await writeDurableJson(join(root, 'commands', key + '.json'), { action, meetingId, replyId, hints, requestedAt: new Date().toISOString() });
       console.log(JSON.stringify({ queued: true, commandId: key, receiptPath: join(root, 'command-receipts', key + '.json'),
         boundary: 'Queued for the existing Connector; this is not a delivery receipt. Delivery-unknown retries only read back.' }));
     }

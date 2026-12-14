@@ -237,20 +237,36 @@ standalone verbatim Docx links, verified names from the actual attendance
 snapshot and duration. Artifact tokens come from meeting or opted-in Note
 metadata. A transcript document linked from the original Note is also used
 when its timestamped contents can be verified. An empty field reports the
-reason. Minutes playback and unified transcripts still belong in the topic
-answer and intake record.
+reason. The root distinguishes recording-only Minutes, verified Minutes text,
+verified unified Note text, and a delivered Agent analysis. These entrances
+can coexist with later native documents. Their URLs inherit existing access;
+the Connector never promises group-wide access to someone else's recording.
 
 The initial root reserves the last line while analysis runs. The Harness
 writes `group-todos.json` with `{"todos":["short action"]}`, in review order,
 in the existing material bundle. A completed review with no proposed actions
-writes an empty array. Final publication queues the action-line update; it
-never gates document recovery. Once the original root is verified, missing
-Docx links enter the same durable meeting inbox as an independent job, before
-analysis submission. Retries use the original two-hour material window and
-at most twelve attempts. The existing connection can accelerate an active job
-once if it receives a matched `vc.note.generated_v1`; this does not subscribe a
-new user, start a consumer or trust link tokens from the event. The due-time
-retry works without events and resumes after restart.
+writes an empty array. The same durable meeting inbox processes four signals:
+
+- A directly acquired transcript can be linked on first publication. When a
+  denied Minutes export is recovered, an atomic intake registration signals
+  the original root, without waiting for analysis. A route/chat/meeting/root
+  match, complete stage and indexed file evidence are required. The Connector
+  checks only registered `pending-transcripts` keys, rechecks them on restart,
+  and removes them after durable enqueue or expiry at the 14-day edit limit.
+- The final topic delivery receipt, not a send attempt, queues the actions
+  and Agent link. The latter needs completed analysis and a provider readback
+  matching the Bot, chat, root, thread and position. Replaying the receipt
+  deduplicates the update without republishing the answer.
+- `minutes.minute.generated_v1` and `vc.note.generated_v1` each trigger a
+  scoped refresh using the meeting ID in the source. Only already admitted
+  meetings qualify. Never trust an event token as a link. Both Feishu events
+  require user subscriptions upstream; installing handlers on the existing
+  connection neither subscribes a new user nor proves live delivery.
+
+Missing native links still enter a separate fallback job before analysis,
+with at most twelve attempts in the original two-hour window. Timeout stops
+polling, not later signals during the edit window. The fallback resumes after
+restart and never erases a working alternative. No new consumer is needed.
 
 Each update rechecks meeting scope, reads only that Bot-owned original, and
 changes only the recovered fields, preserving published links and actions. A
@@ -260,8 +276,9 @@ failure remain distinguishable. The supplement does not resend the root,
 re-export Minutes, change sharing, scan historical meetings or create tasks.
 `status --meeting-id <id>` displays its separate `digestJobs` results. Use
 `repair-digest --meeting-id <id>` for a specifically authorized existing root;
-this only fixes missing links and reuses saved actions, without replaying
-transcription or analysis. The output contains one final topic post with the
+optionally pass `--reply-id <om_...>` for a verified final analysis reply in
+that exact topic. This reuses existing evidence and saved actions without
+replaying transcription or analysis. The output contains one final topic post with the
 existing analysis and inline native images. Other attachments link to the
 original RemoteLab assets through the configured public address. Publication errors, including a
 Feishu size limit, remain visible in delivery state. An uncertain root create

@@ -9,7 +9,8 @@ import { classifyFeishuDeliveryError } from './delivery-errors.mjs';
 import { createMeetingScopeChecker } from './meeting-scope.mjs';
 import { archiveRecordingInstructions } from '../../lib/recording/intake-policy.mjs';
 import { createMeetingIntakeWriter } from './meeting-intake.mjs';
-import { meetingDigestFiles, readDigestMessageText, meetingDigestLines, missingDigestDocuments,
+import { createDigestIntakeSignals, digestEvidence } from './meeting-digest-intake.mjs';
+import { deliveredAnalysisLink, originalEntry, meetingDigestFiles, readDigestMessageText, meetingDigestLines, missingDigestDocuments,
   patchMeetingDigest, readMeetingDigestTodos, renderMeetingDigest, resolveMeetingAttendance, usesMeetingDigest } from './meeting-digest.mjs';
 
 const inboxKey = id => createHash('sha256').update(id).digest('hex').slice(0, 24);
@@ -106,17 +107,22 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
       startedAt: meeting?.start_time || record.discovery.startedAt,
       endedAt: meeting?.end_time || record.discovery.endedAt,
       attendance: await resolveMeetingAttendance(meeting, runtime.botIdentity?.openId, options.resolveParticipantName || (() => '')),
-      summaryDocUrl, summaryDocReason, verbatimDocUrl, verbatimDocReason };
+      summaryDocUrl, summaryDocReason, verbatimDocUrl, verbatimDocReason, originalEntry: originalEntry(record.material) };
   }
   async function matchesRootMessage(message, record, currentPolicy) {
     if (!record.meetingDigest) return message?.chat_id === record.chatId && message.body?.content?.includes(record.marker);
     const text = readDigestMessageText(message, { chatId: record.chatId, appId: currentPolicy.appId });
     return !!meetingDigestLines(text, record.outboundText);
   }
-  async function enqueueDigest(job, kind, deadline = job.materialDeadline) {
-    return inbox.accept(`meeting-digest:${kind}:${job.meetingId}`, {
-      summary: { kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId },
-      digestWork: kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId, materialDeadline: deadline,
+  const route = runtime.config.sourceRouteId || 'default';
+  const getJob = id => inbox.store.get(meetingIngestKey(id));
+  const signals = createDigestIntakeSignals({ root, route, now, getJob, policy, enqueue: enqueueDigest });
+  async function enqueueDigest(job, kind, { replyId, signalId } = {}) {
+    const suffix = signalId ? `:${inboxKey(signalId)}` : '';
+    return inbox.accept(`meeting-digest:${kind}:${job.meetingId}${suffix}`, {
+      summary: { kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId, replyId },
+      digestWork: kind, meetingId: job.meetingId, messageId: job.messageId, chatId: job.chatId, replyId,
+      materialDeadline: job.materialDeadline,
     });
   }
   async function runDigest(work, persist) {
@@ -125,19 +131,38 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
       throw stoppedError('Meeting digest does not have a verified original message');
     const p = await enabledFor(job);
     if (!usesMeetingDigest(p, job.discovery)) throw stoppedError('Meeting digest policy changed');
-    const links = work.digestWork !== 'todos';
-    const todos = work.digestWork !== 'links'
-      ? job.processingMode === 'transcribe_archive' ? [] : await readMeetingDigestTodos(runtime.config.storageDir, work.meetingId)
-      : null;
-    const terminal = now() >= work.materialDeadline || work.attempts >= 12;
+    const kind = work.digestWork;
+    const links = ['links', 'repair', 'note', 'minute'].includes(kind);
+    const actions = ['delivery', 'todos', 'repair'].includes(kind);
+    const terminal = kind === 'repair' || now() >= work.materialDeadline || work.attempts >= 12;
     try {
-      const result = await patchMeetingDigest(job, { api, appId: p.appId, todos: todos ?? undefined, terminal,
+      const todos = actions
+        ? job.processingMode === 'transcribe_archive' ? [] : await readMeetingDigestTodos(runtime.config.storageDir, work.meetingId)
+        : null;
+      const proof = await digestEvidence(job, p, route);
+      let analysisUrl;
+      if (work.replyId && job.processingMode !== 'transcribe_archive'
+          && (proof.analysis || (!p.intake && todos !== null))) {
+        const item = await getMessage(work.replyId);
+        if (!item) throw Error('Meeting reply not visible yet');
+        analysisUrl = deliveredAnalysisLink(job, item, p.appId);
+        if (!analysisUrl) throw stoppedError('Meeting analysis reply does not match the original topic');
+      }
+      let material = job.material;
+      if (kind === 'minute' && !artifactToken(material?.minuteUrl, 'minutes')) {
+        const data = await api({ method: 'GET', url: `/open-apis/vc/v1/meetings/${job.meetingId}/recording` });
+        if (!artifactToken(data.recording?.url, 'minutes')) throw Error('Meeting recording not visible yet');
+        material = { ...material, minuteUrl: data.recording.url };
+      }
+      const original = originalEntry(material, job.permissionRecovery && proof.transcript);
+      const result = await patchMeetingDigest(job, { api, appId: p.appId, todos: todos ?? undefined, terminal, original, analysisUrl,
         ...(links ? { refreshDocuments: known => options.refreshDocuments
           ? options.refreshDocuments(job.meetingId, p, known)
           : refreshMeetingDigestDocuments(runtime, job.meetingId, p, known, { api }) } : {}) });
-      const pending = Object.values(result.fields).some(field => field.status === 'pending');
+      const pending = kind === 'links' && Object.values(result.fields).some(field => field.status === 'pending');
       const evidence = { ...result, messageId: work.messageId, checkedAt: now(),
-        todos: work.digestWork === 'links' ? undefined : todos === null ? 'analysis_missing' : 'verified' };
+        analysis: work.replyId ? analysisUrl ? 'verified' : 'analysis_missing' : undefined,
+        todos: !actions ? undefined : todos === null ? 'analysis_missing' : 'verified' };
       await persist({ status: pending ? 'digest_pending' : 'digest_checked', digestResult: evidence, failure: null });
       if (pending) throw Object.assign(Error('Meeting digest documents still pending'), { generationPending: true });
       return evidence;
@@ -259,7 +284,10 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
         await update({ messageId: record.messageId, threadId: record.threadId, status: 'delivered', deliveredAt: now(),
           messageReceipt: { messageId: message.message_id, chatId: message.chat_id, threadId: record.threadId } });
         await enabledFor(record);
-        if (record.meetingDigest && missingDigestDocuments(record.meetingDigest)) await enqueueDigest(record, 'links');
+        if (record.meetingDigest) {
+          if (missingDigestDocuments(record.meetingDigest)) await enqueueDigest(record, 'links');
+          await signals.track(record, currentPolicy);
+        }
         if (!options.submit) throw stoppedError('Meeting analysis submission is not configured');
         // The sender is the application, not the meeting owner or approver.
         // Use explicit internal admission because ordinary Bot echo is ignored.
@@ -291,6 +319,7 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
         const digestInstruction = !record.meetingDigest ? '' : archiveOnly
           ? '\n本场会议归档状态只在话题内给一条最终回复。' : [
           '\n本场会议使用主线摘要和一条话题最终回复。话题正文沿用原生 AI 视图、图片、章节时间线、独立总结、原文入口和拟行动。',
+          '完整转写一经核实，先在本场原 intake 记录登记 transcript 文件和 transcription=complete，不等分析。独立分析完成后在最终回复前登记 result、review 和 analysis=complete；缺资料时按实际状态记录。',
           '把现有图片附在最终答复，或用已上传的 Feishu 图片键在同一富文本答复内嵌。进展开场留在会话中。不要另外向群里发消息。',
           `最终答复前把本场已核实的简短拟行动写入 ${meetingDigestFiles(runtime.config.storageDir, record.meetingId).todos}，JSON 形如 {"todos":["第一项","第二项"]}。每项一句，按正文顺序填写，不加编号；无拟行动写 {"todos":[]}。`,
           '若基础分析未能完成，保留缺口，正文说明实际原因；不要把尚未完成的分析标为无拟行动。主线由连接器回填。',
@@ -340,7 +369,8 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
             throw new Error('No verified meeting digest to repair');
           const currentPolicy = await enabledFor(job);
           if (!usesMeetingDigest(currentPolicy, job.discovery)) throw Error('Meeting digest policy changed');
-          const repair = await enqueueDigest(job, 'repair', now());
+          if (command.replyId && !/^om_[a-z0-9]+$/i.test(command.replyId)) throw Error('Invalid topic reply ID');
+          const repair = await enqueueDigest(job, 'repair', { replyId: command.replyId, signalId: file });
           await writeDurableJson(join(root, 'command-receipts', file), { ...command, acceptedAt: now(), digestKey: repair.key });
           await rename(path, join(root, 'processed-commands', file));
           continue;
@@ -377,30 +407,47 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
     watcher = watch(join(root, 'commands'), { persistent: false }, () => {
       void commands().catch(error => console.warn(`[feishu-meeting-ingest] command: ${error.message}`));
     });
+    await signals.start();
     inbox.start();
     await commands();
   }
-  async function queueDigestTodos(target) {
-    if (!idPattern.test(target.meetingId || '')) throw Error('Invalid meeting digest target');
-    const job = await inbox.store.get(meetingIngestKey(target.meetingId));
+  async function queueDigestDelivery(target, replyId) {
+    if (!idPattern.test(target.meetingId || '') || !/^om_[a-z0-9]+$/i.test(replyId)) throw Error('Invalid digest delivery');
+    const job = await getJob(target.meetingId);
     if (!job?.meetingDigest || !job.messageReceipt || job.messageId !== target.messageId || job.chatId !== target.chatId)
       throw Error('Meeting digest target does not match the original delivery');
-    return enqueueDigest(job, 'todos');
+    return enqueueDigest(job, 'delivery', { replyId, signalId: replyId });
   }
-  async function noteReady(raw) {
-    const source = raw?.event?.note_source ?? raw?.note_source;
+  async function artifactReady(kind, raw) {
+    const event = raw?.event ?? raw;
+    const source = event?.[`${kind}_source`];
     const id = source?.source_entity_id;
-    if (source?.source_type !== 'meeting' || !idPattern.test(id || '')) return;
-    const key = inboxKey(`meeting-digest:links:${id}`);
-    const work = await inbox.store.getActive(key);
-    if (!work || work.complete || work.noteEventSeen || work.materialDeadline <= now()) return;
-    // The event is just a wake-up. Never trust its document tokens or use it
-    // to admit a new meeting. At most one acceleration per existing job.
-    await inbox.store.mutate(key, current => current && !current.complete && !current.noteEventSeen
-      ? { ...current, noteEventSeen: true, nextAttemptAt: 0 } : current);
+    if (source?.source_type !== 'meeting' || typeof id !== 'string' || !idPattern.test(id)) return;
+    const job = await getJob(id);
+    const header = raw.header ?? raw;
+    if (!job || (header.tenant_key && header.tenant_key !== job.discovery.tenantKey)
+        || (header.app_id && header.app_id !== runtime.config.appId)) return;
+    const p = await policy();
+    if (closed || !p || p.chatId !== job.chatId || !inScope(p, job.discovery) || !usesMeetingDigest(p, job.discovery)) return;
+    if (!job.messageReceipt) {
+      // A generation signal can accelerate a waiting read, not create a new
+      // meeting, replay an exhausted admission or reset its attempt budget.
+      if (job.complete || job.status !== 'waiting_material' || job.materialDeadline <= now()) return;
+      const seen = `${kind}EventSeen`;
+      if (job[seen]) return;
+      await inbox.store.mutate(job.key, current => current && !current.complete && current.status === 'waiting_material'
+        ? { ...current, [seen]: true, nextAttemptAt: 0 } : current);
+    } else {
+      if (!job.meetingDigest || now() >= job.sendAttemptedAt + 14 * 86400000) return;
+      // Separate one-shot jobs survive the polling deadline and coalesce
+      // duplicate events. Event tokens are never accepted as publishable URLs.
+      const signalId = header.event_id || event.event_id || event.note_id || event.minute_token || kind;
+      await enqueueDigest(job, kind, { signalId: String(signalId) });
+    }
     await inbox.tick();
   }
-  function stop() { closed = true; watcher?.close(); inbox.stop(); }
-  return { accept, start, stop, idle: inbox.idle, tick: inbox.tick, store: inbox.store, commands, root,
-    queueDigestTodos, noteReady };
+  function stop() { closed = true; watcher?.close(); signals.stop(); inbox.stop(); }
+  return { accept, start, stop, idle: async () => { await signals.idle(); await inbox.idle(); },
+    tick: inbox.tick, store: inbox.store, commands, root, queueDigestDelivery,
+    noteReady: raw => artifactReady('note', raw), minuteReady: raw => artifactReady('minute', raw) };
 }

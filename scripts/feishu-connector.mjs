@@ -1599,12 +1599,6 @@ async function sendFeishuMeetingReply(runtime, summary, delivery, sendText) {
   } catch (error) {
     throw Object.assign(error, { deliveryPhase: 'prepare' });
   }
-  try {
-    await runtime.queueMeetingDigestTodos(summary);
-  } catch (error) {
-    console.warn(`[feishu-meeting-ingest] digest root update: ${error.message}`);
-    text += '\n\n主线待办未能进入补收队列，本条保留当前分析与拟行动。';
-  }
   return sendText(runtime, summary, text, delivery.id);
 }
 
@@ -1634,6 +1628,10 @@ function createSourceDeliveryWorker(runtime, helpers = {}) {
   };
   const prepareAcknowledgement = async receipt => {
     if (receipt.target?.privateOpenId) return; // Control DM: never bind the task Session to this chat.
+    // Queue only after the provider ID has been durably recorded. A failed
+    // enqueue replays the receipt, never the topic publication.
+    if (receipt.kind === 'content' && receipt.target?.sourceKind === 'feishu_meeting_digest')
+      await runtime.queueMeetingDigestDelivery(receipt.target, receipt.messageId);
     if (receipt.kind === 'reaction' && !receipt.processingState) {
       await outcomeReactionStore.clean(receipt.target?.messageId,
         (messageId, reactionId) => (helpers.removeProcessingReaction || removeProcessingReaction)(
@@ -2856,7 +2854,7 @@ async function main() {
       return receipt;
     },
   });
-  runtime.queueMeetingDigestTodos = meetingIngest.queueDigestTodos;
+  runtime.queueMeetingDigestDelivery = meetingIngest.queueDigestDelivery;
   const meetingObserver = createFeishuMeetingObserver(runtime, { onEnded: meetingIngest.accept });
   const wsClient = new Lark.WSClient({
     appId: config.appId,
@@ -2973,6 +2971,7 @@ async function main() {
     ...projectMemberSync.handlers,
     ...meetingObserver.handlers,
     'vc.note.generated_v1': meetingIngest.noteReady,
+    'minutes.minute.generated_v1': meetingIngest.minuteReady,
     'im.chat.access_event.bot_p2p_chat_entered_v1': async raw => {
       const summary = summarizePersonalChatEntered(raw);
       if (summary && runtime.personalSettings.enabled(summary)) {

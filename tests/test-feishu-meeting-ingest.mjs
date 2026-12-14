@@ -274,7 +274,9 @@ try {
     },
   });
   await writeDurableJson(policyPath, digestPolicy);
+  let answer;
   const digestApi = async args => {
+    if (args.url.endsWith('/om_answer')) return { items: [answer] };
     if (args.url.endsWith(`/meetings/${meetingId}`)) return { meeting: {
       id: meetingId, topic: '数据对齐（演示）', start_time: '1796623645', end_time: '1796625376',
       participants: [
@@ -310,7 +312,7 @@ try {
   assert.equal(headline, [
     '【2026-12-07 14:07】【数据对齐（演示）】',
     '会议纪要：暂无（待补收，核实后回填）',
-    '会议原文：暂无（待补收，核实后回填）',
+    `会议原文：飞书妙记·录音 https://tenant.feishu.cn/minutes/m${meetingId}`,
     '参会人员：陈晨，李安（部分姓名待核实）',
     '会议时长：29分钟',
     '会后todo：暂无（待基础分析）',
@@ -329,7 +331,8 @@ try {
   loseEditResponse = true;
   await restarted.noteReady({ event: { note_source: { source_type: 'meeting', source_entity_id: meetingId } } });
   await restarted.idle();
-  assert.equal((await restarted.store.get(linksKey)).status, 'digest_writeback_failed');
+  const signalKey = (await restarted.store.active()).find(work => work.digestWork === 'note').key;
+  assert.equal((await restarted.store.get(signalKey)).status, 'digest_writeback_failed');
   assert.match(JSON.parse(messages.at(-1).body.content).text,
     /会议纪要：https:\/\/tenant\.feishu\.cn\/docx\/note\n会议原文：https:\/\/tenant\.feishu\.cn\/docx\/transcript/);
   assert.match(JSON.parse(messages.at(-1).body.content).text, /会后todo：暂无（待基础分析）$/);
@@ -338,17 +341,23 @@ try {
   clock += 5001;
   await run(restarted); // first recover the earlier analysis admission
   await run(restarted); // then verify the original edit, without issuing another PUT
+  assert.equal((await restarted.store.get(signalKey)).digestResult.fields.summary.status, 'verified');
+  clock += 60000;
+  await run(restarted);
   assert.equal((await restarted.store.get(linksKey)).digestResult.fields.summary.status, 'verified');
   assert.equal((await state(restarted, meetingId)).status, 'analysis_accepted');
   assert.equal(puts(), 1, 'readback after an uncertain edit does not write it again');
   assert.equal(documentReads, 4, 'already-visible links are never fetched again');
   assert.equal(messages.length, priorMessageCount + 1, 'analysis recovery does not duplicate the root');
   await writeDurableJson(digestFiles.todos, { todos: ['核对数据清单', '补齐统计口径'] });
-  const queued = await restarted.queueDigestTodos(digestTarget);
+  answer = { ...messages.at(-1), message_id: 'om_answer', root_id: digestTarget.messageId,
+    thread_message_position: '0', body: { content: 'verified answer' } };
+  const queued = await restarted.queueDigestDelivery(digestTarget, 'om_answer');
   await run(restarted);
   assert.equal((await restarted.store.get(queued.key)).receipt.todos, 'verified');
   assert.match(JSON.parse(messages.at(-1).body.content).text, /会议原文：https:\/\/tenant\.feishu\.cn\/docx\/transcript[\s\S]+会后todo：1\. 核对数据清单；2\. 补齐统计口径$/);
-  await restarted.queueDigestTodos(digestTarget);
+  assert.match(JSON.parse(messages.at(-1).body.content).text, /Agent 独立总结 https:\/\/applink.feishu.cn\/client\/thread\/open\?.+&thread_position=0/);
+  await restarted.queueDigestDelivery(digestTarget, 'om_answer');
   await run(restarted);
   assert.equal(puts(), 2, 'duplicate final delivery does not repeat writeback');
   const repairCommand = 'b'.repeat(24) + '.json';
@@ -360,7 +369,7 @@ try {
   const rootMessage = messages.at(-1);
   const finishedText = JSON.parse(rootMessage.body.content).text;
   const replaceVerbatim = value => rootMessage.body.content = JSON.stringify({ text: finishedText.replace(
-    '会议原文：https://tenant.feishu.cn/docx/transcript', `会议原文：${value}`) });
+    /会议原文：[^\n]+/, `会议原文：${value}`) });
   replaceVerbatim('暂无（待补收，核实后回填）');
   const terminal = await patchMeetingDigest(digestJob, { api: digestApi, appId: p.appId, terminal: true,
     refreshDocuments: async known => {
@@ -377,7 +386,7 @@ try {
   await writeDurableJson(join(root, 'meeting-ingest', 'commands', deniedRepair), { action: 'repair-digest', meetingId });
   await restarted.commands(); await restarted.idle();
   assert.match((await readRecord(join(root, 'meeting-ingest', 'command-receipts', deniedRepair))).error, /scope changed/);
-  assert.match(renderMeetingDigest({ ...digestJob.meetingDigest, endedAt: '1796628085', verbatimDocUrl: '',
+  assert.match(renderMeetingDigest({ ...digestJob.meetingDigest, endedAt: '1796628085', originalEntry: '', verbatimDocUrl: '',
     verbatimDocReason: '飞书接口返回 99991672' }, []), /会议原文：暂无（飞书接口返回 99991672）[\s\S]+会议时长：1小时14分\n会后todo：暂无$/);
   console.log('meeting digest: verified display fields, native documents despite Minutes export, late document and draft-action updates with idempotent readback passed');
   console.log('meeting ingest: scope, observer handoff, subsequent event, retry, restart, material aliases, ambiguous send readback, durable admission, pause, limits and ACL fallback passed');

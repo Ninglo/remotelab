@@ -70,7 +70,11 @@ try {
 
   const digest = fixture('meeting-digest');
   const digestTargets = [];
-  digest.runtime.queueMeetingDigestTodos = async summary => digestTargets.push(summary);
+  digest.runtime.queueMeetingDigestDelivery = async (summary, replyId) => {
+    assert.equal(digest.sends.length, 1, 'never signal a summary before topic publication');
+    assert.equal(replyId, 'sent-meeting-digest');
+    digestTargets.push(summary);
+  };
   digest.runtime.appClient.im.v1.image = {
     create: async payload => { digest.uploads.push(payload); return { image_key: 'img_native_view' }; },
   };
