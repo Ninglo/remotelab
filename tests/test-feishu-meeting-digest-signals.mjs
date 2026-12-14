@@ -26,7 +26,7 @@ const runtime = { config: { appId, storageDir: dir, sourceRouteId: route }, botI
 const root = { chat_id: chat, sender: { sender_type: 'app', id: appId }, message_id: 'om_root', thread_id: 'omt_topic', body: {} };
 const answer = { ...root, message_id: 'om_answer', root_id: root.message_id, thread_message_position: '0', body: { content: 'answer' } };
 const text = () => JSON.parse(root.body.content).text;
-let posts = 0, puts = 0, reads = 0, submissions = 0, native = {}, target, worker;
+let posts = 0, puts = 0, reads = 0, submissions = 0, native = {}, target, worker, expired = false;
 const make = () => createFeishuMeetingIngest(runtime, {
   now: () => clock, syncIntake: async () => ({ path }),
   async readMaterials() { reads++; return { status: 'permission_denied', minuteUrl: url, minuteToken: 'original' }; },
@@ -36,9 +36,15 @@ const make = () => createFeishuMeetingIngest(runtime, {
     if (req.url.endsWith(`/meetings/${id}`)) return { meeting: { id, participants: [{ id: 'ou_bot', first_join_time: '1' }] } };
     if (req.method === 'POST') { posts++; root.body.content = req.data.content; return root; }
     if (req.url.endsWith('/om_answer')) return { items: [answer] };
+    if (req.url.endsWith('/om_expired')) return { items: [{ ...answer, message_id: 'om_expired' }] };
     if (req.url.endsWith('/om_bad')) return { items: [{ ...answer, message_id: 'om_bad', thread_id: 'omt_other' }] };
     assert.ok(req.url.endsWith('/om_root'));
-    if (req.method === 'PUT') { puts++; root.body.content = req.data.content; return {}; }
+    if (req.method === 'PUT') {
+      puts++;
+      if (expired) throw Object.assign(Error('Edit window closed'), { code: 230075 });
+      root.body.content = req.data.content;
+      return {};
+    }
     return { items: [root] };
   },
 });
@@ -53,7 +59,7 @@ try {
   await settle();
   assert.equal((await worker.store.get(meetingIngestKey(id))).status, 'permission_recovery_accepted');
   assert.match(text(), /飞书妙记·录音/);
-  assert.doesNotMatch(text(), /完整文字记录|独立总结/);
+  assert.doesNotMatch(text(), /完整文字记录|Agent 独立总结/);
   const wrong = { ...evidence, source: { ...evidence.source, message_id: 'om_another' } };
   await writeDurableJson(path, wrong);
   clock += 7200001;
@@ -95,6 +101,15 @@ try {
   assert.match(text(), /docx\/transcript ｜ 飞书妙记·完整文字记录/);
   assert.doesNotMatch(text(), /untrusted|限时内/);
   assert.match(text(), /1\. 待确认/);
+  expired = true;
+  await writeDurableJson(meetingDigestFiles(dir, id).todos, { todos: ['更新'] });
+  const rejected = await worker.queueDigestDelivery(target, 'om_expired');
+  await settle();
+  assert.equal((await worker.store.get(rejected.key)).status, 'digest_edit_expired');
+  assert.equal((await worker.store.get(rejected.key)).receipt.permanent, true);
+  worker.stop(); worker = make(); await worker.start();
+  await worker.noteReady({ ...note, event_id: 'another' }); await settle();
+  assert.equal(puts, afterReply + 3, 'never retry an expired message across events and restarts');
   assert.deepEqual([posts, submissions, reads], [1, 1, 1]);
   console.log('Meeting signals: post-timeout atomic transcript, delivery readback, wrong topic rejection, both native events, dedup and restart passed');
 } finally { worker?.stop(); await worker?.idle(); await rm(dir, { recursive: true, force: true }); }

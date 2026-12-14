@@ -252,7 +252,7 @@ writes an empty array. The same durable meeting inbox processes four signals:
   the original root, without waiting for analysis. A route/chat/meeting/root
   match, complete stage and indexed file evidence are required. The Connector
   checks only registered `pending-transcripts` keys, rechecks them on restart,
-  and removes them after durable enqueue or expiry at the 14-day edit limit.
+  and removes them after durable enqueue or expiry of the 14-day tracking horizon.
 - The final topic delivery receipt, not a send attempt, queues the actions
   and Agent link. The latter needs completed analysis and a provider readback
   matching the Bot, chat, root, thread and position. Replaying the receipt
@@ -265,8 +265,12 @@ writes an empty array. The same durable meeting inbox processes four signals:
 
 Missing native links still enter a separate fallback job before analysis,
 with at most twelve attempts in the original two-hour window. Timeout stops
-polling, not later signals during the edit window. The fallback resumes after
-restart and never erases a working alternative. No new consumer is needed.
+polling, not later signals. The text-message edit window is tenant-defined,
+not the card or tracking limit. Put known Minutes on the initial root. If Feishu
+returns `230075` (expired) or `230072` (edit count exhausted), persist the
+reason in the source bundle and stop editing that message across signals and
+restarts. Never post a duplicate. The fallback resumes after restart and never
+erases a working alternative. No new consumer is needed.
 
 Each update rechecks meeting scope, reads only that Bot-owned original, and
 changes only the recovered fields, preserving published links and actions. A

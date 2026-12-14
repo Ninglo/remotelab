@@ -131,6 +131,12 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
       throw stoppedError('Meeting digest does not have a verified original message');
     const p = await enabledFor(job);
     if (!usesMeetingDigest(p, job.discovery)) throw stoppedError('Meeting digest policy changed');
+    const limitFile = join(root, 'materials', job.meetingId, 'digest-edit-limit.json');
+    const limit = await readRecord(limitFile);
+    if (limit?.messageId === job.messageId) {
+      await persist({ status: limit.status, failure: limit.failure });
+      throw stoppedError(limit.failure.message);
+    }
     const kind = work.digestWork;
     const links = ['links', 'repair', 'note', 'minute'].includes(kind);
     const actions = ['delivery', 'todos', 'repair'].includes(kind);
@@ -167,7 +173,16 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
       if (pending) throw Object.assign(Error('Meeting digest documents still pending'), { generationPending: true });
       return evidence;
     } catch (error) {
-      if (!error.generationPending) await persist({ status: 'digest_writeback_failed', failure: materialError(error) });
+      if (error.generationPending) throw error;
+      const failure = materialError(error);
+      // Text edit windows are tenant-defined. A provider rejection applies
+      // to this root across all signals, not just the current inbox attempt.
+      const status = ({ 230075: 'digest_edit_expired', 230072: 'digest_edit_limit' })[failure.code];
+      if (status) {
+        error.retryable = false;
+        await writeDurableJson(limitFile, { messageId: job.messageId, status, failure, checkedAt: now() });
+      }
+      await persist({ status: status || 'digest_writeback_failed', failure });
       throw error;
     }
   }
@@ -244,7 +259,8 @@ export function createFeishuMeetingIngest(runtime, options = {}) {
           const meetingDigest = usesMeetingDigest(currentPolicy, record.discovery) ? await readDigest(record) : null;
           if (meetingDigest) await enabledFor(record);
           const text = meetingDigest ? renderMeetingDigest({ ...meetingDigest,
-            summaryDocReason: '待补收，核实后回填', verbatimDocReason: '待补收，核实后回填',
+            summaryDocReason: archiveOnly ? '待补收，核实后回填' : '待补收，独立总结完成后见本话题',
+            verbatimDocReason: '待补收，核实后回填',
           }, archiveOnly ? [] : undefined) : [`${record.permissionRecovery ? '录音处理中' : '会后材料'}｜${record.discovery.topic || '会议'}`,
             record.material.minuteUrl && `妙记：${record.material.minuteUrl}`,
             record.material.noteUrl && `原纪要：${record.material.noteUrl}`,

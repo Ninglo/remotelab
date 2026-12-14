@@ -311,7 +311,7 @@ try {
   const headline = JSON.parse(messages.at(-1).body.content).text;
   assert.equal(headline, [
     '【2026-12-07 14:07】【数据对齐（演示）】',
-    '会议纪要：暂无（待补收，核实后回填）',
+    '会议纪要：暂无（待补收，独立总结完成后见本话题）',
     `会议原文：飞书妙记·录音 https://tenant.feishu.cn/minutes/m${meetingId}`,
     '参会人员：陈晨，李安（部分姓名待核实）',
     '会议时长：29分钟',
