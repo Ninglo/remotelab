@@ -1,7 +1,7 @@
 # Feishu document comment replies
 
 
-A docx has at most one fixed Session per Feishu connector. The binding is created by the first eligible comment or by an explicit bind. Once bound, the Session cannot be replaced; pausing intake retains the target. A missing or archived target is an error, not a reason to create another Session.
+A docx has at most one fixed Session per Feishu connector. The binding is created by the first eligible comment or by an explicit bind. Pausing intake retains the fixed target. An eligible @mention on an enabled binding can reopen the archived target, including the original creator Session. A missing target or changed conversation still blocks intake without creating a replacement. Existing blocked retries require separate repair and are never reset by this change.
 
 A comment or reply triggers the Bot only when that exact message explicitly @mentions it. This applies even in Bot-owned and explicitly bound documents, and after the Bot has already replied in the same thread. Ordinary comments and comments that only @mention someone else do not start work or get a reaction.
 

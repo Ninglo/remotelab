@@ -170,7 +170,7 @@ export async function reconcileDocumentBinding(runtime, binding, summary) {
       || JSON.stringify(binding.conversation) === JSON.stringify(current)))) {
       throw Object.assign(new Error('Bound Session conversation changed; restore the original target'), { retryable: false });
     }
-    if (result.json?.session?.archived) throw Object.assign(new Error('Bound Session is archived'), { retryable: false });
+    // An eligible mention reopens the same archived Session at admission.
     // Persist the exact submission before admission. Lost acknowledgements replay
     // the same request and body, never a newly hydrated version of its context.
     const drain = async () => {

@@ -77,6 +77,10 @@ try {
   const second = await input('two', '补充一句：请加入 B', {
     sourceDelivery: { ...origin, target: { ...origin.target, messageId: 'two' } },
   });
+  await mutateSessionMeta('new', s => { s.archived = true; return true; });
+  await assert.rejects(routeGroupWork(second, { mode: 'continue', targetSessionId: 'new', task: '加入 B', reason: '同一工作补充' }),
+    /available work topic/);
+  await mutateSessionMeta('new', s => { delete s.archived; return true; });
   await routeGroupWork(second, { mode: 'continue', targetSessionId: 'new', task: '加入 B', reason: '同一工作补充' }, manager);
   assert.equal(created, 1); assert.equal(submits, 2);
   assert.equal((await requests.byRequest('new', 'routed:two')).deliveryPlan.target.rootId, 'one');

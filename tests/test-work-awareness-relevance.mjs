@@ -42,6 +42,11 @@ assert(candidateWorkFromSessions(fixture, { sessionId: 'a', query: '继续吧' }
 assert.equal(workSearchEntries(fixture).find(entry => entry.sessionId === 'startup').updatedAt, fixture[1].updatedAt,
   'viewing an old source cannot make its record appear newly updated');
 
+const scoreFor = (query, archived) => candidateWorkFromSessions(deviceFixture.map(item =>
+  item.id === 'display' ? { ...item, archived } : item), { query }).find(hit => hit.sessionId === 'display').score;
+assert.equal(scoreFor('副屏内容', true), scoreFor('副屏内容', false), 'explicit title lookup survives archive');
+assert.equal(scoreFor('副屏', true), scoreFor('副屏', false) * 0.4, 'broad discovery still favors current work');
+
 const currentFixture = [
   { id: 'old', name: '开工前核对', archived: true, workSummary: { goal: '开工前核对 上下文注入 检索策略' } },
   { id: 'new', name: '现行按需检索', workAwareness: { works: [{ id: 'w_new', goal: '调整现行入口',
@@ -84,7 +89,9 @@ try {
   const item = { sessionId: hits[0].sessionId, workId: hits[0].id, fingerprint: hits[0].fingerprint,
     relation: 'reuse', reason: '昨天实现的相关工作检索及其测试，是本轮调整误推荐的直接修改依据。' };
   await m.reviewRelatedWork({ sessionId: 'a', requestId: 'a1', runId: 'run_a', actor, items: [item], evidenceRefs: [1] });
+  await mutateSessionMeta('startup', session => { session.archived = true; return true; });
   const related = await m.queryRelatedWork({ sessionId: 'a' });
+  assert.equal(related[0].archived, true, 'archiving the source does not invalidate a reviewed relation');
   assert.equal(related.length, 1); assert.equal(related[0].verification, 'harness-reviewed');
   assert.equal(related[0].reason, item.reason); assert.equal(related[0].authority, 'reference-only');
   await assert.rejects(m.reviewRelatedWork({ sessionId: 'a', requestId: 'a1', actor, items: [{ ...item, reason: '有关' }], evidenceRefs: [1] }), /Explain/);

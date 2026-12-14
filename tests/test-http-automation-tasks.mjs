@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setupHttpCodexAccount } from './fixtures/http-codex-account.mjs';
 import assert from 'assert/strict';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import http from 'http';
@@ -143,6 +144,7 @@ async function createSession(port, name) {
 
 async function main() {
   const fixture = setupHome();
+  await setupHttpCodexAccount(fixture.home);
   const port = randomPort();
   const server = await startServer({ ...fixture, port });
   let outputPassed = false;
@@ -252,7 +254,7 @@ async function main() {
       kind: 'one_time',
       title: 'Wake fixed Session',
       prompt: 'Inspect the latest state and continue the task.',
-      scheduledAt: new Date(Date.now() + 120).toISOString(),
+      scheduledAt: new Date(Date.now() + 60000).toISOString(),
       target: { mode: 'fixed_session', sessionId: fixedSession.id },
       notification: { mode: 'remotelab' },
     });
@@ -261,10 +263,27 @@ async function main() {
     assert.equal(fixedCreate.json.task.target.sessionId, fixedSession.id);
     assert.equal(fixedCreate.json.task.notification.mode, 'remotelab');
 
+    const archiveFixed = await request(port, 'PATCH', `/api/sessions/${fixedSession.id}`, { archived: true });
+    assert.equal(archiveFixed.json.session.archived, true);
+    const blocked = await request(port, 'POST', '/api/automation-tasks', {
+      kind: 'one_time', title: 'Archived target', prompt: 'No new task.',
+      scheduledAt: new Date(Date.now() + 60000).toISOString(),
+      target: { mode: 'fixed_session', sessionId: fixedSession.id },
+    });
+    assert.equal(blocked.status, 400);
+    assert.match(blocked.json.error, /archived/);
+    const due = await request(port, 'PATCH', `/api/triggers/${fixedCreate.json.task.id}`, {
+      scheduledAt: new Date(Date.now() + 50).toISOString(),
+    });
+    assert.equal(due.status, 200, due.text);
     const completedFixed = await waitFor(async () => {
       const response = await request(port, 'GET', `/api/automation-tasks/${fixedCreate.json.task.id}`);
+      assert.notEqual(response.json?.task?.state, 'failed', response.text);
       return response.json?.task?.state === 'completed' ? response.json.task : false;
     }, 'fixed Session task completion');
+    const reopened = await request(port, 'GET', `/api/sessions/${fixedSession.id}`);
+    assert.equal(reopened.json.session.archived, undefined);
+    assert.equal(reopened.json.session.archivedAt, undefined);
     assert.equal(completedFixed.lastExecution.sessionId, fixedSession.id, 'fixed mode must wake the selected Session');
     const fixedHistory = await request(port, 'GET', `/api/automation-tasks/${fixedCreate.json.task.id}/executions`);
     assert.equal(fixedHistory.status, 200, fixedHistory.text);
@@ -338,11 +357,13 @@ async function main() {
     assert.ok((await request(port, 'GET', '/api/sessions')).json.sessions.some(session => session.id === home.sessionId), 'home must survive sidebar catalog refresh');
     assert.equal(homeSession.sourceContext || null, null);
     assert.equal(home.executions.length, 0, 'creating a home must not trigger business work');
-    const historicalTrigger = await request(port, 'POST', '/api/triggers', {
-      scheduleId: homeTaskId, sessionId: templateSession.id, text: 'Retained occurrence',
+    // Only the scheduler can create an occurrence for an existing schedule.
+    const { createScheduledTrigger } = await import('../chat/triggers.mjs');
+    await createScheduledTrigger({
+      scheduleId: homeTaskId, sourceSessionId: templateSession.id, text: 'Retained occurrence',
+      sessionTemplate: { folder: repoRoot, tool: 'task-center-tool' },
       scheduledAt: new Date(Date.now() + 86400000).toISOString(),
     });
-    assert.equal(historicalTrigger.status, 201, historicalTrigger.text);
     const withHistory = await request(port, 'GET', homePath);
     assert.equal(withHistory.status, 200, withHistory.text);
     assert.equal(withHistory.json.home.executions.length, 1, 'home projects existing occurrences through the native run resolver');
@@ -485,7 +506,8 @@ async function main() {
 
     const all = await request(port, 'GET', '/api/automation-tasks');
     assert.equal(all.status, 200, all.text);
-    assert.equal(all.json.tasks.length, 5, 'Task Center should unify one-time triggers and recurring schedules');
+    // The runtime default checks above create six additional tasks (three APIs × two policies).
+    assert.equal(all.json.tasks.length, 6 + 5, 'Task Center should unify one-time triggers and recurring schedules');
     assert.ok(all.json.tasks.some((task) => task.id === fixedCreate.json.task.id && task.lastExecution?.runId));
 
     const invalid = await request(port, 'POST', '/api/automation-tasks', {
@@ -496,11 +518,13 @@ async function main() {
     });
     assert.equal(invalid.status, 400);
 
+    const eventLifecycle = { owner: periodic.owner, class: 'bounded_wait', agentWake: 'gate_match', expectedSeconds: 7200 };
     const eventTask = await request(port, 'POST', '/api/automation-tasks', {
+      lifecycle: eventLifecycle,
       kind: 'recurring', title: 'Idle event fixture', prompt: 'Fixture result only.',
       schedule: { type: 'interval', everySeconds: 3600 }, wakeOn: ['foreground_idle'],
       lifetime: { mode: 'bounded', maxExecutions: 1, maxChecks: 10 },
-      gate: { mode: 'script', runtime: 'bash', source: 'echo yes', timeoutSeconds: 2 },
+      gate: { mode: 'script', runtime: 'bash', source: 'echo yes', timeoutSeconds: 2, cooldownSeconds: 30 },
       target: { mode: 'fixed_session', sessionId: fixedSession.id },
       resultDelivery: { mode: 'remotelab' },
     });
@@ -529,10 +553,11 @@ await fs.writeFile(p, JSON.stringify({ attempts: n + 1, runId: process.env.REMOT
 console.log(JSON.stringify({ trigger: n > 0 }));
 })().catch(e => { console.error(e); process.exitCode = 1; });` };
     const guarded = await request(port, 'POST', '/api/automation-tasks', {
+      lifecycle: eventLifecycle,
       kind: 'recurring', title: 'Before model cancellation', prompt: 'Must never reach the model.',
       schedule: { type: 'interval', everySeconds: 3600 }, wakeOn: ['foreground_idle'],
       lifetime: { mode: 'bounded', maxExecutions: 1, maxChecks: 10 },
-      gate: { mode: 'script', runtime: 'bash', source: 'echo yes', timeoutSeconds: 2 },
+      gate: { mode: 'script', runtime: 'bash', source: 'echo yes', timeoutSeconds: 2, cooldownSeconds: 30 },
       automationPolicy: { minIdleSeconds: 0, beforeLaunch: before, afterRun: after },
       target: { mode: 'fixed_session', sessionId: fixedSession.id }, resultDelivery: { mode: 'remotelab' },
     });

@@ -250,6 +250,7 @@ if (sessionSearchInput) {
     searchDebounceTimer = setTimeout(() => {
       sessionSearchQuery = (sessionSearchInput.value || "").trim();
       renderSessionList();
+      sessionList.scrollTop = 0;
     }, 120);
   });
   sessionSearchInput.addEventListener("keydown", (e) => {

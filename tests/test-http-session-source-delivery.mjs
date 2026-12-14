@@ -606,14 +606,14 @@ try {
 
   assert.equal(bound.status, 201);
   const boundId = bound.body.session.id;
-  await request('PATCH', `/api/sessions/${boundId}`, { name: 'UniqueSearchNeedle' });
+  await request('PATCH', `/api/sessions/${boundId}`, { name: 'UniqueSearchNeedle', archived: true });
   const searchReply = await request('GET', '/api/sessions/search?q=UniqueSearchNeedle');
   assert.equal(searchReply.status, 200);
   assert.equal(searchReply.body.sessions[0].id, boundId);
   assert.equal(searchReply.body.sessions[0].sessionUrl, `https://fixture.example.test/?session=${boundId}&tab=sessions`);
   assert.equal((await request('GET', '/api/sessions/search')).status, 400);
   const privateId = freshPrivate.body.session.id;
-  await request('PATCH', `/api/sessions/${privateId}`, { name: 'PrivateHistoryNeedle' });
+  await request('PATCH', `/api/sessions/${privateId}`, { name: 'PrivateHistoryNeedle', archived: true });
   const privateSearch = await request('GET', `/api/sessions/search?q=PrivateHistoryNeedle&scope=private-chat&sessionId=${privateId}`);
   assert.equal(privateSearch.status, 200);
   assert.equal(privateSearch.body.scope, 'private-chat');
@@ -630,10 +630,13 @@ try {
   assert.equal(replay.body.session.id, boundId, 'topic aliases resolve one Session');
   const found = await request('POST', '/api/session-conversations/resolve', { conversation });
   assert.equal(found.body.sessionId, boundId);
+  assert.equal((await request('GET', `/api/sessions/${boundId}`)).body.session.archived, true,
+    'search and conversation resolution leave the archive intact');
   const browser = await request('POST', `/api/sessions/${boundId}/messages`, {
     requestId: 'browser-bound', text: 'Reply through the existing conversation.', tool: 'fake-codex', model: 'fake-model',
   });
   assert.equal(browser.status, 202);
+  assert.equal((await request('GET', `/api/sessions/${boundId}`)).body.session.archived, undefined);
   await waitFor(async () => {
     const result = await request('GET', `/api/runs/${browser.body.run.id}`);
     return result.body.run?.state === 'completed';
@@ -684,8 +687,11 @@ try {
       conversationKind: 'document_comment', documentBinding: true, documentReplyMode: 'comment',
       fileToken: 'bound-doc', fileType: 'docx', commentId: 'bound-comment', replyId: 'human-reply' },
   };
+  const archiveForComment = await request('PATCH', `/api/sessions/${boundId}`, { archived: true });
+  assert.equal(archiveForComment.body.session.archived, true);
   const documentSubmitted = await connectorRequest('POST', `/api/sessions/${boundId}/messages`, documentInput);
   assert.equal(documentSubmitted.status, 202);
+  assert.equal((await request('GET', `/api/sessions/${boundId}`)).body.session.archived, undefined);
   const documentReply = await waitFor(async () => {
     const result = await request('GET', '/api/source-deliveries?connector=feishu&sourceRouteId=bound-bot');
     return result.body.deliveries.find(item => item.runId === documentSubmitted.body.run.id && item.kind === 'content');

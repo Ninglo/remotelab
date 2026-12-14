@@ -103,6 +103,20 @@ try {
     assert.deepEqual(await ids(page.locator('.pinned-section [data-session-id]')), [pin]);
     assert.match(await page.locator('#archivedSection .folder-count').textContent(), /1/);
 
+    const search = page.locator('#sessionSearchInput');
+    const archivedMatch = page.locator('#archivedSection .archived-item').filter({ hasText: 'Archived work' });
+    assert.equal(await archivedMatch.count(), 0, 'collapsed archive is lazy before searching');
+    await search.fill('Archived work');
+    await archivedMatch.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#sessionList .session-item').count(), 1);
+    assert.equal(await page.locator('#sessionList .session-filter-empty').count(), 0);
+    await search.fill('absent-title');
+    await page.locator('#archivedSection .archived-empty').waitFor();
+    assert.equal(await page.locator('#sessionList .session-item').count(), 0);
+    assert.equal((await request(`/api/sessions/${archive}`, 'GET')).session.archived, true);
+    await search.press('Escape');
+    await page.locator('#archivedSection .archived-section-header.collapsed').waitFor();
+    assert.equal(await archivedMatch.isVisible(), false);
     await folders.click();
     assert.equal(await folders.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('#sessionList .session-item, #sessionList .folder-group').count(), 0);

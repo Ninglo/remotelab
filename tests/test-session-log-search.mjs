@@ -51,6 +51,18 @@ try {
   assert.match(result.sessions[0].sessionUrl, new RegExp(ids[0]));
   assert.equal(result.sessions[1].langsmithStatus, 'missing');
   assert.equal(result.incomplete, false);
+  const conversation = { connector: 'feishu', sourceRouteId: 'bot',
+    target: { chatType: 'group', tenantKey: 'tenant', chatId: 'group' } };
+  const groupSearch = createSessionLogSearch({ ...opts, codexContent: async () => ({ rows: [], available: true }),
+    list: async () => [{ ...sessions[0], conversation }, { ...sessions[1], conversation },
+      { ...sessions[2], conversation: { ...conversation, sourceRouteId: 'other' } }] });
+  for (const scope of ['group', 'all']) {
+    const group = await groupSearch('robot dataset', { scope, sourceSessionId: ids[1], authSession: { authKind: 'service' } });
+    assert.equal(group.searchedSessionCount, 2);
+    assert.equal(group.sessions[0].id, ids[0]);
+    assert.match(group.sessions[0].matches[0].excerpt, /robot dataset/);
+  }
+  await assert.rejects(groupSearch('robot dataset', { scope: 'group' }), { statusCode: 403 });
   for (const status of ['disabled', 'pending', 'waiting', 'failed', 'unsupported_timestamp']) {
     const statusSearch = createSessionLogSearch({ ...opts, latestCase: async () => ({ status }) });
     const found = (await statusSearch('Auto Research')).sessions[0];

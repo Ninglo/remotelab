@@ -72,6 +72,11 @@ try {
   later = [{ type: 'message', role: 'user', seq: 101 }];
   assert.equal((await finish(stale, evidence)).state, 'stale', 'new human input invalidates prior retrieval');
   later = [];
+  const archived = await service.handle(parent, { query: '归档之前' });
+  source.archived = true;
+  await assert.rejects(service.handle(parent, { query: '归档之后' }), /Source execution has ended/);
+  assert.equal((await finish(archived, evidence)).state, 'stale');
+  delete source.archived;
   const ended = await service.handle(parent, { query: '迟到资料' });
   clockState = 'completed';
   assert.equal((await finish(ended, evidence)).state, 'stale');

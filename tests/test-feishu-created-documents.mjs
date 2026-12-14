@@ -18,7 +18,7 @@ assert.equal(createdDocumentFromResult(['api', 'POST', '/open-apis/docx/v1/docum
 
 const root = await mkdtemp(join(tmpdir(), 'created-documents-'));
 const config = { storageDir: root, configDir: root, appId: 'app', sourceRouteId: 'bot', sessionTool: 'codex' };
-const sessions = new Map([['creator', { id: 'creator', conversation: null }]]);
+const sessions = new Map([['creator', { id: 'creator', conversation: null, archived: true }]]);
 const submissions = [], sessionPayloads = [], replies = new Map();
 const foreign = new Set(['unknown']);
 let controller, lostAck = false;
@@ -45,7 +45,8 @@ const runtime = {
     assert.ok(path.startsWith('/api/sessions/'));
     const id = path.split('/')[3];
     if (options) {
-      if (!sessions.has(id) || sessions.get(id).archived) return { response: { status: 404 } };
+      if (!sessions.has(id)) return { response: { status: 404 } };
+      delete sessions.get(id).archived;
       const delivery = resolveSessionDeliveryPlan(sessions.get(id), options.body);
       submissions.push({ id, payload: options.body, delivery });
       return { response: { status: 202 }, json: { queued: true } };
@@ -78,10 +79,12 @@ try {
   assert.equal(submissions.length, 0, 'unmentioned comments do not create work, even in Bot-owned docs');
   assert.equal(await readBindingJson(bindingPath('doc')), null);
   assert.equal(sessionPayloads.length, 0);
+  assert.equal(sessions.get('creator').archived, true, 'a comment without a mention cannot reopen the creator');
   assert.equal(await controller.accept(event('doc')), true);
   await controller.idle();
   assert.equal(submissions.length, 1);
   assert.equal(submissions[0].id, 'creator', 'Web creator Session retains ownership');
+  assert.equal(sessions.get('creator').archived, undefined);
   assert.equal(submissions[0].delivery.target.commentId, 'c');
   assert.equal(sessionPayloads.length, 0, 'bound creation never creates another Session');
   await controller.accept(event('doc'));
@@ -94,10 +97,12 @@ try {
   await controller.idle();
   assert.equal(sessionPayloads.length, 1);
   const orphanId = submissions.at(-1).id;
+  sessions.get(orphanId).archived = true;
   replies.get('orphan').push(reply('second'));
   await controller.accept({ ...event('orphan', 'another-event'), replyId: 'second' });
   await controller.idle();
   assert.equal(sessionPayloads.length, 1, 'later comments reuse the same document Session');
+  assert.equal(sessions.get(orphanId).archived, undefined);
   assert.equal(submissions.at(-1).id, orphanId);
   await controller.stop();
   controller = await startDocumentBindingEvents(runtime);

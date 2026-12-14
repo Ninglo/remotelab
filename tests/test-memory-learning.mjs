@@ -101,7 +101,16 @@ try {
   await apply([{ ...habit, kind: 'preference', action: 'revise', expectedVersion: entry.version, explicit: true }], sources('explicit_owner', '以后解释都用大白话解释'));
   entry = (await snapshot()).profile.entries[0];
   assert.equal(entry.status, 'confirmed');
-  assert.match(await context(), /confirmed.*大白话/);
+  const confirmed = await context();
+  assert.match(confirmed, /confirmed.*大白话/);
+  const { createSessionCatalog } = await import('../lib/session-catalog.mjs');
+  const catalog = createSessionCatalog(join(process.env.REMOTELAB_CONFIG_DIR, 'chat-sessions.json'));
+  assert.ok(entry.evidence.some(e => e.sessionId === 'explicit_owner'));
+  await mkdir(process.env.REMOTELAB_CONFIG_DIR, { recursive: true });
+  await writeFile(join(process.env.REMOTELAB_CONFIG_DIR, 'chat-sessions.json'),
+    JSON.stringify([{ id: 'explicit_owner', archived: true }]));
+  assert.equal((await catalog.get('explicit_owner')).archived, true);
+  assert.equal(await context(), confirmed, 'archiving the evidence Session preserves confirmed memory');
   assert.ok(m.learningContextReceipts(await context()).some(r => r.id === entry.id && r.status === 'confirmed'));
   assert.equal((await snapshot()).profile.entries.length, 1);
   assert.match(await readFile(paths.profile, 'utf8'), /人工维护的称呼偏好/);

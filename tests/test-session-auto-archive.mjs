@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { validUsageSetting } from '../lib/usage-setting-schema.mjs';
 const home = await mkdtemp(join(tmpdir(), 'session-auto-archive-'));
 setIsolatedTestHome(home);
 const { AUTO_ARCHIVE_RETENTION_HOURS, normalizeSessionAutoArchiveSettings, shouldAutoArchiveSession,
-  archiveProtection, runSessionAutoArchive } = await import('../chat/session-auto-archive.mjs');
+  archiveProtection, runSessionAutoArchive, startSessionAutoArchive, stopSessionAutoArchive } = await import('../chat/session-auto-archive.mjs');
 const { updateInstanceSettings } = await import('../chat/instance-settings.mjs');
 const { createSession, setSessionArchived, setSessionPinned } = await import('../chat/session-manager.mjs');
 const { findSessionMeta } = await import('../chat/session-meta-store.mjs');
@@ -83,7 +84,18 @@ try {
   await appendEvent(recent, { type: 'message', role: 'assistant', content: 'recent', timestamp: now - day });
   await appendEvent(idle, { type: 'message', role: 'user', content: 'preserve this' });
   const before = await loadHistory(idle);
-  assert.equal((await runSessionAutoArchive({ now })).enabled, false);
+  const timer = mock.method(globalThis, 'setInterval', () => ({ unref() {} }));
+  try {
+    assert.deepEqual(await startSessionAutoArchive(), { enabled: false, archived: [], checked: 0 });
+    startSessionAutoArchive();
+    assert.equal(timer.mock.callCount(), 1, 'starting twice must not add another check');
+    const [check, interval] = timer.mock.calls[0].arguments;
+    assert.equal(interval, day);
+    assert.deepEqual(await check(), { enabled: false, archived: [], checked: 0 });
+  } finally {
+    stopSessionAutoArchive();
+    timer.mock.restore();
+  }
   await updateInstanceSettings({ sessionAutoArchive: settings });
   assert.deepEqual((await runSessionAutoArchive({ now })).archived, [idle]);
   assert.deepEqual((await runSessionAutoArchive({ now })).archived, []);

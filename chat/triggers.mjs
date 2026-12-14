@@ -310,7 +310,7 @@ function resolveRetryDelayMs(attempts) {
 }
 
 function isPermanentTriggerError(error) {
-  return error?.code === 'SESSION_NOT_FOUND' || error?.code === 'SESSION_ARCHIVED';
+  return error?.code === 'SESSION_NOT_FOUND';
 }
 
 async function getExecutionSession(sessionId) {
@@ -977,11 +977,8 @@ export async function ensureExecutionSession(trigger) {
   }
   if (template.reuse === 'fixed_session') {
     const session = await getExecutionSession(template.sessionId);
-    if (session.archived) {
-      const error = new Error('Fixed execution Session is archived');
-      error.code = 'SESSION_ARCHIVED';
-      throw error;
-    }
+    // An enabled task already names this Session. Leave it archived until
+    // normal message admission, after cancellation and delivery checks.
     trigger = await resolveExecutionRuntime(trigger, session);
     let attached = null;
     await withTriggerMutation(async (triggers, saveTriggers) => {

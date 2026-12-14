@@ -13,7 +13,7 @@ import { listTriggers } from './triggers.mjs';
 import { listRecurringSchedules } from './recurring-schedules.mjs';
 
 export { AUTO_ARCHIVE_RETENTION_HOURS, normalizeSessionAutoArchiveSettings };
-const AUTO_ARCHIVE_INTERVAL_MS = 15 * 60 * 1000;
+const AUTO_ARCHIVE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 function parseTimestamp(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -88,15 +88,12 @@ let autoArchiveTimer = null;
 
 export function startSessionAutoArchive() {
   if (autoArchiveTimer) return;
-  autoArchiveTimer = setInterval(() => {
-    void runSessionAutoArchive().catch((error) => {
-      console.error(`[session-auto-archive] ${error.message}`);
-    });
-  }, AUTO_ARCHIVE_INTERVAL_MS);
-  autoArchiveTimer.unref?.();
-  void runSessionAutoArchive().catch((error) => {
+  const check = () => runSessionAutoArchive().catch((error) => {
     console.error(`[session-auto-archive] ${error.message}`);
   });
+  autoArchiveTimer = setInterval(check, AUTO_ARCHIVE_INTERVAL_MS);
+  autoArchiveTimer.unref?.();
+  return check();
 }
 
 export function stopSessionAutoArchive() {

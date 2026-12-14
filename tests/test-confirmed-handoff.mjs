@@ -1,8 +1,8 @@
+import { setIsolatedTestHome, seedNativeTestAccount } from './isolate-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'confirmed-handoff-'));
 setIsolatedTestHome(home);
 process.env.REMOTELAB_MEMORY_WRITEBACK = 'off';
@@ -35,6 +35,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
 `);
 await chmod(join(bin, 'fake-native'), 0o755); await chmod(join(bin, 'fake-batch'), 0o755);
 process.env.PATH = bin + ':' + process.env.PATH;
+process.env.REMOTELAB_MACHINE_CODEX_HOME = await seedNativeTestAccount(home, dir, bin);
 await (await import('../lib/auth-config.mjs')).loadAuthDocument({ persistMigration: false });
 const { requests } = await import('../chat/requests.mjs');
 const { findSessionMeta, mutateSessionMeta } = await import('../chat/session-meta-store.mjs');
@@ -86,6 +87,13 @@ try {
   assert.equal(discovery.catalog.length, 2); assert.deepEqual(reads, ['target']);
   assert.equal(discovery.candidates[0].transfer, 'explicit-instruction-or-confirmed-draft');
   assert.equal(discovery.candidates[0].group.chatId, 'destination');
+  await mutateSessionMeta(target.id, s => { s.archived = true; return true; });
+  const archived = await routingDiscovery(source, 'a', { query: 'settings card descriptions',
+    sessions: [source, await findSessionMeta(target.id)], history: async () => ({ lastUserMessageAt: 123 }) });
+  assert.equal(archived.candidates[0].transfer, 'unavailable-archived');
+  assert.equal(archived.candidates[0].handoff, null);
+  await assert.rejects(routeGroupWork(await input('archived-target'), body), /not an available separate human work topic/);
+  await mutateSessionMeta(target.id, s => { delete s.archived; return true; });
   const changed = await routingDiscovery(source, 'a', { query: 'settings card descriptions', sessions: [source, { ...target, workAwareness: { works: [{ id: 'old', goal: target.workSummary.goal, status: 'completed', updatedAt: '2026-01-01T00:00:00Z' }] } }], history: async () => ({ lastUserMessageAt: Date.now() }) });
   assert.equal(changed.candidates[0].matchedWorkStatus, 'completed');
   assert.equal(changed.candidates[0].status, 'idle', 'later input does not inherit a historical completion stamp');
@@ -123,7 +131,7 @@ try {
   // Exercise the real native pending question, numeric button answer, routing
   // decision and batch target completion. No models, live config or messages.
   const runtimeDraft = await routeGroupWork(await input('runtime-original'), body);
-  for (const id of ['original', 'other-person', 'reject', 'stale', 'stale-confirm', 'runtime-original', 'retry-original', 'retry-confirm']) {
+  for (const id of ['original', 'other-person', 'reject', 'stale', 'stale-confirm', 'archived-target', 'runtime-original', 'retry-original', 'retry-confirm']) {
     const r = await requests.byRequest(source.id, id);
     await requests.settle(r.key, { state: 'completed', payload: { text: '', attachments: [] } });
     await requests.mutate(r.key, v => ({ ...v, releasedAt: new Date().toISOString(), postCompletionPending: false }));

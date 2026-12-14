@@ -66,7 +66,7 @@ Current fields:
 - `lastError`, `lastErrorAt`
 - `scheduleId`, `occurrenceId` when materialized by a recurring schedule
 - `sessionTemplate.conversation` — optional external conversation; legacy `sourceDelivery` is normalized into this field when read
-- `sessionTemplate.reuse = fixed_session` plus `sessionTemplate.sessionId` — explicitly wake one existing Session instead of creating an execution Session
+- `sessionTemplate.reuse = fixed_session` plus `sessionTemplate.sessionId` — explicitly wake one existing Session instead of creating an execution Session. An enabled task reopens its archived target on message admission, including for recurring occurrences. Pause or cancel the task to stop it.
 
 Task Center also uses `paused` as a reversible pre-admission Trigger state. The legacy CLI `cancel` operation continues to create the terminal `cancelled` state.
 

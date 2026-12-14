@@ -59,8 +59,11 @@ test('explicit analysis uses a normal persistent Session, carries source dates, 
   assert.equal(f.sessions.at(-1).model, 'fixture-model');
   await assert.rejects(f.api.send(actor('alice'), 'thinking', { ...input, requestId: 'request_analyze_000002' }), /仍在执行/);
   const record = f.records.get(c + ':' + input.requestId); record.result = { state: 'completed', payload: { text: '## 当前重点\n先核验。\n## 接着推进\n读原任务。' } };
-  const view = await f.api.view(actor('alice'), 'thinking', input.requestId); assert.equal(view.activity.state, 'completed'); assert(view.activity.final.includes('读原任务'));
-  await f.api.send(actor('alice'), 'thinking', { requestId: 'request_analyze_000003', text: '只有两小时' }); assert.equal(f.created(), 1);
+  f.sessions.at(-1).archived = true;
+  const view = await f.api.view(actor('alice'), 'thinking', input.requestId);
+  assert.equal(view.session.id, c); assert.equal(f.sessions.at(-1).archived, true); assert.equal(view.activity.state, 'completed'); assert(view.activity.final.includes('读原任务'));
+  const resumed = await f.api.send(actor('alice'), 'thinking', { requestId: 'request_analyze_000003', text: '只有两小时' });
+  assert.equal(resumed.sessionId, c); assert.equal(f.created(), 1);
 });
 test('source failures remain distinguishable from an empty list; unavailable data cannot start a fake analysis', async () => {
   const f = fixture(); f.deps.sources = async () => { throw Error('report unavailable'); };

@@ -38,7 +38,7 @@ async function resolveDocumentBinding(runtime, summary, path) {
   let session;
   if (!intent && created?.sessionId) {
     const result = await runtime.requestRemoteLab(`/api/sessions/${encodeURIComponent(created.sessionId)}`);
-    if (!result.response.ok || !result.json?.session?.id || result.json.session.archived) {
+    if (!result.response.ok || result.json?.session?.id !== created.sessionId) {
       throw Object.assign(new Error(`Document creator Session unavailable (${result.response.status})`),
         { httpStatus: result.response.status });
     }

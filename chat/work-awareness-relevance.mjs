@@ -65,6 +65,7 @@ export function candidateWorkFromSessions(sessions, options = {}) {
   const { sessionId = '', projectId = '', limit = 5 } = options;
   const scope = searchScope(sessions, options);
   const queryTokens = tokens(scope.query);
+  const explicitTitle = clean(options.query).toLowerCase();
   const entries = workSearchEntries(sessions).filter(entry => entry.sessionId !== sessionId);
   const frequency = new Map();
   for (const entry of entries) for (const token of tokens(searchText(entry))) {
@@ -87,11 +88,12 @@ export function candidateWorkFromSessions(sessions, options = {}) {
     if (!sameObject && informative.length < 2 && !specificTerm && !namedTopic) continue;
     const weight = informative.reduce((sum, token) => sum + Math.log(1 + entries.length / frequency.get(token)), 0);
     const sameProject = projectId && work.projects?.some(project => project.projectId === projectId && project.status === 'confirmed');
-    // Old discussions remain searchable references, but must not crowd out
-    // relevant current records merely because their titles repeat the query.
+    // Keep the archive penalty for broad discovery. Looking up a specific
+    // title should not demote the same record after it leaves the sidebar.
+    const exactTitle = explicitTitle && work.sessionName.toLowerCase() === explicitTitle;
     found.push({ ...work, score: sameObject ? 1000 : weight / Math.sqrt(Math.max(1, queryTokens.size))
       * (namedTopics.some(token => work.sessionName.startsWith(token)) ? 4 : 1)
-      * (work.archived ? 0.4 : 1) * (sameProject ? 1.3 : 1),
+      * (work.archived && !exactTitle ? 0.4 : 1) * (sameProject ? 1.3 : 1),
       sameProject: Boolean(sameProject), matchedTerms: informative.slice(0, 8),
       relation: sameObject ? 'same-declared-object' : 'search-candidate',
       reason: sameObject ? '声明的操作对象相同：' + scope.object : '',

@@ -281,6 +281,7 @@ function renderSessionList() {
     if (isFreeTopicView(personScope)) {
       if (organizer?.folders.size) renderProjectsView(activeSessions, organizer);
       else renderTopicSidebarEmpty(t("sidebar.freeFoldersEmpty"));
+      if (sessionSearchQuery) renderArchivedSection();
       return;
     }
     const pinnedSessions = getVisiblePinnedSessions();
@@ -308,10 +309,9 @@ function renderSessionList() {
 
     renderProjectsView(visibleSessions, null, Boolean(organizer?.folders.size));
 
-    if (pinnedSessions.length === 0 && visibleSessions.length === 0) {
+    if (!sessionSearchQuery && pinnedSessions.length === 0 && visibleSessions.length === 0) {
       const empty = renderTopicSidebarEmpty(activeSessions.length ? t("sidebar.defaultTopicsEmpty") : getFilteredSessionEmptyText());
       const canRestoreStarterSessions = activeSessions.length === 0 && getCurrentSourceFilter() === FILTER_ALL_VALUE
-        && !(typeof sessionSearchQuery === "string" && sessionSearchQuery.trim())
         && typeof restoreBootstrapSessions === "function";
       if (canRestoreStarterSessions) {
         const restoreButton = document.createElement("button");
@@ -452,13 +452,14 @@ function renderArchivedSection() {
 
   const header = document.createElement("div");
   header.className = "archived-section-header";
-  const isCollapsed = localStorage.getItem("archivedCollapsed") !== "false";
+  const searching = Boolean(sessionSearchQuery);
+  const isCollapsed = !searching && localStorage.getItem("archivedCollapsed") !== "false";
   if (isCollapsed) header.classList.add("collapsed");
   const archivedCount = archivedSessionsLoaded ? archivedSessions.length : archivedSessionCount;
   header.innerHTML = `<span class="folder-chevron">${renderUiIcon("chevron-down")}</span><span class="archived-label">${esc(t("sidebar.archive"))}</span><span class="folder-count">${archivedCount}</span>`;
   header.addEventListener("click", () => {
     header.classList.toggle("collapsed");
-    localStorage.setItem("archivedCollapsed", header.classList.contains("collapsed") ? "true" : "false");
+    if (!searching) localStorage.setItem("archivedCollapsed", header.classList.contains("collapsed") ? "true" : "false");
     if (!header.classList.contains("collapsed") && !archivedSessionsLoaded && !archivedSessionsLoading && archivedSessionCount > 0) {
       Promise.resolve(fetchArchivedSessions()).catch((error) => {
         console.warn("[sessions] Failed to load archived sessions:", error.message);
@@ -484,7 +485,7 @@ function renderArchivedSection() {
   } else if (archivedSessions.length === 0) {
     const empty = document.createElement("div");
     empty.className = "archived-empty";
-    empty.textContent = getFilteredSessionEmptyText({ archived: true });
+    empty.textContent = searching ? t("sidebar.noArchivedMatches") : getFilteredSessionEmptyText({ archived: true });
     items.appendChild(empty);
   } else {
     for (const s of archivedSessions) {

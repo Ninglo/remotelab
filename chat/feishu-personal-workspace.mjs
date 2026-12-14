@@ -112,10 +112,14 @@ export function createPersonalWorkspace(deps = {}) {
   async function resolve(actor, surface, create = false) {
     const auth = await verified(actor), sessions = (await dependencies.sessions()).filter(s => canReadSession(actor, s, auth));
     const key = `personal-${surface}:${actor.personId}`;
-    let target = sessions.find(s => !s.archived && s.externalTriggerId === key && findIdentity(auth, s.initiatedByIdentityId)?.person.id === actor.personId);
+    const bound = sessions.filter(s => s.externalTriggerId === key && findIdentity(auth, s.initiatedByIdentityId)?.person.id === actor.personId);
+    let target = bound.find(s => !s.archived);
     if (!target && surface === 'index') target = sessions.filter(s => !s.archived && !s.groupFeed && s.conversation?.connector === 'feishu'
       && ['p2p', 'private'].includes(s.conversation.target?.chatType) && findIdentity(auth, s.initiatedByIdentityId)?.person.id === actor.personId)
       .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0];
+    // Keep the active personal or private conversation first. Only a matching
+    // personal binding can resume from the archive, and only a send reopens it.
+    target ||= bound.find(s => s.archived);
     if (!target && create) {
       const personal = surface === 'thinking' ? await resolve(actor, 'index', false) : null;
       const runtime = personal || sessions.find(s => !s.archived && !s.groupFeed && findIdentity(auth, s.initiatedByIdentityId)?.person.id === actor.personId);

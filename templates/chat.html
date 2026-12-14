@@ -93,6 +93,11 @@
         </div>
         <p id="topicFolderNotice" role="status" hidden></p>
       </div>
+      <div class="sidebar-filters" id="sidebarSearch">
+        <input class="settings-inline-input" id="sessionSearchInput" type="search" autocomplete="off" aria-controls="sessionList"
+          aria-label="Search sessions including archives" placeholder="Search sessions including archives"
+          data-i18n-aria-label="sidebar.search.placeholder" data-i18n-placeholder="sidebar.search.placeholder">
+      </div>
       <div class="sidebar-list" id="sessionList"></div>
       <nav class="sidebar-action-nav" aria-label="Quick actions" data-i18n-aria-label="nav.quickActions">
         <button class="sidebar-nav-button new-session-btn" id="newSessionBtn" type="button">
@@ -608,7 +613,7 @@
                 <div class="settings-section settings-section--inline">
                   <div>
                     <div class="settings-section-title" data-i18n="settings.autoArchive.title">Auto archive</div>
-                    <div class="settings-section-note" data-i18n="settings.autoArchive.note">Archive completed, inactive sessions across this instance. New messages reopen them. Off by default.</div>
+                    <div class="settings-section-note" data-i18n="settings.autoArchive.note">Off by default. At startup and every 24 hours, archive completed sessions across this instance after the selected period of inactivity. New messages reopen them.</div>
                   </div>
                   <div class="settings-inline-form">
                     <select class="settings-inline-select" id="sessionAutoArchiveSelect" aria-label="Choose auto archive delay" data-i18n-aria-label="settings.autoArchive.ariaLabel"></select>

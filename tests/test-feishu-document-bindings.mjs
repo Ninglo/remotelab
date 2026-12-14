@@ -60,7 +60,7 @@ const runtime = { config: { storageDir }, botIdentity: { openId: 'bot' },
     fileCommentReply: { list: async () => ({ data: { items: comments[0].replies } }) },
   } } },
   requestRemoteLab: async (path, options) => {
-    if (!options) return { response: { ok: true }, json: { session: { conversation: binding.conversation } } };
+    if (!options) return { response: { ok: true }, json: { session: { id: binding.sessionId, archived: true, conversation: binding.conversation } } };
     payloads.push(structuredClone(options.body));
     accepted.add(options.body.requestId);
     if (failAck) { failAck = false; throw new Error('lost acknowledgement'); }

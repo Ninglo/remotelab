@@ -46,10 +46,14 @@ const pinned = await ensureExecutionSession(await make('2026-09-19T20:00:00Z', {
   runtimePolicy: 'fixed', tool: 'second', model: 'second-model', effort: 'high',
 }));
 assert.equal(pinned.session.model, 'second-model');
+const { setSessionArchived } = await import('../chat/session-manager.mjs');
+await setSessionArchived(morning.session.id, true);
 const fixedSession = await ensureExecutionSession(await make('2026-09-20T20:00:00Z', {
   runtimePolicy: 'auto', sessionTemplate: { folder: config, tool: 'second', reuse: 'fixed_session', sessionId: morning.session.id },
 }));
 assert.equal(fixedSession.trigger.executionRuntime.model, 'auto');
+assert.equal(fixedSession.session.id, morning.session.id);
+assert.equal(fixedSession.session.archived, true, 'resolving a scheduled occurrence alone must not reopen its target');
 const conversation = { connector: 'feishu', sourceRouteId: 'test', target: { chatId: 'chat', threadId: 'topic' } };
 await updateSessionConversation(morning.session.id, conversation);
 const continuedTopic = await ensureExecutionSession(await make('2026-09-21T20:00:00Z', {
