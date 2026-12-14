@@ -8,7 +8,7 @@ The existing Request record freezes these inputs at admission. Feishu initial/de
 
 For standard prompts, `buildTurnContextHook` projects this request's sourceContext through `source-context-prompt.mjs`. During preparation the manager computes the private turn Context once and stores it in the Run manifest. The same Run also stores a model-context projection containing every RemoteLab-owned slot actually delivered for that Run: source/runtime instructions, Session instructions, per-turn context, and, when applicable, fresh-provider startup context, continuation context, RemoteLab-supplied developer instructions, and a configured RemoteLab system prefix. The projection is recorded as one `manager_context` timeline event and rendered inside the existing Thought block. Recovery restores a missing event from the manifest. Duplicate admission preserves the original snapshot. No extra model call is involved.
 
-The projection never looks up the latest message in the Session and never reads `sourceDelivery`. Feishu chat turns use a readable transcript instead of JSON: the model sees the group name, current sender and time, followed by earlier messages as time, display name and content. Transport IDs stay out of the prompt and remain available through `/api/sessions/:id/source-context?requestId=:requestId`; the active Run exposes its request ID as `REMOTELAB_REQUEST_ID` when that lookup is genuinely needed. Other connectors retain their bounded provider-specific projection. Stable Session source metadata keeps its existing size limit.
+The projection never looks up the latest message in the Session and never reads `sourceDelivery`. Feishu chat turns use a readable transcript instead of JSON: the model sees the group name, current sender and time, followed by earlier messages as time, display name and content. The group proactivity pilot includes the source message ID separately from its reply parent so a lookup can open the correct original. Other transport IDs remain available through `/api/sessions/:id/source-context?requestId=:requestId`; the active Run exposes its request ID as `REMOTELAB_REQUEST_ID` when that lookup is genuinely needed. Other connectors retain their bounded provider-specific projection. Stable Session source metadata keeps its existing size limit.
 
 The Feishu connector freezes selected source messages before submission. Group
 mainline admission selects the latest continuous discussion within 24 hours,
@@ -46,6 +46,14 @@ acceptance, publication receipts and message versions. Missing evidence keeps
 the background available. New threads and edits remain visible. Private-chat
 overflow supplies a cursor and location for optional lookup. Unexpanded pages
 are never counted as read.
+
+On a resumed pilot thread, the projection includes the delivery state of
+up to three recent proactive replies to messages in the selected window.
+Only accepted inputs on that native thread and in the same chat and pilot
+epoch qualify. The projection reuses the request records already read for
+deduplication. It omits draft text and distinguishes confirmed publication,
+cancellation and uncertain outcomes. A model can remember a draft even if
+the connector cancelled it after a newer message arrived.
 
 For Jev-enabled ambient group inputs, preparation also reads this Bot's local
 outcome-reaction receipt once. The main Harness sees a bounded snapshot of the

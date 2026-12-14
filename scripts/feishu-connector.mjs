@@ -2246,18 +2246,6 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
   const pilot = runtime.config.groups?.[summary.chatId]?.proactivity;
   const pilotUser = pilot && summary.sender?.senderType === 'user'
     && !isFeishuDocumentCommentSummary(summary) && !['p2p', 'private'].includes(summary.chatType);
-  if (pilotUser) {
-    summary = { ...summary, proactivityEpoch: pilot, proactivityTime: String(summary.createTime || ''),
-      proactivityMessageId: summary.messageId, proactivityThreadId: buildFeishuTopicId(summary),
-      proactivityDirect: mentionsFeishuBot(runtime, summary),
-      ...(helpers.ingressReceivedAt ? { ingressReceivedAt: new Date(helpers.ingressReceivedAt).toISOString() } : {}),
-      intakeStartedAt: helpers.intakeStartedAt || nowIso() };
-    const controlText = stripLeadingMentionTokens(summary.messageText || summary.textPreview).trim();
-    if (/^(?:(?:Index|茵蒂克丝)[，,：:\s]*)?今天别说了[。！!]?$/i.test(controlText)) {
-      await runtime.groupProactivity?.feedback(summary.chatId, summary.messageId, 'mute_today',
-        helpers.ingressReceivedAt || Date.now());
-    }
-  }
   if (participationEnabled(runtime, summary)) {
     const controller = participationController(runtime, helpers);
     const intakeState = await controller.state(summary);
@@ -2277,7 +2265,22 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
     && !mentionsFeishuBot(runtime, summary)) {
     return { receipt: { ignored: true, reason: 'command_for_other_recipient' } };
   }
-  if (!pilotUser && !isFeishuDocumentCommentSummary(summary) && !await shouldRouteFeishuMessageToRemoteLab(runtime, summary, { explicitCommand: !!command })) {
+  // Local control replies are not unsolicited candidates. In particular,
+  // /mute must acknowledge the command even after the scope becomes muted.
+  if (pilotUser && (!command || (hasTaskCommand && !command.error))) {
+    summary = { ...summary, tenantKey: summary.tenantKey || summary.sender.tenantKey,
+      proactivityEpoch: pilot, proactivityTime: String(summary.createTime || ''),
+      proactivityMessageId: summary.messageId, proactivityThreadId: buildFeishuTopicId(summary),
+      proactivityDirect: mentionsFeishuBot(runtime, summary),
+      ...(helpers.ingressReceivedAt ? { ingressReceivedAt: new Date(helpers.ingressReceivedAt).toISOString() } : {}),
+      intakeStartedAt: helpers.intakeStartedAt || nowIso() };
+    const controlText = stripLeadingMentionTokens(summary.messageText || summary.textPreview).trim();
+    if (/^(?:(?:Index|茵蒂克丝)[，,：:\s]*)?今天别说了[。！!]?$/i.test(controlText)) {
+      await runtime.groupProactivity?.feedback(summary.chatId, summary.messageId, 'mute_today',
+        helpers.ingressReceivedAt || Date.now());
+    }
+  }
+  if (!isFeishuDocumentCommentSummary(summary) && !await shouldRouteFeishuMessageToRemoteLab(runtime, summary, { explicitCommand: !!command })) {
     console.log(`[feishu-connector] skipped ${summary.messageId} (response policy or conversation mute)`);
     return { receipt: { ignored: true, reason: 'group_reply_policy' } };
   }
@@ -2431,8 +2434,10 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
       const muteCommand = command.commands[0];
       const text = await handleFeishuMuteCommand(runtime, summary, { type: muteCommand.name, text: muteCommand.value });
       const receipt = await (helpers.queueFeishuReply || queueFeishuReply)(runtime, summary, text);
-      await (helpers.submitFeishuFeedback || submitFeishuFeedback)(
-        runtime, summary, muteCommand.name === 'mute' ? 'mute_command' : 'unmute_command');
+      if (!runtime.config.groups?.[summary.chatId]?.proactivity) {
+        await (helpers.submitFeishuFeedback || submitFeishuFeedback)(
+          runtime, summary, muteCommand.name === 'mute' ? 'mute_command' : 'unmute_command');
+      }
       return receipt;
     }
     const text = await handleFeishuRuntimeCommands(runtime, summary, command.commands, {

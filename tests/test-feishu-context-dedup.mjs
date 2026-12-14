@@ -37,6 +37,21 @@ assert.equal(raw.conversationContext.messages.length, 7, 'immutable accepted sna
 assert.doesNotMatch(buildSourceContextPrompt(result.sourceContext), /native reply|new group discussion/);
 assert.match(buildSourceContextPrompt(result.sourceContext), /other bot reply/);
 assert.equal((await project(raw, {}, { identity: null })).sourceContext.conversationContext.messages.length, 7, 'fresh thread keeps background');
+const pilot = { ...raw, feishuProactivity: { epoch: 'test' } };
+const priorPilot = (state, epoch = 'test') => ({
+  request: async () => ({ runId: 'prior-run', requestId: 'prior', options: {},
+    deliveries: [{ kind: 'content', state, proactivityAction: 'verify_then_reply', text: 'private draft',
+      target: { chatId: raw.chatId, proactivityEpoch: epoch, proactivityMessageId: 'direct' } }] }),
+});
+for (const [state, label] of [['delivered', /已送达/], ['cancelled', /已取消/], ['sending', /未确认送达/]]) {
+  const confirmed = await project(pilot, priorPilot(state));
+  const prompt = buildSourceContextPrompt(confirmed.sourceContext);
+  assert.match(prompt, label);
+  assert.doesNotMatch(prompt, /private draft|native reply/);
+}
+assert.equal((await project(pilot, priorPilot('cancelled', 'old'))).sourceContext.pilotReplies, undefined);
+assert.equal((await project(raw, priorPilot('delivered'))).sourceContext.pilotReplies, undefined);
+assert.equal((await project(pilot, priorPilot('delivered'), { identity: null })).sourceContext.pilotReplies, undefined);
 const starting = { identity: null, initialDelivery: first.receipt };
 assert.equal((await project(raw, {}, starting)).receipt.stats.removed, 2, 'ordered startup supplement reuses root background and direct input without needing the thread id');
 assert.equal((await project(source([entry('background', 'changed during startup')]), {}, starting)).receipt.stats.removed, 0, 'changed content is still delivered during startup');

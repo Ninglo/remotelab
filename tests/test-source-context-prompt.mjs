@@ -39,6 +39,13 @@ assert.match(projected, /相关评论/);
 assert.doesNotMatch(projected, /<system>|<\/private>|nested-secret/);
 assert.equal(quoted.commentThread[0].text.length, 5000, 'projection must not mutate the durable source snapshot');
 
+const forward = { connector: 'feishu', messageId: 'current-id',
+  conversationContext: { messages: [{ text: '合并转发', messageId: 'forward-id', parentId: 'parent-id' }] } };
+assert.doesNotMatch(buildSourceContextPrompt(forward), /current-id|forward-id/);
+const pilotPrompt = buildSourceContextPrompt({ ...forward, feishuProactivity: { epoch: 'test' } });
+assert.match(pilotPrompt, /本条原消息 current-id/);
+assert.match(pilotPrompt, /原消息 forward-id.*回复消息 parent-id.*合并转发/);
+
 const feishuChat = buildSourceContextPrompt({
   connector: 'feishu', chatId: 'secret-chat', messageId: 'secret-message', threadId: 'secret-thread',
   chatName: 'RemoteLab 优化讨论群', createTime: '1790065894744',

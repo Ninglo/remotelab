@@ -147,6 +147,7 @@ For setup, deployment, connector, and feature-rollout docs, assume the operator 
 - [Service management access](platform-skills/service-access.md) — read-only instance service/sudo/local SSH checks before declaring a restart permission blocker
 - [Pool B 重置卡审批](pool-b-reset-approval.md) — Pool B reset-credit 的群内人工审批、同群同话题校验、幂等消费与本地回执。
 
+- [Feishu group proactivity pilot](feishu-bot-setup.md#group-proactivity-pilot) — use `/mute` to pause automatic replies on the current timeline or thread. Direct mentions and explicit commands remain available. `/unmute` resumes with new messages and leaves older drafts suppressed.
 - [Feishu group configuration](feishu-bot-setup.md) — body emoji now follow the requested tone, preserve Unicode sequences and render known aliases in plain prose as native emotion nodes;  native topic groups use normal Agent conversation/steer while explicit `/mute` still blocks ordinary messages until `/unmute`; ordinary groups use pinned participation, optional public Session link, model/effort and durable group prompt controls; missing public URLs do not disable the controls. Simple ordinary-group answers quote the source with no opening or phase heading; lookup/research work uses a thread, even for a short request. Personal display settings do not bypass mainline result-only delivery.
 
 - `cloudflare-email-worker.md` — model-first Cloudflare Email Worker deployment contract

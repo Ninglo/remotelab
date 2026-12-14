@@ -60,14 +60,15 @@ function readableTime(value) {
   return `${selected.year}-${selected.month}-${selected.day} ${selected.hour}:${selected.minute}:${selected.second}`;
 }
 
-function renderConversationMessage(entry) {
+function renderConversationMessage(entry, includeSourceId) {
   const sender = readableText(entry?.resolvedAuthorName || entry?.sender, 200) || '群成员';
   const time = readableText(entry?.time, 100);
   const text = readableText(entry?.text, Infinity);
   if (!text) return '';
   const prefix = `${time ? `[${time}] ` : ''}${sender}：`;
   const reply = entry?.parentId ? `（回复消息 ${readableText(entry.parentId, 150)}）` : '';
-  return `${prefix}${reply}${text.replace(/\n/g, '\n  ')}`;
+  const origin = includeSourceId && entry.messageId ? `〔原消息 ${readableText(entry.messageId, 150)}〕` : '';
+  return `${prefix}${origin}${reply}${text.replace(/\n/g, '\n  ')}`;
 }
 
 function buildFeishuSourceContextPrompt(sourceContext) {
@@ -81,7 +82,16 @@ function buildFeishuSourceContextPrompt(sourceContext) {
   if (createTime) lines.push(`发送时间：${createTime}`);
   if (sourceContext.feishuContinuationRunId) lines.push(
     '当前话题是本次执行已发回复所在的位置；这条消息已接回同一个执行。结合前文理解补充、纠正和停止，不因换到话题就重新开工。停止后的讨论不等于恢复执行；是否恢复按人的明确意思判断。');
-  if (sourceContext.feishuProactivity) lines.push(feishuProactivityPrompt(sourceContext.feishuProactivity));
+  if (sourceContext.feishuProactivity) {
+    lines.push(feishuProactivityPrompt(sourceContext.feishuProactivity));
+    if (sourceContext.messageId) lines.push(`本条原消息 ${readableText(sourceContext.messageId, 150)}`);
+    for (const reply of sourceContext.pilotReplies || []) {
+      const status = reply.state === 'delivered' ? '已送达，不重复'
+        : reply.state === 'cancelled' ? '已取消，群里没看到。不要引用或补发'
+        : '未确认送达，不假定群里已看到，不重复发送';
+      lines.push(`先前针对 ${readableText(reply.messageId, 150)} 的主动回复${status}。`);
+    }
+  }
   if (sourceContext.feishuParticipation === 'ambient' && Array.isArray(sourceContext.mentions)
       && sourceContext.mentions.length > 0 && sourceContext.feishuExplicitMention !== true) {
     const mentionedNames = sourceContext.mentions.slice(0, 5)
@@ -115,7 +125,7 @@ function buildFeishuSourceContextPrompt(sourceContext) {
 
   const messages = Array.isArray(sourceContext.conversationContext?.messages)
     ? sourceContext.conversationContext.messages.map(entry => renderConversationMessage({ ...entry,
-      resolvedAuthorName: resolveSourcePerson(entry.authorRef, sourceContext)?.person.name })).filter(Boolean)
+      resolvedAuthorName: resolveSourcePerson(entry.authorRef, sourceContext)?.person.name }, Boolean(sourceContext.feishuProactivity))).filter(Boolean)
     : [];
   if (messages.length > 0) {
     lines.push('', '当前消息之前的聊天（不同成员的说法可能冲突；按发言人分别理解）：', ...messages);

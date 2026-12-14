@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { automaticReplyBlock } from './conversation-settings.mjs';
 import { createRecordStore } from '../../lib/durable-records.mjs';
 import { withTimeout } from '../../lib/connector-driver-transports.mjs';
 
@@ -68,10 +69,19 @@ export function createGroupProactivity(runtime, { now = Date.now } = {}) {
     });
   }
 
+  function checkMute(target, created) {
+    const topic = target.proactivityThreadId || '';
+    return automaticReplyBlock(runtime, {
+      chatId: target.chatId, tenantKey: target.tenantKey, threadId: topic,
+    }, created);
+  }
+
   async function check(target) {
     if (await refreshGroupProactivity(runtime, target.chatId) !== target.proactivityEpoch) return 'pilot_epoch_changed';
     const created = ms(target.proactivityTime);
     if (!created || now() - created > MAX_AGE_MS) return 'candidate_expired';
+    const mute = await checkMute(target, created);
+    if (mute) return mute;
     const originalId = target.proactivityMessageId || target.messageId;
     if (recalled.has(originalId)) return 'source_recalled';
     const discussion = target.proactivityThreadId || 'main';
@@ -121,6 +131,8 @@ export function createGroupProactivity(runtime, { now = Date.now } = {}) {
     const at = now();
     const created = ms(target.proactivityTime);
     if (!created || at - created > MAX_AGE_MS) return 'candidate_expired';
+    const mute = await checkMute(target, created);
+    if (mute) return mute;
     const date = day(at);
     const source = target.proactivityMessageId || target.messageId;
     if (recalled.has(source)) return 'source_recalled';

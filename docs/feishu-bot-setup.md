@@ -627,12 +627,28 @@ string. Bot-2 reads this field at intake and before sending. Set it to
 epoch on every re-enable so a queued reply from an earlier window expires
 even if the connector did not observe the intervening disable.
 
-Each ordinary human message is admitted to the continuing group-feed Session.
-Its reply address still follows the original chat or thread. Direct Bot
-mentions receive a reply and retain their processing indicator. An ordinary
-message gets one Harness decision, with optional read-only verification in
-that same turn. The connector sends only a committed final candidate. It
-checks that the source still exists, drops candidates when a newer human
+Use `/mute` to stop automatic participation on the current main timeline or
+thread. The connector keeps receiving events, skips ordinary model turns,
+and checks mute again before sending. Direct Bot mentions and explicit
+commands remain available. `/unmute` admits new inputs in that scope.
+Drafts and delayed ordinary messages from before the resume stay suppressed.
+
+When open, the continuing group-feed Session receives ordinary human messages.
+Its reply address follows the original chat or thread. Direct mentions keep
+their processing indicator. When asked to summarize a discussion or record a
+task, check for relevant updates just before delivery. Keep proposals distinct
+from agreed decisions.
+
+The Harness defaults to silence during exchanges between people. It may
+offer one short, checked fact or a test that distinguishes competing
+explanations and affects the next decision. The prompt asks for one focused
+read-only lookup at most and one contribution per discussion, with exceptions
+for new corrections or blockers. These are judgment guidelines. The context
+shows each source message ID separately from its parent and reports recent
+candidate delivery states so discarded drafts stay out of the shared history.
+
+The connector sends only a committed final candidate. It checks that the
+source still exists, drops candidates when a newer human
 message appears in the same discussion, and expires candidates after 10
 minutes. A durable reservation limits proactive messages to five per group
 per Shanghai calendar day, including writes with an uncertain outcome. Bot
@@ -644,6 +660,13 @@ existing blocks. Verify the managed card before clearing its top notice and
 keep the original message and announcement backup. A clear request to stop
 proactive replies for the day leaves intake and direct mentions available.
 Negative feedback can be recorded without changing the quota.
+
+To check a rollout, ask the agent to replay a past exchange offline with
+outbound delivery stubbed. Keep the original mute command in one run and
+omit it in a second run. Inspect the pilot marker on admitted inputs and
+compare generated candidates with those surviving the send checks. Verify
+that a direct request still gets an answer and a cancelled draft is never
+quoted as something the group saw.
 
 Inspect the Request's ingress, intake, context readiness, final text timestamp
 and delivery receipt to measure the 10 s, 30 s and 5 s stage budgets. Provider

@@ -61,6 +61,9 @@ async function project(sessionId, source, { identity, requestId = '', initialDel
     return publicationRequests.get(execution.id);
   };
   const sameThread = value => identity && value?.sessionId === sessionId && value[identity.field] === identity.id;
+  // A native thread remembers drafts even when a newer human message
+  // cancelled publication. Use the same Request receipts as context dedup.
+  const pilotReplies = [];
   let scanned = 0;
   if (identity && wanted.size) {
     // Match selected messages against canonical delivery evidence. This reads
@@ -90,6 +93,12 @@ async function project(sessionId, source, { identity, requestId = '', initialDel
         || (await readAccepted(execution.id, record.requestId))?.state === 'accepted';
       if (!accepted) continue;
       scanned++;
+      if (source.feishuProactivity && pilotReplies.length < 3) {
+        const reply = record.deliveries?.find(part => part.kind === 'content' && part.proactivityAction
+          && part.target?.chatId === source.chatId && part.target.proactivityEpoch === source.feishuProactivity.epoch
+          && wantedIds.has(part.target.proactivityMessageId));
+        if (reply) pilotReplies.push({ messageId: reply.target.proactivityMessageId, state: reply.state });
+      }
       for (const item of receipt.entries || []) {
         if (!wanted.has(item.key)) continue;
         const versions = seen.get(item.key) || [];
@@ -100,6 +109,7 @@ async function project(sessionId, source, { identity, requestId = '', initialDel
   const selected = new Set();
   const receipt = { version: 1, entries: [], stats: { considered: entries.length, removed: 0, retained: 0, acceptedInputs: scanned } };
   const result = { ...source };
+  if (pilotReplies.length) result.pilotReplies = pilotReplies;
   for (const [name, chat, limit] of groups) {
     if (!source[name]?.messages) continue;
     const messages = source[name].messages.slice(0, limit).filter(entry => {

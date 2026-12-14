@@ -1,5 +1,16 @@
 # Shared User Feedback Log
 
+### 2026-12-14 — Test unsolicited group replies in the whole exchange
+
+A participant reported excessive low-value replies. Review found three replies
+in five minutes covering similar ground, followed by a mute command.
+Keep mute available even in always-on pilots. Replay the actual mute and a
+separate open discussion, including later human messages and delivery outcomes.
+A useful contribution can be one checked example that separates two possible
+causes. When asked to capture the decision, preserve relevant objections and
+proposed tests in the requested work. A discarded draft gives no evidence
+that people saw or accepted it.
+
 ### 2026-12-12 — Separate the Feishu Session entry from assistant replies
 
 A Session link and the accepted Harness, model and reasoning effort are useful

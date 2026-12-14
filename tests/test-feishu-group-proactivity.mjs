@@ -138,6 +138,65 @@ try {
   assert.match(parts[0][0], /\/resolve$/);
   assert.equal(parts[0][1].reason, 'pilot_epoch_changed');
 
+  // Exercise the command, admission and outbound gates together. The command
+  // acknowledgement is a local response, not another candidate to suppress.
+  now = createTime + 2 * 86400000; // Fresh quota day independent of the earlier tests.
+  const mutedTarget = { ...target, proactivityTime: String(now - 1000), tenantKey: 'tenant', proactivityEpoch: 'pilot-v2' };
+  const controls = [];
+  const receive = (messageText, extra = {}) => handleMessage(runtime, {
+    ...source, tenantKey: 'tenant', messageId: 'om_' + messageText, messageText,
+    createTime: String(now), ...extra,
+  }, 'im.message.receive_v1', {
+    ...helpers,
+    queueFeishuReply: async (_, command, text) => {
+      assert.equal(command.proactivityEpoch, undefined);
+      controls.push(text);
+      return { message_id: 'control' };
+    },
+    submitFeishuFeedback: async () => assert.fail('no additional model turn for a pilot control'),
+  });
+  // In-flight generation can finish after /mute, including during a provider read.
+  assert.equal(await restarted.check(mutedTarget), null);
+  await receive('/mute');
+  assert.match(controls[0], /已静默/);
+  assert.equal(await restarted.claim(mutedTarget, 'late'), 'conversation_muted');
+  const afterRestart = createGroupProactivity({ ...runtime, feishuConversationSettingsStores: undefined }, { now: () => now });
+  assert.equal(await afterRestart.check(mutedTarget), 'conversation_muted');
+  assert.equal(await afterRestart.check({ ...mutedTarget, proactivityThreadId: 'sibling' }), null);
+  parts.length = 0;
+  await dispatch({ ...delivery, target: mutedTarget });
+  assert.deepEqual(parts.map(([, body]) => body.reason), ['conversation_muted']);
+  const beforeMute = accepted.length;
+  for (const mentions of [[], [{ openId: 'other' }], [{ openId: 'all' }]]) {
+    assert.equal((await receive('ordinary', { mentions })).ignored, true);
+  }
+  assert.equal(accepted.length, beforeMute);
+  await receive('direct', { mentions: [{ openId: 'index' }] });
+  assert.equal(accepted.at(-1).proactivityDirect, true);
+  assert.equal((await receive('still muted')).ignored, true);
+  await receive('/thread\n\nexplicit task');
+  assert.equal(accepted.at(-1).proactivityDirect, true);
+  assert.equal(accepted.length, beforeMute + 2);
+  assert.equal((await receive('again')).ignored, true);
+  await receive('sibling', { threadId: 'sibling' });
+  assert.equal(accepted.at(-1).proactivityDirect, false);
+  await receive('/mute', { threadId: 'sibling' });
+  assert.equal(await afterRestart.check({ ...mutedTarget, proactivityThreadId: 'sibling' }), 'conversation_muted');
+  now += 2000;
+  await receive('/unmute');
+  assert.match(controls.at(-1), /已恢复/);
+  assert.equal((await receive('delayed', { createTime: String(now - 1) })).ignored, true);
+  assert.equal(await afterRestart.check(mutedTarget), 'before_unmute');
+  assert.equal(await afterRestart.claim(mutedTarget, 'delayed'), 'before_unmute');
+  assert.equal((await receive('thread remains muted', { threadId: 'sibling' })).ignored, true);
+  now += 100;
+  await receive('fresh', { tenantKey: '', sender: { ...source.sender, tenantKey: 'tenant' } });
+  assert.equal(buildFeishuRequestDeliveryTarget(accepted.at(-1)).tenantKey, 'tenant');
+  assert.equal(accepted.at(-1).messageText, 'fresh');
+  const fresh = { ...mutedTarget, messageId: 'om_fresh', proactivityTime: String(now) };
+  assert.equal(await afterRestart.check(fresh), null);
+  assert.equal(await afterRestart.claim(fresh, 'fresh-send'), undefined);
+
   const { record: direct } = await admit('om_direct_reply', true);
   assert.equal(direct.deliveries[0].processingState, 'active');
   await assert.rejects(publishFeishuResponse(direct, { text: '', noTextReason: 'skip' }, { store }), /requires an answer/);

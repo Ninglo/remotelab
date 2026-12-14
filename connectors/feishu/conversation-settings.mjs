@@ -36,7 +36,17 @@ export async function getFeishuConversationSettings(runtime, summary) {
   const currentScope = scope(runtime, summary);
   const store = storeFor(runtime);
   const record = currentScope && store ? await store.get(recordKey(currentScope)) : null;
-  return { muted: record?.muted === true };
+  return { muted: record?.muted === true, resumedAt: record?.muted === false
+    ? record.resumedAt || Date.parse(record.updatedAt) : 0 };
+}
+
+// Comparing provider message times also covers delayed ingress and retries
+// that never observed the intervening mute. A thread has its own boundary.
+export async function automaticReplyBlock(runtime, summary, created = Number(summary.createTime)) {
+  const { muted, resumedAt } = await getFeishuConversationSettings(runtime, summary);
+  if (muted) return 'conversation_muted';
+  if (resumedAt && created > 0 && created <= resumedAt) return 'before_unmute';
+  return null;
 }
 
 export async function setFeishuConversationMuted(runtime, summary, muted) {
@@ -47,6 +57,7 @@ export async function setFeishuConversationMuted(runtime, summary, muted) {
   await store.mutate(recordKey(currentScope), current => current?.muted === muted ? current : {
     scope: currentScope, muted, updatedAt: new Date().toISOString(),
     commandMessageId: trimString(summary.messageId),
+    ...(!muted && Number(summary.createTime) > 0 ? { resumedAt: Number(summary.createTime) } : {}),
   });
   return { muted };
 }
