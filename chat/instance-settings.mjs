@@ -10,7 +10,7 @@ const DEFAULT_VOICE_LANGUAGE = 'zh-CN';
 const DEFAULT_GATEWAY_URL = 'wss://ai-gateway.vei.volces.com/v1/realtime';
 const DEFAULT_GATEWAY_MODEL = 'bigmodel';
 const DEFAULT_GATEWAY_AUTH_MODE = 'subprotocol';
-export const AUTO_ARCHIVE_RETENTION_HOURS = [12, 24, 72, 168];
+export const AUTO_ARCHIVE_RETENTION_HOURS = [12, 24, 72, 168, 720, 2160];
 const LEGACY_VOICE_INPUT_FILE = join(dirname(INSTANCE_SETTINGS_FILE), 'voice-input.json');
 const writeInstanceSettings = createSerialTaskQueue();
 

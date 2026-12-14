@@ -2693,7 +2693,7 @@ export async function createSession(folder, tool, name, extra = {}) {
   return projectSessionPersonView(await enrichSessionMeta(created.session), requestedViewPersonId);
 }
 
-export async function setSessionArchived(id, archived = true) {
+export async function setSessionArchived(id, archived = true, { autoArchiveIf } = {}) {
   const shouldArchive = archived === true;
   const current = await findSessionMeta(id);
   if (!current) return null;
@@ -2702,6 +2702,9 @@ export async function setSessionArchived(id, archived = true) {
     const isArchived = session.archived === true;
     if (isArchived === shouldArchive) return false;
     if (shouldArchive) {
+      // Recheck the current record and live queue under the catalog lock.
+      if (autoArchiveIf && (requestRuntime.active(id).length || sessionRuntimeStateById.get(id)?.pendingCompact
+        || !autoArchiveIf(session))) return false;
       session.archived = true;
       delete session.pinned;
       session.archivedAt = nowIso();
@@ -2712,7 +2715,7 @@ export async function setSessionArchived(id, archived = true) {
     return true;
   });
 
-  if (!result.meta) return null;
+  if (!result.meta || (autoArchiveIf && !result.changed)) return null;
   if (!result.changed) {
     return enrichSessionMeta(result.meta);
   }
@@ -3817,6 +3820,12 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
       ? buildTemporarySessionName(record.text)
       : '';
     const mutation = await mutateSessionMeta(sessionId, draft => {
+      // Admission can overlap an archive after the initial Session read.
+      const reopen = !duplicate && draft.archived === true;
+      if (reopen) {
+        delete draft.archived;
+        delete draft.archivedAt;
+      }
       const changesGate = draft.workboardPilot === true && Boolean(options.checklistGateReceipt) && !duplicate;
       if (changesGate) draft.workboardGate = { requestId: record.requestId, ...options.checklistGateReceipt };
       const hadWorkflowState = Object.hasOwn(draft, 'workflowState') || Object.hasOwn(draft, 'workflowPriority');
@@ -3830,7 +3839,7 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
         draft.name = draftName;
         return true;
       }
-      return hadWorkflowState || changesGate;
+      return reopen || hadWorkflowState || changesGate;
     });
     if (mutation.meta) session = mutation.meta;
   }

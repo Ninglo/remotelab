@@ -386,7 +386,19 @@ async function phase2HttpCanonical() {
   const server = await startServer({ home, port });
   try {
     const session = await createSession(port, { name: 'Canonical', group: 'Tests', description: 'HTTP only' });
+    for (const inactiveAfterHours of [720, 2160]) {
+      const sessionAutoArchive = { enabled: true, inactiveAfterHours };
+      const saved = await request(port, 'PATCH', '/api/settings', { settings: { sessionAutoArchive } });
+      assert.deepEqual(saved.json.settings.sessionAutoArchive, sessionAutoArchive);
+    }
+    const archived = await request(port, 'PATCH', `/api/sessions/${session.id}`, { archived: true });
+    assert.equal(archived.json.session.archived, true);
+    assert.ok(archived.json.session.archivedAt);
     const submit = await submitMessage(port, session.id, 'req-http-only');
+    const reopened = await request(port, 'GET', `/api/sessions/${session.id}`);
+    assert.equal(reopened.json.session.id, session.id);
+    assert.equal(reopened.json.session.archived, undefined);
+    assert.equal(reopened.json.session.archivedAt, undefined);
     await waitForRunTerminal(port, submit.json.run.id);
 
     const snapshot = await request(port, 'GET', `/api/sessions/${session.id}`);

@@ -130,6 +130,8 @@ function getSessionAutoArchiveOptions() {
     { value: "24", label: t("settings.autoArchive.option24h") },
     { value: "72", label: t("settings.autoArchive.option3d") },
     { value: "168", label: t("settings.autoArchive.option7d") },
+    { value: "720", label: t("settings.autoArchive.option30d") },
+    { value: "2160", label: t("settings.autoArchive.option90d") },
   ];
 }
 

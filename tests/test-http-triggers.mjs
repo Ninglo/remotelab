@@ -336,11 +336,17 @@ async function main() {
     assert.equal(published.status, 200);
     const boundSession = (await request(port, 'GET', `/api/sessions/${firstOccurrence.executionSessionId}`)).json.session;
     assert.equal(boundSession.conversation.target.rootId, 'scheduled-root');
+    const archived = await request(port, 'PATCH', `/api/sessions/${boundSession.id}`, { archived: true });
+    assert.equal(archived.json.session.archived, true);
     const humanFollowUp = await request(port, 'POST', `/api/sessions/${boundSession.id}/messages`, {
       text: '请做周复盘，说明 .bashrc 的变更。', requestId: 'human-report-follow-up', tool: 'fake-codex', model: 'fake-model', effort: 'low',
       sourceDelivery: boundSession.conversation,
     }, true);
     assert.equal(humanFollowUp.status, 202);
+    const resumed = (await request(port, 'GET', `/api/sessions/${boundSession.id}`)).json.session;
+    assert.equal(resumed.archived, undefined);
+    assert.equal(resumed.archivedAt, undefined);
+    assert.deepEqual(resumed.conversation, boundSession.conversation);
     await waitForRunTerminal(port, humanFollowUp.json.run.id);
     const humanReply = await waitFor(async () => {
       const value = await request(port, 'POST', '/api/source-deliveries/claim', { connector: 'feishu', sourceRouteId: 'scheduled-bot' });

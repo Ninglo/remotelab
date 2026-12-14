@@ -8,7 +8,7 @@
   const DEFAULT_GATEWAY_URL = "wss://ai-gateway.vei.volces.com/v1/realtime";
   const DEFAULT_GATEWAY_MODEL = "bigmodel";
   const DEFAULT_GATEWAY_AUTH_MODE = "subprotocol";
-  const AUTO_ARCHIVE_RETENTION_HOURS = [12, 24, 72, 168];
+  const AUTO_ARCHIVE_RETENTION_HOURS = [12, 24, 72, 168, 720, 2160];
 
   function trimString(value) {
     return typeof value === "string" ? value.trim() : "";

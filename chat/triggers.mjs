@@ -343,7 +343,8 @@ export async function listTriggers(options = {}) {
   const normalizedSessionId = trimString(options.sessionId);
   const normalizedScheduleId = trimString(options.scheduleId);
   const filtered = triggers.filter((trigger) => (
-    (!normalizedSessionId || trigger.sourceSessionId === normalizedSessionId
+    (!options.pendingOnly || [TRIGGER_STATUS_PENDING, TRIGGER_STATUS_DELIVERING].includes(trigger.status))
+    && (!normalizedSessionId || trigger.sourceSessionId === normalizedSessionId
       || trigger.executionSessionId === normalizedSessionId)
     && (!normalizedScheduleId || trigger.scheduleId === normalizedScheduleId)
   ));

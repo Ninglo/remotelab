@@ -428,7 +428,7 @@ export async function listRecurringSchedules(options = {}) {
   return scheduleMutationQueue(async () => {
     const schedules = await loadSchedules();
     return schedules
-      .filter((entry) => !sessionId || entry.sourceSessionId === sessionId)
+      .filter((entry) => (!options.activeOnly || entry.status === 'active') && (!sessionId || entry.sourceSessionId === sessionId))
       .sort((left, right) => (Date.parse(left.nextRunAt) || Infinity) - (Date.parse(right.nextRunAt) || Infinity))
       .map(clone);
   });
