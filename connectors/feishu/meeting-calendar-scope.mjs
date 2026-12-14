@@ -32,21 +32,39 @@ async function readConfirmedOccurrence(get, base, eventId, startedAt, endedAt) {
 const isGroupInvitation = row => row?.type === 'chat' && chatPattern.test(row.chat_id || '')
   && !row.is_removed && row.rsvp_status !== 'removed';
 
-async function readInvitedGroups(get, base, eventId) {
-  const groups = new Set();
+async function* calendarRows(get, url, params) {
   const seen = new Set();
   let pageToken;
   do {
-    const page = await get(`${base}/${eventId}/attendees`, { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) });
-    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw Error('Incomplete calendar attendee list');
-    for (const row of page.items) {
-      if (isGroupInvitation(row)) groups.add(row.chat_id);
-    }
-    if (!page.has_more) return groups;
+    const page = await get(url, { ...params, page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) });
+    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw Error('Incomplete calendar page');
+    yield* page.items;
+    if (!page.has_more) return;
     pageToken = page.page_token;
-    if (typeof pageToken !== 'string' || !pageToken || seen.has(pageToken)) throw Error('Incomplete calendar attendee pagination');
+    if (typeof pageToken !== 'string' || !pageToken || seen.has(pageToken)) throw Error('Incomplete calendar pagination');
     seen.add(pageToken);
   } while (true);
+}
+
+async function readInvitedGroups(get, base, eventId) {
+  const groups = new Set();
+  for await (const row of calendarRows(get, `${base}/${eventId}/attendees`)) {
+    if (isGroupInvitation(row)) groups.add(row.chat_id);
+  }
+  return groups;
+}
+
+async function memberGroup(api, groups) {
+  let membershipError;
+  for (const chatId of groups) {
+    try {
+      const member = await api({ method: 'GET', url: `/open-apis/im/v1/chats/${chatId}/members/is_in_chat` });
+      if (member.is_in_chat === true) return chatId;
+      if (member.is_in_chat !== false) throw Error('Bot group membership unavailable');
+    } catch (error) { membershipError ||= error; }
+  }
+  if (membershipError) throw membershipError;
+  return null;
 }
 
 export async function checkBotCalendarMeetingSource(policy, meeting, endedAt, api) {
@@ -74,23 +92,105 @@ export async function checkBotCalendarMeetingSource(policy, meeting, endedAt, ap
     if (!groups.size) return reject('bot_calendar_no_invited_group');
 
     stage = 'bot_source_group_membership';
-    let membershipError;
-    for (const chatId of groups) {
-      try {
-        const member = await get(`/open-apis/im/v1/chats/${chatId}/members/is_in_chat`);
-        if (member.is_in_chat === true) return {
-          allowed: true, reason: 'bot_calendar_invited_group', ...evidence, chatId,
-          evidence: 'bot_primary_calendar_exact_occurrence_group_invitation_and_bot_membership',
-        };
-        if (member.is_in_chat !== false) throw Error('Bot group membership unavailable');
-      } catch (error) { membershipError ||= error; }
-    }
-    if (membershipError) throw membershipError;
-    return reject('bot_calendar_bot_not_in_invited_group');
+    const chatId = await memberGroup(api, groups);
+    if (!chatId) return reject('bot_calendar_bot_not_in_invited_group');
+    return { allowed: true, reason: 'bot_calendar_invited_group', ...evidence, chatId,
+      evidence: 'bot_primary_calendar_exact_occurrence_group_invitation_and_bot_membership' };
   } catch (error) {
     const failure = materialError(error);
     const invisible = ['calendar_occurrence', 'calendar_attendee_list'].includes(stage) && Number(failure.code) === 193001;
     return reject(invisible ? 'bot_calendar_event_not_visible' : 'bot_calendar_lookup_failed', { stage, error: failure });
+  }
+}
+
+// Bind a single primary calendar to its owner through this app. Owner reads
+// require a separately recorded grant and the same profile's current identity.
+async function fallbackReader(config, api, cli) {
+  const { ownerOpenId, reader } = config;
+  const { calendars } = await api({ method: 'POST', url: '/open-apis/calendar/v4/calendars/primarys',
+    params: { user_id_type: 'open_id' }, data: { user_ids: [ownerOpenId] } });
+  const entry = calendars?.length === 1 && calendars[0];
+  const id = entry?.calendar?.calendar_id;
+  if (entry?.user_id !== ownerOpenId || entry?.calendar?.type !== 'primary'
+    || !calendarPattern.test(id || '') || entry.calendar.is_deleted) return null;
+  if (reader === 'bot') return { base: calendarPath(id), get: (url, params) => api({ method: 'GET', url, params }) };
+  const result = await cli(['calendar', 'calendars', 'primary', '--user-id-type', 'open_id'], 'user');
+  const account = result?.calendars?.length === 1 && result.calendars[0];
+  if (account?.user_id !== ownerOpenId || account?.calendar?.calendar_id !== id) return null;
+  return { base: calendarPath(id), get: (url, params) => cli(['api', 'GET', url,
+    ...(params ? ['--params', JSON.stringify(params)] : [])], 'user') };
+}
+
+// A series-specific query avoids enumerating the person's other appointments.
+async function fallbackOccurrence(get, base, eventId, start, end) {
+  const uid = eventPattern.exec(eventId)[1];
+  const overlaps = row => Number(row?.start_time?.timestamp) < end && Number(row?.end_time?.timestamp) > start;
+  let { event } = await get(`${base}/${eventId}`);
+  if (event?.event_id !== eventId || event.status !== 'confirmed') return null;
+  if (eventId.endsWith('_0') && event.recurrence) {
+    let instance;
+    for await (const item of calendarRows(get, `${base}/${eventId}/instances`,
+      { start_time: String(start), end_time: String(end) })) {
+      if (eventPattern.exec(item.event_id || '')?.[1] !== uid || item.event_id.endsWith('_0')
+        || item.status !== 'confirmed' || !overlaps(item)) continue;
+      if (instance) return null;
+      instance = item.event_id;
+    }
+    if (!instance) return null;
+    ({ event } = await get(`${base}/${instance}`));
+    if (event?.event_id !== instance || event.status !== 'confirmed') return null;
+  }
+  return overlaps(event) ? event.event_id : null;
+}
+
+export async function checkFallbackCalendar(policy, meeting, saved, endedAt, api, cli, previous) {
+  const config = policy.scope.fallbackCalendarSource;
+  const cutoff = Date.parse(config?.notBefore);
+  if (!Number.isFinite(cutoff) || !Number.isFinite(endedAt) || endedAt < cutoff) return null;
+  const eventId = meeting.calendar_event_id;
+  const evidence = { calendarEventId: eventId, meetingEndedAt: new Date(endedAt).toISOString(),
+    previousReason: previous.reason, previousCode: previous.error?.code };
+  const reject = (reason, extra = {}) => ({ allowed: false, reason, ...evidence, ...extra });
+  const ref = /^feishu:om_[A-Za-z0-9]+$/;
+  if (!/^ou_[A-Za-z0-9]+$/.test(config.ownerOpenId || '') || !ref.test(config.authorizationRef || '')
+    || !['bot', 'owner'].includes(config.reader)
+    || (config.reader === 'owner' && !ref.test(config.ownerAuthorizationRef || ''))) {
+    return reject('fallback_calendar_not_authorized');
+  }
+  evidence.calendarReader = config.reader;
+  evidence.calendarOwnerOpenId = config.ownerOpenId;
+  evidence.authorizationRef = config.reader === 'owner' ? config.ownerAuthorizationRef : config.authorizationRef;
+  const start = Number(meeting.start_time), end = Math.floor(endedAt / 1000);
+  const detail = eventPattern.exec(eventId || ''), observed = eventPattern.exec(saved?.calendarEventId || '');
+  if (!detail || !(start > 0 && end > start && end - start < 86400)
+    || (saved?.calendarEventId && (!observed || observed[1] !== detail[1]
+      || (detail[2] !== '0' && observed[2] !== '0' && observed[2] !== detail[2])))) {
+    return reject('fallback_calendar_instance_unverified');
+  }
+  const exact = detail[2] === '0' && observed ? observed[0] : eventId;
+  let stage = 'fallback_primary_calendar';
+  try {
+    const source = await fallbackReader(config, api, cli);
+    if (!source) return reject('fallback_calendar_identity_mismatch');
+    stage = 'calendar_occurrence';
+    const instance = await fallbackOccurrence(source.get, source.base, exact, start, end);
+    if (!instance) return reject('fallback_calendar_instance_unverified');
+    evidence.calendarInstanceId = instance;
+    stage = 'calendar_attendee_list';
+    const groups = await readInvitedGroups(source.get, source.base, instance);
+    if (!groups.size) return reject('fallback_calendar_no_invited_group');
+    stage = 'bot_source_group_membership';
+    const chatId = await memberGroup(api, groups);
+    if (!chatId) return reject('fallback_calendar_bot_not_in_invited_group');
+    return { allowed: true, reason: 'fallback_calendar_invited_group', ...evidence, chatId,
+      evidence: 'fallback_primary_calendar_exact_occurrence_group_invitation_and_bot_membership' };
+  } catch (error) {
+    const { code, httpStatus, logId } = materialError(error);
+    const calendarRead = ['calendar_occurrence', 'calendar_attendee_list'].includes(stage);
+    const reason = calendarRead && Number(code) === 193001 ? 'fallback_calendar_event_not_visible'
+      : calendarRead && [191002, 194001].includes(Number(code)) ? 'fallback_calendar_read_denied'
+      : 'fallback_calendar_lookup_failed';
+    return reject(reason, { stage, error: { code, httpStatus, logId } });
   }
 }
 

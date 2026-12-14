@@ -1,13 +1,13 @@
 import { join } from 'node:path';
 import { readRecord } from '../../lib/durable-records.mjs';
 import { createMeetingCli, materialError } from './meeting-materials.mjs';
-import { checkBotCalendarMeetingSource, checkCalendarMeetingSource } from './meeting-calendar-scope.mjs';
+import { checkBotCalendarMeetingSource, checkCalendarMeetingSource, checkFallbackCalendar } from './meeting-calendar-scope.mjs';
 
 // Unknown provenance can be checked again without admitting artifact access.
 // A verified exclusion or identity mismatch must never enter this recovery path.
 export const unresolvedMeetingScope = decision => decision?.allowed === false && [
   'scope_lookup_failed', 'source_group_membership_unavailable', 'organizer_lookup_unavailable', 'organizer_unverified',
-  'calendar_source_lookup_failed', 'bot_calendar_lookup_failed',
+  'calendar_source_lookup_failed', 'bot_calendar_lookup_failed', 'fallback_calendar_lookup_failed',
 ].includes(decision.reason);
 
 // Enterprise discovery and artifact ACLs are capabilities, not participation.
@@ -113,10 +113,18 @@ export function createMeetingScopeChecker(runtime, api, options = {}) {
         ? await checkCalendarMeetingSource(policy, data.meeting, savedMatches ? saved : null, endedAt, api) : null;
       if (registered?.allowed) return registered;
       const botCalendar = await checkBotCalendarMeetingSource(policy, data.meeting, endedAt, api);
-      if (botCalendar?.allowed || unresolvedMeetingScope(botCalendar)) return botCalendar;
-      // A verified Bot-calendar exclusion cannot resolve another source's failed lookup.
+      if (botCalendar?.allowed) return botCalendar;
+      // An explicit negative (including no active invited chat) is final.
+      const unavailable = botCalendar?.reason === 'bot_calendar_event_not_visible'
+        || (botCalendar?.reason === 'bot_calendar_lookup_failed'
+          && ['calendar_occurrence', 'calendar_attendee_list'].includes(botCalendar.stage)
+          && [191002, 194001].includes(Number(botCalendar.error?.code)));
+      const fallback = unavailable && policy.scope.fallbackCalendarSource
+        ? await checkFallbackCalendar(policy, data.meeting, savedMatches ? saved : null, endedAt, api, cli, botCalendar) : null;
+      if (fallback?.allowed || unresolvedMeetingScope(fallback)) return fallback;
+      if (unresolvedMeetingScope(botCalendar)) return botCalendar;
       if (unresolvedMeetingScope(registered)) return registered;
-      if (!organizerError && (botCalendar || registered)) return botCalendar || registered;
+      if (!organizerError && (botCalendar || registered)) return fallback || botCalendar || registered;
     }
     if (organizerError) return result(false, 'organizer_lookup_unavailable', { chatId, error: organizerError });
     if (membershipError) return result(false, 'source_group_membership_unavailable', { chatId, error: membershipError });

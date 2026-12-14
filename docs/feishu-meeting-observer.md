@@ -214,12 +214,61 @@ alone produces `bot_calendar_no_invited_group`. The passing decision
 `bot_calendar_invited_group` records the source group, exact occurrence ID and
 meeting end time. Delivery still uses the policy's `chatId`.
 
-An event read returning `193001` is recorded as `bot_calendar_event_not_visible`
-and excluded from automatic recovery. Incomplete or failed reads are recorded
+Without a fallback, an event read returning `193001` is recorded as
+`bot_calendar_event_not_visible` and excluded from automatic recovery. Incomplete or failed reads are recorded
 as `bot_calendar_lookup_failed` and can use the existing scope recovery path.
 To start all intake at rollout, also move the top-level `notBefore` to the
 activation time and keep the historical sample list empty. Read-only checks of
 historical source decisions bypass the time gate in memory and submit no jobs.
+
+### Fallback for one designated primary calendar
+
+Operator prompt: “When the Bot cannot see the calendar invitation, check this
+specific primary calendar for the same meeting. Use only the invited groups to
+verify the source and preserve the existing destination. Start with new
+meetings at rollout and leave historical material untouched.”
+
+Supply the owner's app-scoped open ID, the source decision, the cutoff and the
+reader together. In the private scope policy, keep `botCalendarSource` enabled
+and add a sibling entry:
+
+```json
+{
+  "fallbackCalendarSource": {
+    "ownerOpenId": "ou_example",
+    "reader": "bot",
+    "authorizationRef": "feishu:om_operator",
+    "notBefore": "2026-12-14T12:00:00Z"
+  }
+}
+```
+
+This opt-in checks an exact event only when the original Bot calendar returns
+`193001` (invisible), `191002` or `194001` (access denied). A complete list
+without an eligible group, a cancelled event, a native source chat or an
+already accepted meeting skips this route. The Bot resolves the designated
+owner's primary calendar by open ID. With `reader: "bot"`, it uses its own
+access throughout. A free/busy reader may locate the event and still receive
+`194001` for the invitation list.
+
+Only after the owner approves ongoing invitation checks, the operator can set
+`reader: "owner"`, record that decision in `ownerAuthorizationRef` as a
+`feishu:om_…` reference and set the activation cutoff to the approved time.
+The existing profile must have calendar and event read access. Its primary
+calendar ID and open ID must both match the Bot's lookup before any event
+read. The code never initiates login, changes sharing or selects another
+account on failure. Remove the fallback entry to stop these reads.
+
+For recurring meetings, only the supplied series is queried for instances
+overlapping the actual meeting. The final event must be confirmed, unique
+and overlap the meeting. All invitation pages must be complete. The Bot
+verifies its own current membership in an active invited group. Only that
+combination returns `fallback_calendar_invited_group`. The decision retains the
+reader, original result, exact IDs and failure stage, without agenda text or
+an attendee roster. A missing event or denied read leaves membership unknown
+and stops collection. Transport errors and incomplete results use the existing
+recovery flow. A meeting summary or an individual's invitation alone cannot
+establish a source group.
 
 ### Meeting digest delivery
 
