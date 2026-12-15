@@ -32,7 +32,7 @@ try {
   };
   const hrPolicy = await import('../lib/hr-policy.mjs');
   refreshRuntimeHrPolicy = hrPolicy.refreshRuntimeHrPolicy;
-  const { initializeInbox } = await import('../scripts/feishu-connector.mjs');
+  const { initializeInbox, recordInboundEvent, handleMessage } = await import('../scripts/feishu-connector.mjs');
   assert.equal(hrPolicy.runtimeHrPolicy().unavailable, true);
   let admitted = 0;
   const runtime = { config: { storageDir: root, sourceRouteId: 'muka-hr',
@@ -85,6 +85,64 @@ try {
   assert.equal(admitted, 2);
   assert.equal(reads, 5);
   assert.equal((await readdir(join(root, 'inbox/archive'))).length, 3);
+  // Hold both optional I/O calls open, to prove the receipt starts before a
+  // slow profile resolves and neither business path waits for the receipt.
+  runtime.config.accessPolicy.roles.hrRecruitingWorkflow = true;
+  runtime.personalSettings.enabled = () => false;
+  runtime.config.responsePolicy = { group: 'mention_only' };
+  const sourceLabel = 'im.message.receive_v1';
+  const event = id => ({ sourceLabel, summary: {
+    messageId: id, messageType: 'text', messageText: 'hello', chatId: 'oc_private', chatType: 'p2p',
+    appId: 'fixture-app', tenantKey: 'fixture-tenant', eventType: sourceLabel,
+    sender: { senderType: 'user', openId: 'ou_fixture', tenantKey: 'fixture-tenant' },
+  } });
+  const profile = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const reaction = Promise.withResolvers();
+  const calls = [];
+  runtime.appClient = {
+    contact: { v3: { user: { get: async () => profile.promise } } },
+    im: { v1: { messageReaction: { create: async ({ path, data }) => {
+      calls.push([path.message_id, data.reaction_type.emoji_type]);
+      started.resolve();
+      return reaction.promise;
+    } } } },
+  };
+  const incoming = event('allowed');
+  policy.subjects[0].active = true;
+  const recording = recordInboundEvent(runtime, incoming);
+  await Promise.race([started.promise, new Promise((_, reject) =>
+    setTimeout(() => reject(Error('receipt blocked on directory')), 2000).unref())]);
+  assert.deepEqual(calls, [['allowed', 'Get']]);
+  profile.resolve({ data: { user: { name: 'Example' } } });
+  const admission = await recording;
+  assert.deepEqual(admission, { allowed: true, earlyRead: true });
+  const helpers = {
+    earlyRead: admission.earlyRead, enrichSummaryWithChatMetadata: async (_r, s) => s,
+    queryHrRecruiting: async () => null,
+    submitRemoteLabRequest: async () => ({ requestId: 'accepted' }),
+    addProcessingReaction: async () => { calls.push('duplicate'); },
+  };
+  const normal = await handleMessage(runtime, incoming.summary, sourceLabel, helpers);
+  assert.equal(normal.requestId, 'accepted');
+  reaction.resolve({ data: { reaction_id: 'receipt' } });
+  const direct = event('direct');
+  assert.equal((await recordInboundEvent(runtime, direct)).earlyRead, true);
+  const reply = await handleMessage(runtime, direct.summary, sourceLabel, {
+    ...helpers, queryHrRecruiting: async () => 'handled', queueFeishuReply: async () => ({ direct: true }),
+  });
+  assert.equal(reply.direct, true);
+  for (const entry of [
+    { ...event('replay'), sourceLabel: 'replay' }, { ...event('prepared'), submission: {} },
+    { ...event('group'), summary: { ...event('group').summary, chatType: 'group' } },
+  ]) assert.equal((await recordInboundEvent(runtime, entry)).earlyRead, false);
+  policy.subjects[0].active = false;
+  assert.deepEqual(await recordInboundEvent(runtime, event('blocked')), { allowed: false, earlyRead: false });
+  assert.deepEqual(await handleMessage(runtime, incoming.summary, sourceLabel, helpers), { blocked: true });
+  available = false;
+  await assert.rejects(recordInboundEvent(runtime, event('offline')), /503/);
+  assert.deepEqual(calls, [['allowed', 'Get'], ['direct', 'Get']]);
+  console.log('PASS: verified private HR receipt precedes directory resolution and covers both paths once');
   console.log('PASS: persisted HR inbox recovers after policy failure, retries the same input and enforces fresh revocation');
 } finally {
   inbox?.stop();

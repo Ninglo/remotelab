@@ -1583,6 +1583,13 @@ separate `collaborator` role: executor admission does not identify someone as HR
 or grant HR-specific application access. Keep application data permissions and
 business responsibilities separate from this transport allowlist.
 
+For a live private message from a full HR member, the connector starts a
+single `Get` receipt after checking the current HR policy. Directory lookup
+and recruiting workflow routing can continue in parallel with the receipt.
+This acknowledges receipt only. Both direct workflow replies and model
+turns keep their authorization checks. The model path skips its later
+private THINKING reaction. Group feedback and restricted roles are unchanged.
+
 Interviewers use only their own private
 text or rich-text messages and the signed read-only endpoint. Natural wording,
 multiline questions and followups use `chat`; the legacy list, explicit ID and

@@ -744,10 +744,23 @@ async function recordConnectorEvent(runtime, sourceLabel, summary, raw, allowed)
   return allowed;
 }
 
-async function recordInboundEvent(runtime, summary, raw, sourceLabel) {
+async function recordInboundEvent(runtime, entry) {
+  const { summary, raw, sourceLabel } = entry;
   if (runtime.config.accessPolicy?.roles?.hrPolicy) await refreshRuntimeHrPolicy();
   const role = feishuAccessRole(runtime.config.accessPolicy, summary);
   const allowed = ['interviewer', 'recruiting_intern'].includes(role) || await isAllowedByPolicy(runtime.config.accessPolicy, summary);
+  // A verified HR DM may finish in the recruiting workflow without a model turn.
+  // Acknowledge receipt only, before directory and workflow lookups. Never wait
+  // for Feishu or replace the fresh authorization at execution/delivery.
+  const earlyRead = allowed && role === 'hr' && runtime.config.accessPolicy.roles.hrPolicy === true
+    && sourceLabel === 'im.message.receive_v1' && !entry.submission && !entry.admissionFailure
+    && entry.guestQaAnswer === undefined && !summary.sourceKind
+    && ['p2p', 'private'].includes(summary.chatType) && isProcessableMessage(summary);
+  if (earlyRead) {
+    void addProcessingReaction(runtime, summary, 'Get', { track: true }).catch(error => {
+      console.warn(`[feishu-connector] failed to acknowledge HR message ${summary.messageId}: ${error?.message || error}`);
+    });
+  }
   // Resolve names for every authenticated human event, including blocked and pre-model intercepted messages.
   const recordedSummary = trimString(summary?.sender?.senderType).toLowerCase() === 'user'
     ? await enrichSummaryWithSenderProfile(runtime, summary) : summary;
@@ -756,7 +769,7 @@ async function recordInboundEvent(runtime, summary, raw, sourceLabel) {
   if (!allowed) {
     console.log('[feishu-connector] sender blocked by whitelist policy');
   }
-  return allowed;
+  return { allowed, earlyRead };
 }
 
 function buildSessionName() {
@@ -1436,7 +1449,7 @@ function startJevReaction(runtime, summary, receipt, helpers, controller) {
   jobs.set(key, job);
 }
 
-async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', { track = true } = {}) {
+async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', { track = emojiType === 'THINKING' } = {}) {
   if (isFeishuDocumentCommentSummary(summary)) {
     return withTimeout(() => addFeishuCommentProcessingReaction(runtime, summary, emojiType),
       DEFAULT_PROCESSING_REACTION_TIMEOUT_MS, 'Feishu comment processing reaction');
@@ -1446,7 +1459,7 @@ async function addProcessingReaction(runtime, summary, emojiType = 'THINKING', {
   if (!messageId || typeof createReaction !== 'function') {
     return null;
   }
-  if (track && emojiType === 'THINKING' && runtime.config?.storageDir) {
+  if (track && runtime.config?.storageDir) {
     const store = runtime.readReactionStore ||= createFeishuReadReactionStore(runtime.config.storageDir);
     const receipt = await store.add(messageId, () => addProcessingReaction(runtime, summary, emojiType, { track: false }), {
       chatId: summary.chatId, tenantKey: summary.tenantKey || summary.sender?.tenantKey || '',
@@ -2491,7 +2504,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
     if (groupSettings.quickReactions && runtime.quickParticipation) {
       runtime.quickParticipation.handle(summary);
     }
-    if (['p2p', 'private'].includes(summary.chatType)) void Promise.resolve((helpers.addProcessingReaction || addProcessingReaction)(runtime, summary))
+    if (!helpers.earlyRead && ['p2p', 'private'].includes(summary.chatType)) void Promise.resolve((helpers.addProcessingReaction || addProcessingReaction)(runtime, summary))
       .catch(error => {
         console.warn(`[feishu-connector] failed to add processing reaction for ${summary.messageId}: ${error?.message || error}`);
       });
@@ -2638,7 +2651,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
         return eligible ? replyToFeishuGuestQa(runtime, entry, update, { runModel: runGuestQaModel }) : { blocked: true };
       }
       if (entry.summary.sourceKind === 'interview_scorecard') return processInterviewScorecard(runtime,entry.summary);
-      const allowed = await recordInboundEvent(runtime, entry.summary, entry.raw, entry.sourceLabel);
+      const { allowed, earlyRead } = await recordInboundEvent(runtime, entry);
       // A recorded guest reply remains on the same path on retry, even if
       // the sender's employee admission has changed since that first attempt.
       if (typeof entry.guestQaAnswer === 'string' || !allowed && isFeishuGuestQaMessage(runtime, entry)) {
@@ -2658,7 +2671,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
       try {
         if (await captureAutomationReviewTextReply(runtime, entry.summary, choiceDeps.request)) return { automationReviewReply: true };
         return await handleMessage(runtime, entry.summary, entry.sourceLabel, {
-          ingressReceivedAt: entry.ingressReceivedAt, intakeStartedAt,
+          ingressReceivedAt: entry.ingressReceivedAt, intakeStartedAt, earlyRead,
           preparedSubmission: entry.submission,
           participationSnapshot: entry.participationSnapshot,
           preparedRuntimeCommand: entry.runtimeCommand,
@@ -2714,6 +2727,7 @@ export {
   submitFeishuFeedback,
   submitRemoteLabRequest,
   handleMessage,
+  recordInboundEvent,
   isAllowedByPolicy,
   isAllowedCardAction,
   withFeishuCardAccess,
