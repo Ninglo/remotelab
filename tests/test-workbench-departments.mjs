@@ -133,6 +133,51 @@ try {
   employee = { id: 'person_new', auth_kind: 'feishu' };
   assert.equal((await call('/api/auth/feishu/complete', {}, '{}')).status, 403);
   assert.equal(db.getAuthReadSnapshot().people.find(p => p.id === employee.id).credentials.length, 0);
+  for (const additionalOpenIds of [null, 'ou_new', ['everyone'], ['ou_new', false]]) {
+    await write(admission, { ...cfg, additionalOpenIds });
+    await assert.rejects(access.loadDepartmentPolicy(root), /Invalid workbench/);
+  }
+  await write(admission, { ...cfg, additionalOpenIds: ['ou_new', 'ou_new', 'ou_eng'] });
+  const extended = await access.loadDepartmentPolicy(root);
+  assert.deepEqual(extended.additionalOpenIds, ['ou_eng', 'ou_new']);
+  const extendedGate = access.createDepartmentGate(extended);
+  assert.throws(() => extendedGate.adopt(snapshot), /Invalid workbench/);
+  broken = false;
+  let extra = { ...member('new'), is_agent: false, department_ids: ['od-third'] };
+  client.contact.v3.user.get = async ({ path, params }) => {
+    assert.equal(path.user_id, 'ou_new');
+    assert.equal(params.user_id_type, 'open_id');
+    if (!extra) throw Error('unavailable');
+    return { code: 0, data: { user: extra } };
+  };
+  await access.startConnectorAdmission(root, { config: bot, appClient: client });
+  const permitted = JSON.parse(await readFile(policy.path));
+  extendedGate.adopt(permitted);
+  assert.deepEqual(permitted.openIds, ['ou_eng', 'ou_eng2', 'ou_new', 'ou_support']);
+  assert.throws(() => access.createDepartmentGate(policy).adopt(permitted), /Invalid workbench/);
+  assert.equal(await allowed('new'), true);
+  assert.equal(await allowed('other'), false);
+  assert.equal(await connector.isAllowedByPolicy(bot.accessPolicy, { ...room('ou_new'), chatType: 'p2p' }), true);
+  await access.startWorkbenchAdmission(root);
+  const admins = [...db.getAuthReadSnapshot().administratorPersonIds];
+  const created = await call('/api/auth/feishu/complete', {}, '{}');
+  assert.equal(created.status, 200);
+  assert.deepEqual(db.getAuthReadSnapshot().administratorPersonIds, admins);
+  assert.equal(access.admittedActor({ personId: 'person_other' }), false);
+  const session = created.headers.get('set-cookie').split(';')[0];
+  assert.equal((await call('/api/sessions', { cookie: session })).status, 200);
+  for (const invalid of [{ open_id: 'ou_other' }, { is_agent: true }, { department_ids: [] },
+    { status: { is_frozen: true } }, { status: { is_resigned: true } }, null]) {
+    extra = invalid && { ...extra, ...invalid };
+    const refreshed = await access.syncDepartmentMembers(extended, client);
+    extendedGate.adopt(refreshed);
+    assert.equal(extendedGate.allowsPerson(people[3]), false);
+    assert.deepEqual(refreshed.openIds, snapshot.openIds);
+    extra = { ...member('new'), is_agent: false, department_ids: ['od-third'] };
+  }
+  await access.startWorkbenchAdmission(root);
+  assert.equal((await call('/api/sessions', { cookie: session })).status, 403);
+  console.log('PASS: individual directory verification, ordinary registration, exclusion and revocation');
   console.log('PASS: department union, paging, atomic refresh, stale denial, Feishu messages/cards, workbench login + existing sessions, product access');
 } finally {
   wss?.close();
