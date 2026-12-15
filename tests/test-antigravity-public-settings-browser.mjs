@@ -40,6 +40,8 @@ try {
       calls.push({ action, body, refresh: url.searchParams.get('refresh') });
       if (action === 'start') {
         pending = body.label;
+        login = { phase: 'starting', url: '' };
+      } else if (action === 'status' && login?.phase === 'starting') {
         login = { phase: 'authorize', url: 'https://accounts.google.com/o/oauth2/auth' };
       }
       if (action === 'routing') {
@@ -89,6 +91,7 @@ try {
       assert.equal(await add.getAttribute('aria-expanded'), 'true');
       await page.locator('#agyPublicLabel').fill('团队账号 3');
       await page.getByRole('button', { name: '开始 Google 授权' }).click();
+      await page.getByText('正在取得 Google 授权链接…', { exact: true }).waitFor();
       await page.getByRole('link', { name: '在 Google 授权' }).waitFor();
       assert.deepEqual(calls.find(call => call.action === 'start')?.body, { label: '团队账号 3' });
       assert.equal(await add.isEnabled(), false);

@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { CONFIG_DIR } from '../lib/config.mjs';
 import { readRecord, writeDurableJson } from '../lib/durable-records.mjs';
@@ -14,7 +13,6 @@ import { createKeyedTaskQueue } from './fs-utils.mjs';
 const LOGIN_TTL = 300_000;
 const codePattern = /^[A-Za-z0-9_./~+-]{8,2048}$/;
 export const antigravityRevisionPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const worker = fileURLToPath(new URL('../scripts/antigravity-ssh-login.py', import.meta.url));
 const runFile = promisify(execFile);
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
@@ -46,6 +44,8 @@ function officialLink(value) {
     const url = new URL(value);
     return url.origin === 'https://accounts.google.com' && !url.username && !url.password && !url.hash
       && ['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)
+      && ['response_type', 'redirect_uri', 'code_challenge_method', 'state', 'code_challenge']
+        .every(key => url.searchParams.getAll(key).length === 1)
       && url.searchParams.get('response_type') === 'code'
       && url.searchParams.get('redirect_uri') === 'https://antigravity.google/oauth-callback'
       && url.searchParams.get('code_challenge_method') === 'S256'
@@ -66,7 +66,7 @@ export const runAntigravityUsage = (command, home, hostHome = '') => runFile(com
   timeout: 20_000, maxBuffer: 131_072,
 });
 
-export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-antigravity'), startWorker = spawn, bindingLabel = '个人',
+export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-antigravity'), linkTimeoutMs = 10_000, bindingLabel = '个人',
   bindingPath = (_id, directory) => join(directory, 'binding.json'),
   resolveCommand = () => resolveToolCommandPathAsync('agy'), allowed = serverAntigravityEnabled,
   checkUsage = async (command, cwd, env) => {
@@ -90,11 +90,13 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
   async function removeToken(home) {
     await rm(token(home), { force: true });
   }
-  function stop(job) {
-    if (!job) return;
+  function stop(job, failure = '') {
+    if (!job || job.stopped) return;
     clearTimeout(job.timer);
-    job.controller.abort();
-    job.child.kill();
+    job.stopped = true;
+    job.failure = failure;
+    job.url = '';
+    job.child.kill('SIGKILL');
     job.child.stdin.end();
   }
   async function status(id, actor = id) {
@@ -114,8 +116,12 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     job.url = '';
     let committed = false;
     try {
-      if (job.controller.signal.aborted || exitCode !== 0 || !job.submitted) {
-        throw fail(job.submitted ? '授权未完成或授权码已失效，请重新开始。' : '未取得 Google 授权链接，请重新开始。');
+      if (job.stopped) {
+        if (job.failure) failures.set(id, job.failure);
+        return;
+      }
+      if (exitCode !== 0 || !job.submitted) {
+        throw fail(job.submitted ? '授权未完成或授权码已失效，请重新开始。' : '未取得 Google 授权链接，请检查服务器的 Antigravity CLI 是否支持 login --no-browser。');
       }
       const credential = await lstat(token(job.home));
       if (!credential.isFile() || !credential.size) throw new Error('Google 未返回可用凭据。');
@@ -159,23 +165,25 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await mkdir(home, { mode: 0o700 });
       await chmod(directory, 0o700);
-      const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color',
-        SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22', ...antigravityProfileEnv(home) };
-      const child = startWorker('/usr/bin/python3', ['-I', worker, command], { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
-      const job = { actor, label, revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + LOGIN_TTL,
-        controller: new AbortController() };
+      const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home) };
+      const child = spawn(command, ['login', '--no-browser'], { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
+      const job = { actor, label, revision, home, command, env, child, submitted: false, url: '', expiresAt: Date.now() + linkTimeoutMs };
       jobs.set(id, job);
       failures.delete(id);
-      job.timer = setTimeout(() => stop(job), LOGIN_TTL);
-      job.timer.unref();
+      job.timer = setTimeout(() => stop(job, '获取 Google 授权链接超时，请重新开始。'), linkTimeoutMs).unref();
       child.stdin.on('error', () => {});
       child.once('error', () => { void serial(id, () => finish(id, job, 1)).catch(() => {}); });
       child.once('close', code => { void serial(id, () => finish(id, job, code)).catch(() => {}); });
+      // The CLI prints the URL on its own line. Ignore all menu and prompt text and never log stdout.
       const output = createInterface({ input: child.stdout });
       output.on('line', line => {
-        if (job.url || job.submitted || job.controller.signal.aborted || line.length > 8192) return;
-        try { const { url } = JSON.parse(line); if (typeof url === 'string' && officialLink(url)) job.url = url; }
-        catch { /* Ignore malformed worker data. */ }
+        if (job.url || job.submitted || job.stopped || line.length > 8192) return;
+        const url = line.trim();
+        if (!url.startsWith('https://accounts.google.com/') || !officialLink(url)) return;
+        clearTimeout(job.timer);
+        job.url = url;
+        job.expiresAt = Date.now() + LOGIN_TTL;
+        job.timer = setTimeout(() => stop(job, 'Google 授权已超时，请重新开始。'), LOGIN_TTL).unref();
       });
       return status(id, actor);
     }),
@@ -183,12 +191,12 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       personDir(id);
       if (typeof code !== 'string' || !codePattern.test(code)) throw fail('请输入 Google 页面显示的授权码。', 400);
       const job = actorJob(id, actor);
-      if (!job?.url || job.submitted || job.controller.signal.aborted || Date.now() >= job.expiresAt) {
+      if (!job?.url || job.submitted || job.stopped || Date.now() >= job.expiresAt) {
         throw fail('没有待完成的授权，请重新开始。');
       }
       job.url = '';
       job.submitted = true;
-      job.child.stdin.write(code + '\n');
+      job.child.stdin.end(code + '\n');
       return status(id, actor);
     }),
     cancel: locked(async (id, actor = id) => {

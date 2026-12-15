@@ -10,7 +10,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const a = 'person_fixture_a', b = 'person_fixture_b';
 const fixture = `#!/usr/bin/python3
-import os, sys, secrets, time, json
+import sys, secrets, json
 from pathlib import Path
 from urllib.parse import urlencode
 file = Path.home()/'.gemini/antigravity-cli/antigravity-oauth-token'
@@ -29,20 +29,26 @@ if sys.argv[1:2] == ['usage']:
     if '--json' in sys.argv:
         print(json.dumps(dict(status='SUCCESS', command=dict(name='usage', data=dict(groups=[dict(name='Gemini Models', buckets=[dict(name='Five Hour Limit Remaining', remaining_fraction=0.75 if token.endswith('a') else 0.25, reset_time='2026-12-11T13:31:20Z', private=token)])])))))
     sys.exit(0)
-print('Select login method:\\n> 1. Google OAuth', flush=True)
-input()
+if sys.argv[1:] != ['login', '--no-browser']:
+    sys.exit(2)
+if Path(__file__).with_name('stalled').exists():
+    print('Select login method:\\n> 1. Continue with Google', flush=True)
+    input()
+    sys.exit(1)
 url = 'https://accounts.google.com/o/oauth2/auth?' + urlencode(dict(response_type='code', code_challenge_method='S256', redirect_uri='https://antigravity.google/oauth-callback', state=secrets.token_hex(10), code_challenge='challenge'))
-print(url, flush=True)
-print('After authenticating, copy the code displayed in the browser and paste it below:', flush=True)
+print('Open this URL in a browser to sign in with Google:')
+print('https://example.test/invalid')
+print(url + '&redirect_uri=https://example.test/invalid')
+print('  ' + url, flush=True)
+print('Paste the authorization code (or full callback URL) and press Enter: ', end='', flush=True)
 code = input()
 if code not in ('fixture-code-a', 'fixture-code-b'):
     sys.exit(2)
 file.parent.mkdir(parents=True)
 file.write_text('fixture-token-' + code[-1])
-while True: time.sleep(0.1)
 `;
 
-test('SG browser binding executes the official SSH handoff and isolates account selection', { skip: process.platform !== 'linux' }, async t => {
+test('SG browser binding uses agy login --no-browser and isolates account selection', { skip: process.platform !== 'linux' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'agy-server-test-'));
   setIsolatedTestHome(home);
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -61,7 +67,7 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const manager = create();
   const sharedRoot = join(home, 'shared');
   const publicAccounts = () => createPublicAntigravityAccounts({ root: sharedRoot, resolveCommand: () => command });
-  const shared = publicAccounts();
+  const shared = createPublicAntigravityAccounts({ root: sharedRoot, resolveCommand: () => command, linkTimeoutMs: 1000 });
   const routing = createServerAntigravityRouting({ personal: manager, shared });
   const server = http.createServer((req, res) => {
     const authSession = req.headers['x-fixture-id'] ? { personId: req.headers['x-fixture-id'], authKind: req.headers['x-fixture-kind'] } : null;
@@ -100,6 +106,8 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   const [linkA, linkB] = await Promise.all([wait(a, d => d.login?.url), wait(b, d => d.login?.url)]);
   assert.notEqual(linkA.login.url, linkB.login.url);
   assert.equal(new URL(linkA.login.url).origin, 'https://accounts.google.com');
+  assert.deepEqual(new URL(linkA.login.url).searchParams.getAll('redirect_uri'), ['https://antigravity.google/oauth-callback']);
+  assert.ok(linkA.login.expiresAt - Date.now() > 290_000);
   assert.equal((await call(a, 'submit', { code: 'fixture-code-a' })).code, 200);
   assert.equal((await call(a, 'submit', { code: 'fixture-code-a' })).code, 409);
   assert.equal((await call(b, 'submit', { code: 'fixture-code-b' })).code, 200);
@@ -171,6 +179,16 @@ test('SG browser binding executes the official SSH handoff and isolates account 
   await writeFile(join(legacyDir, 'binding.json'), JSON.stringify({ revision: legacy }));
   const publicRev = 'public:' + legacy;
   assert.equal(await routing.revisionFor(a, feishu), publicRev, 'legacy binding stays active without rewriting it');
+  await writeFile(join(home, 'stalled'), '');
+  assert.equal((await call(a, 'public/start', { label: 'Account 2' })).data.login.phase, 'starting');
+  const timeout = await wait(a, d => !d.login && d.error, true);
+  assert.match(timeout.error, /获取 Google 授权链接超时/);
+  assert.equal(timeout.accounts.length, 1);
+  await rm(join(home, 'stalled'));
+  await call(a, 'public/start', { label: 'Account 2' });
+  await wait(a, d => d.login?.url, true);
+  await call(a, 'public/cancel', {});
+  assert.ok(!(await wait(a, d => !d.login, true)).error, 'cancel releases the slot without reporting a failed login');
   assert.equal((await call(a, 'public/start', { label: 'Account 2' })).code, 200, 'a designated non-admin can append');
   const designatedState = await wait(a, d => d.login?.url, true);
   assert.equal(designatedState.canDisconnect, false);
@@ -275,4 +293,28 @@ test('SG browser binding executes the official SSH handoff and isolates account 
     'removing the host slot from the public pool preserves the host CLI token file');
   await assert.rejects(routing.requireHome(a, hostRev), /已变化/);
   assert.equal(await routing.revisionFor(a, feishu), '');
+});
+
+// Opt in with an absolute path after CLI upgrades. No browser, real account or code is needed.
+const installed = process.env.TEST_AGY_LOGIN_CLI;
+test('installed agy produces a public binding link without a terminal', {
+  skip: process.platform !== 'linux' || !installed,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'agy-cli-test-'));
+  setIsolatedTestHome(home);
+  const { createPublicAntigravityAccounts } = await import('../chat/antigravity-public-accounts.mjs');
+  const shared = createPublicAntigravityAccounts({ root: join(home, 'public'), hostHome: '', resolveCommand: () => installed });
+  const access = { canManage: true, canDisconnect: false };
+  const status = () => shared.status(a, access);
+  try {
+    await shared.mutate('start', { label: 'CLI check' }, a, access);
+    await t.waitFor(async () => assert.notEqual((await status()).login?.phase, 'starting'), { timeout: 12_000 });
+    const result = await status();
+    assert.equal(result.login?.phase, 'authorize', result.error);
+    assert.ok(new URL(result.login.url).origin === 'https://accounts.google.com');
+  } finally {
+    if ((await status()).login) await shared.mutate('cancel', {}, a, access);
+    await t.waitFor(async () => assert.ok(!(await status()).login));
+    await rm(home, { recursive: true, force: true });
+  }
 });

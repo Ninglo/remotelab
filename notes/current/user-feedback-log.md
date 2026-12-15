@@ -1,5 +1,15 @@
 # Shared User Feedback Log
 
+### 2026-12-15 — Public Antigravity sign-in stuck before the Google link
+
+The web form stayed in the starting phase because the terminal menu changed
+from “Google OAuth” to “Continue with Google” in the installed CLI (1.5.31).
+Use `agy login --no-browser` directly. Test the transition from starting to
+the authorization link, timeout, cancellation and retry. For a CLI upgrade,
+check with a fresh profile and stop at the link without signing anyone in.
+Older running servers on the same checkout still load the Python helper by
+path. Remove it after those servers have moved to the direct login command.
+
 ### 2026-12-14 — Keep the idea when shortening a group reply
 
 A participant preferred the shorter reply that retained a concrete way to

@@ -395,7 +395,7 @@
           "name": "标准 Antigravity 服务器登录与飞书公共账号池",
           "purpose": "个人和多个团队 Google 账号可分别授权服务器上的 Antigravity CLI。公用账号逐个显示可用状态和 Google 返回的额度。",
           "entry": "设置 → 账号 → Google / Antigravity；个人用服务器登录，团队账号在公共账号展开 SG Antigravity · 飞书公用账号。",
-          "condition": "使用已安装标准 Antigravity CLI 的 Linux 实例。飞书优先使用已核验发言人的个人绑定，否则按话题使用一个公共账号。新增或续签需要管理员或授权人员本人浏览器登录；移出仅限管理员。",
+          "condition": "Linux 服务器上的 Antigravity CLI 需支持 agy login --no-browser。飞书优先使用发言人的个人绑定，否则按话题使用一个公共账号。管理员或获授权人员可在本人浏览器新增或续签公用号，只有管理员能移出账号。",
           "example": "点击「新增公用账号」授权另一个团队 Google 账号，再检查两个账号各自的额度和重置时间；原绑定保留。",
           "sources": [
             "docs/personal-antigravity.md",
@@ -406,7 +406,6 @@
             "chat/router.mjs",
             "chat/runner-sidecar.mjs",
             "chat/session-manager.mjs",
-            "scripts/antigravity-ssh-login.py",
             "static/chat/antigravity-server-auth.js",
             "static/chat/model-sources.js",
             "templates/chat.html",

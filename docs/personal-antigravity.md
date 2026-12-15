@@ -4,7 +4,7 @@
 
 On Linux RemoteLab servers with the standard Antigravity CLI installed, open **Settings → Accounts → Google / Antigravity → Antigravity · 服务器登录** (direct link: `/?tab=settings#settings-server-antigravity`). No instance flag, separate guest, or extra user configuration is needed.
 
-Click **绑定 Google 账号**, open the Google link, and paste the Google authorization code back into the private settings form. The link expires after five minutes if unused. This is the CLI's [official SSH authorization flow](https://antigravity.google/docs/install?tab=cli#remote-ssh-oauth-flow), not a Google device-code grant. No local CLI, Node.js, SSH access, or open terminal is required. Never send the authorization code in chat. Before marking the profile bound, the server verifies it using `agy usage`.
+Click **绑定 Google 账号**, open **在 Google 授权**, and paste the Google authorization code back into the private settings form. The server uses `agy login --no-browser` for personal and public accounts. It waits up to ten seconds for a valid link. Once the link appears, you have five minutes to complete authorization. If the link times out, retry from Settings. If the problem persists, have the operator check that `agy help login` lists `--no-browser` on the server. Never send the link or code in chat. The server checks `agy usage` before saving a binding.
 
 Choose the existing **Antigravity** harness. In Feishu, send `/harness antigravity` in the existing topic, then send the task normally. The verified sender's binding is used only for interactive requests; failures do not silently switch that request to the shared login. As with Codex, browser binding selects an account profile, not a new execution environment: the existing server runner, workspace and tools remain in use. Rebinding and disconnecting prevent new turns from reusing the old authorization. Runs that have already started may finish.
 
@@ -54,6 +54,8 @@ With **Antigravity · 个人 Google** selected, type your question and send it n
 This feature covers sources that Index can read. Provider conversations that exist outside Index and the company directory are outside this search.
 
 ## Troubleshoot Google sign-in on the server
+
+After a CLI upgrade, run `TEST_AGY_LOGIN_CLI="$(command -v agy)" node scripts/run-with-clean-instance-env.mjs node tests/test-antigravity-server-auth.mjs` on Linux. Verify that the installed CLI test ran and passed. It requests a link in an empty profile and cancels before sign-in. The other tests use simulated accounts.
 
 For the server browser binding, Index runs `agy usage` before replacing the saved binding. If the check fails, share the diagnostic reference shown in Settings with the operator. The operator can match it to `[antigravity-usage]` in the chat service log, which records the failure category and recognized HTTP, provider, network, or process codes. The log does not include raw CLI output, email addresses, OAuth codes, or tokens. A generic eligibility-check error or an HTTP 403 alone does not show that the account is ineligible.
 
