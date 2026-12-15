@@ -44,7 +44,8 @@ without preserving scan progress would turn repeated scans into repeated disk
 reads. The initial upgrade builds missing checkpoints once. Stopping the
 connector safely interrupts this build; restart resumes committed pages.
 
-Feishu rejection `230031` records `updateUnavailable` on that exact card message.
+A withdrawn (`230011`) or expired (`230031`) Feishu card records
+`updateUnavailable` with the rejection code on that exact message.
 It does not advance a successful publication receipt, complete a business task,
 create a replacement or stop other cards. Later background passes skip the
 permanent rejection, including after restart. Transient errors retain the

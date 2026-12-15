@@ -321,12 +321,12 @@ test('instance migration preserves known legacy cards but cannot create historic
   assert.deepEqual(collectFeishuInstanceWorkboardCycles(events, state, group).map(task => task.anchorSeq), [2]);
 });
 
-test('expired card is fenced per provider message across restart; newer cards still publish', async () => {
+for (const code of [230031, 230011]) test(`permanent patch rejection ${code} survives restart for this card only`, async () => {
   for (const transport of [false, true]) {
     let patches = 0, creates = 0;
     let state = { ...pilot, cards: [{ anchorSeq: 12, messageId: 'expired', latestSeq: 12, contentHash: 'old' }] };
     const app = { im: { v1: { message: {
-      patch: async () => { patches++; if (transport) throw Object.assign(new Error('expired'), { response: { status: 400, data: { code: 230031 } } }); return { code: 230031, msg: 'expired' }; },
+      patch: async () => { patches++; if (transport) throw Object.assign(new Error('unavailable'), { response: { status: 400, data: { code } } }); return { code, msg: 'unavailable' }; },
       create: async () => { creates++; return { code: 0, data: { message_id: 'new-card' } }; },
     } } } };
     const options = () => ({ pilot: state, app, persist: async () => {}, verifyMessage: async () => {} });
@@ -336,8 +336,24 @@ test('expired card is fenced per provider message across restart; newer cards st
     assert.equal(await publishFeishuWorkboardCycle({ ...old, latestSeq: 16 }, options()), null);
     assert.equal(patches, 1);
     assert.equal(state.cards[0].latestSeq, 12, 'failed patch cannot become a success receipt');
+    assert.equal(state.cards[0].updateUnavailable.code, code);
     assert.equal(state.cards[0].updateUnavailable.messageId, 'expired');
     assert.equal((await publishFeishuWorkboardCycle({ ...old, anchorSeq: 20, latestSeq: 20 }, options())).action, 'created');
     assert.equal(creates, 1);
   }
+});
+
+test('a transient workboard update failure remains retryable', async () => {
+  const state = { ...pilot, cards: [{ anchorSeq: 12, messageId: 'live', latestSeq: 12, contentHash: 'old' }] };
+  let patches = 0;
+  const app = { im: { v1: { message: { patch: async () => {
+    if (++patches === 1) throw new Error('network down');
+    return { code: 0 };
+  } } } } };
+  const options = { pilot: state, app, persist: async () => {}, verifyMessage: async () => {} };
+  const cycle = { sessionId: pilot.sessionId, anchorSeq: 12, latestSeq: 14, content: list(14).content };
+  await assert.rejects(publishFeishuWorkboardCycle(cycle, options), /network down/);
+  assert.equal(state.cards[0].updateUnavailable, undefined);
+  assert.equal((await publishFeishuWorkboardCycle(cycle, options)).action, 'updated');
+  assert.equal(patches, 2);
 });

@@ -1,4 +1,3 @@
-import { isFeishuCardExpired } from './card-renewal.mjs';
 import { createHash } from 'node:crypto';
 import { progressCardPanel, replyProgressCardPanel } from './progress-card-controls.mjs';
 import { replyProgressUsesCard } from '../../static/chat/message-reply-model.js';
@@ -10,6 +9,8 @@ import { projectProgressStreams, progressExecutionLabel } from '../../lib/progre
 import { feishuResponseError } from './delivery-errors.mjs';
 import { isFeishuMonthlyQuotaError } from '../../lib/feishu-retry-policy.mjs';
 
+// Feishu refuses edits to withdrawn and expired messages permanently.
+const unavailablePatchCodes = new Set([230011, 230031]);
 const trim = value => typeof value === 'string' ? value.trim() : '';
 
 export function buildFeishuWorkboardCard(text, board = null, progress = null, cycle = {}) {
@@ -266,7 +267,7 @@ export async function publishFeishuWorkboardCycle(cycle, { pilot, app, persist, 
     await persist();
     return { action: 'created', anchorSeq: card.anchorSeq, revision: card.latestSeq };
   }
-  if (card.updateUnavailable?.messageId === card.messageId && card.updateUnavailable?.code === 230031) return null;
+  if (card.updateUnavailable?.messageId === card.messageId && unavailablePatchCodes.has(card.updateUnavailable?.code)) return null;
   if (!card.messageId) {
     throw new Error(`Feishu workboard create outcome is unknown for anchor ${card.anchorSeq}; inspect before retrying`);
   }
@@ -286,11 +287,12 @@ export async function publishFeishuWorkboardCycle(cycle, { pilot, app, persist, 
     });
     if (response?.code !== 0) throw feishuResponseError(response, 'Feishu workboard update failed');
   } catch (error) {
-    if (!isFeishuCardExpired(error)) throw error;
+    const code = Number(error?.feishuCode ?? error?.response?.data?.code ?? error?.code);
+    if (!unavailablePatchCodes.has(code)) throw error;
     // This provider rejection applies to this message only. Preserve its last
     // successful receipt and every other card/task; never create a replacement
     // merely because a background renderer tried to refresh an old message.
-    card.updateUnavailable = { messageId: card.messageId, code: 230031, at: new Date().toISOString() };
+    card.updateUnavailable = { messageId: card.messageId, code, at: new Date().toISOString() };
     await persist();
     return null;
   }
