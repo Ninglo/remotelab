@@ -224,7 +224,12 @@ test('create once, edit the same message, and fence uncertain sends', async () =
     'a late checklist cannot appear after its result');
   state.cards.push({ anchorSeq: 30, messageId: '', pendingCreate: true, latestSeq: 0 });
   await assert.rejects(publishFeishuWorkboardCycle({ ...first, anchorSeq: 30 }, options), /outcome is unknown/);
+  const pending = structuredClone(state.cards.at(-1));
+  assert.equal(await publishFeishuWorkboardCycle({ ...first, anchorSeq: 30, closed: true }, options), null);
+  assert.deepEqual(state.cards.at(-1), pending, 'a closed task retains its uncertain creation record');
   assert.equal(calls.length, 2, 'an uncertain create must not be sent again');
+  assert.equal((await publishFeishuWorkboardCycle({ ...first, anchorSeq: 40 }, options)).action, 'created');
+  assert.equal(calls.length, 3, 'the next task can publish normally');
 });
 
 test('a group thread card replies once and patches that same message', async () => {

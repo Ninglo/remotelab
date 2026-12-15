@@ -49,7 +49,9 @@ A withdrawn (`230011`) or expired (`230031`) Feishu card records
 It does not advance a successful publication receipt, complete a business task,
 create a replacement or stop other cards. Later background passes skip the
 permanent rejection, including after restart. Transient errors retain the
-existing retry behavior; unknown creations remain fenced.
+existing retry behavior. An unconfirmed creation stays fenced for inspection.
+Once that task has a final answer, the worker skips its unresolved card and
+continues with newer tasks. It neither resends nor marks the old card delivered.
 
 For an existing installation, stop the selected connector and retire its legacy
 card services before loading this version. Preserve the route receipt file at

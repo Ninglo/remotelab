@@ -269,6 +269,9 @@ export async function publishFeishuWorkboardCycle(cycle, { pilot, app, persist, 
   }
   if (card.updateUnavailable?.messageId === card.messageId && unavailablePatchCodes.has(card.updateUnavailable?.code)) return null;
   if (!card.messageId) {
+    // A closed task never needs a late create. Keep its uncertain receipt
+    // intact for inspection without blocking newer tasks in the same chat.
+    if (card.pendingCreate && cycle.closed) return null;
     throw new Error(`Feishu workboard create outcome is unknown for anchor ${card.anchorSeq}; inspect before retrying`);
   }
   if (cycle.latestSeq < card.latestSeq || (cycle.latestSeq === card.latestSeq && card.contentHash === contentHash)) return null;
