@@ -1,5 +1,14 @@
 # Shared User Feedback Log
 
+### 2026-12-15 — Verify Antigravity binding after submitting the code
+
+A follow-up reported a generic failure after code submission. The installed
+CLI selects different stores in SSH and desktop modes. A unified profile
+reproduced the failure in the legacy-only file check. The original event
+lacked a stage diagnostic. Check both file layouts through save, reload,
+quota lookup and disconnect. Keep the real link test separate from simulated
+code submission and from confirmation by the Google account owner.
+
 ### 2026-12-15 — Public Antigravity sign-in stuck before the Google link
 
 The web form stayed in the starting phase because the terminal menu changed

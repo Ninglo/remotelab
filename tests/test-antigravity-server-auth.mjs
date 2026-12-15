@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -10,11 +10,13 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 
 const a = 'person_fixture_a', b = 'person_fixture_b';
 const fixture = `#!/usr/bin/python3
-import sys, secrets, json
+import os, sys, secrets, json
 from pathlib import Path
 from urllib.parse import urlencode
 file = Path.home()/'.gemini/antigravity-cli/antigravity-oauth-token'
+marker = Path(str(file)+'-unified-session') if os.environ.get('SSH_CONNECTION') else Path.home()/'.gemini/antigravity-unified-session'
 if sys.argv[1:2] == ['usage']:
+    if marker.exists(): file = Path(str(file)+'-unified')
     error_file = Path(__file__).with_name('usage-stderr')
     if error_file.is_file():
         print(error_file.read_text(), file=sys.stderr)
@@ -42,10 +44,16 @@ print(url + '&redirect_uri=https://example.test/invalid')
 print('  ' + url, flush=True)
 print('Paste the authorization code (or full callback URL) and press Enter: ', end='', flush=True)
 code = input()
-if code not in ('fixture-code-a', 'fixture-code-b'):
+if code == 'fixture-no-file': sys.exit(0)
+if code not in ('fixture-code-a', 'fixture-code-b', 'fixture-unified-b'):
     sys.exit(2)
-file.parent.mkdir(parents=True)
-file.write_text('fixture-token-' + code[-1])
+file.parent.mkdir(parents=True, exist_ok=True)
+if code == 'fixture-unified-b':
+    marker.touch()
+    file = Path(str(file)+'-unified')
+    file.write_text(json.dumps(dict(token='fixture-token-b', id_token_email='new@example.test')))
+else:
+    file.write_text('fixture-token-' + code[-1])
 `;
 
 test('SG browser binding uses agy login --no-browser and isolates account selection', { skip: process.platform !== 'linux' }, async t => {
@@ -156,6 +164,18 @@ test('SG browser binding uses agy login --no-browser and isolates account select
     assert.equal(await manager.getRevision(a), revA, 'failed usage check leaves the previous binding intact');
   }
   assert.equal(warn.mock.callCount(), 4);
+  await call(a, 'start', {});
+  await wait(a, d => d.login?.url);
+  await call(a, 'submit', { code: 'fixture-no-file' });
+  const missing = await wait(a, d => !d.login && d.error);
+  const [tag, detail] = warn.mock.calls.at(-1).arguments;
+  assert.equal(tag, '[antigravity-binding] %s');
+  const { reference } = JSON.parse(detail);
+  assert.match(reference, /^[a-f0-9]{12}$/);
+  assert.deepEqual(JSON.parse(detail), { reference, stage: 'credential', code: 'AGY_CREDENTIAL_MISSING' });
+  assert.match(missing.error, /未能读取.*独立凭据/);
+  assert.ok(missing.error.includes(reference));
+  assert.equal(await manager.getRevision(a), revA);
   warn.mock.restore();
   assert.equal((await call(a, 'disconnect', {})).data.bound, false);
   await assert.rejects(reloaded.requireHome(a, revA), /已变化/);
@@ -201,8 +221,11 @@ test('SG browser binding uses agy login --no-browser and isolates account select
   assert.equal(otherAdmin.occupied, true);
   assert.equal((await call(b, 'public/submit', { code: 'fixture-code-b' }, admin)).code, 409);
   assert.equal((await call(b, 'public/cancel', {}, admin)).code, 409);
-  assert.equal((await call(a, 'public/submit', { code: 'fixture-code-b' })).code, 200);
-  const ready = await wait(a, d => !d.login && d.accounts?.length === 2 && d.accounts.every(row => row.usage.checkedAt), true);
+  assert.equal((await call(a, 'public/submit', { code: 'fixture-unified-b' })).code, 200);
+  const ready = await wait(a, d => !d.login && (d.error || d.accounts?.length === 2 && d.accounts.every(row => row.usage.checkedAt)), true);
+  assert.ok(!ready.error, ready.error);
+  assert.equal(ready.accounts[1].email, undefined);
+  assert.equal((await call(b, 'public/status', undefined, admin)).data.accounts[1].email, 'new@example.test');
   assert.deepEqual(ready.accounts.map(row => [row.label, row.usage.state, row.usage.quotas[0].remaining]),
     [['原有公用号', 'available', 0.75], ['Account 2', 'available', 0.25]]);
   assert.equal(ready.accounts[1].usage.quotas[0].resetAt, Date.parse('2026-12-11T13:31:20Z'));
@@ -216,7 +239,18 @@ test('SG browser binding uses agy login --no-browser and isolates account select
   assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), secondRev);
   const newAssignments = await Promise.all(Array.from({ length: 30 }, (_, i) => routing.revisionFor(a, feishu, { sessionId: 'topic-' + i })));
   assert.deepEqual(new Set(newAssignments), new Set([publicRev, secondRev]));
-  assert.equal(await readFile(join(await routing.requireHome(a, secondRev), tokenPath), 'utf8'), 'fixture-token-b');
+  const secondHome = await publicAccounts().requireHome(second.id, second.revision);
+  assert.equal(secondHome, await routing.requireHome(a, secondRev));
+  const secondToken = join(secondHome, tokenPath + '-unified');
+  assert.equal((await stat(secondToken)).mode & 0o777, 0o600);
+  assert.ok(antigravityProfileEnv(secondHome).SSH_CONNECTION);
+  await stat(join(secondHome, tokenPath + '-unified-session'));
+  await writeFile(join(secondHome, tokenPath), 'fixture-token-stale');
+  const unified = await readFile(secondToken);
+  await rm(secondToken);
+  await assert.rejects(routing.requireHome(a, secondRev), { code: 'AGY_CREDENTIAL_MISSING' },
+    'a stale legacy credential cannot replace a missing unified login');
+  await writeFile(secondToken, unified, { mode: 0o600 });
   assert.equal(await routing.revisionFor(a, { ...feishu, sourceContext: { connector: 'feishu', sender: { senderType: 'app' } } }), '');
   const publicHome = await routing.requireHome(a, publicRev);
   assert.equal(await readFile(join(publicHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'utf8'), 'fixture-token-a');
@@ -263,6 +297,8 @@ test('SG browser binding uses agy login --no-browser and isolates account select
   assert.equal((await call(a, 'public/disconnect', secondBody)).code, 403, 'only an administrator may disconnect');
   assert.equal((await call(b, 'public/disconnect', { ...secondBody, revision: legacy }, admin)).code, 409);
   assert.equal((await call(b, 'public/disconnect', secondBody, admin)).data.accounts.length, 1);
+  await assert.rejects(stat(secondToken), { code: 'ENOENT' });
+  await assert.rejects(stat(join(secondHome, tokenPath)), { code: 'ENOENT' });
   await assert.rejects(routing.requireHome(a, secondRev), /已变化/);
   assert.equal(await routing.revisionFor(a, feishu, { previousRevision: secondRev }), publicRev);
   assert.equal((await call(b, 'public/disconnect', legacyBody, admin)).data.bound, false);
@@ -293,6 +329,10 @@ test('SG browser binding uses agy login --no-browser and isolates account select
     'removing the host slot from the public pool preserves the host CLI token file');
   await assert.rejects(routing.requireHome(a, hostRev), /已变化/);
   assert.equal(await routing.revisionFor(a, feishu), '');
+  await writeFile(join(home, '.gemini/antigravity-unified-session'), '');
+  await writeFile(hostTokenFile + '-unified', JSON.stringify({ token: 'fixture-token-b', id_token_email: 'unified-host@example.test' }));
+  assert.equal((await call(b, 'public/status', undefined, admin)).data.accounts[0].email, 'unified-host@example.test');
+  await wait(b, d => d.accounts[0]?.usage.state === 'available', true);
 });
 
 // Opt in with an absolute path after CLI upgrades. No browser, real account or code is needed.

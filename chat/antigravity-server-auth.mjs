@@ -54,8 +54,26 @@ function officialLink(value) {
 }
 
 export function antigravityProfileEnv(home) {
-  return { HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
+  // Keep managed logins, quota checks and runs on agy's per-profile SSH file store.
+  return { HOME: home, SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22',
+    XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
     XDG_DATA_HOME: join(home, 'data'), XDG_STATE_HOME: join(home, 'state') };
+}
+
+const cliDir = home => join(home, '.gemini', 'antigravity-cli');
+const tokenBase = home => join(cliDir(home), 'antigravity-oauth-token');
+async function fileInfo(path) {
+  try { return await lstat(path); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
+
+// agy selects a store by marker, even when a stale token from the other store exists.
+export async function antigravityCredentialFile(home, host = false) {
+  const base = tokenBase(home);
+  const marker = host ? join(home, '.gemini', 'antigravity-unified-session') : base + '-unified-session';
+  const path = await fileInfo(marker) ? base + '-unified' : base;
+  const info = await fileInfo(path);
+  return info?.isFile() && info.size ? path : null;
 }
 
 export const runAntigravityUsage = (command, home, hostHome = '') => runFile(command, ['usage', '--json'], {
@@ -86,9 +104,9 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     return saved;
   };
   const profile = (id, rev) => join(personDir(id), `profile-${rev}`);
-  const token = home => join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
   async function removeToken(home) {
-    await rm(token(home), { force: true });
+    const base = tokenBase(home);
+    await Promise.all([base, base + '-unified'].map(path => rm(path, { force: true })));
   }
   function stop(job, failure = '') {
     if (!job || job.stopped) return;
@@ -115,6 +133,8 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
     clearTimeout(job.timer);
     job.url = '';
     let committed = false;
+    let stage = 'credential';
+    const reference = job.revision.slice(-12);
     try {
       if (job.stopped) {
         if (job.failure) failures.set(id, job.failure);
@@ -123,25 +143,34 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       if (exitCode !== 0 || !job.submitted) {
         throw fail(job.submitted ? '授权未完成或授权码已失效，请重新开始。' : '未取得 Google 授权链接，请检查服务器的 Antigravity CLI 是否支持 login --no-browser。');
       }
-      const credential = await lstat(token(job.home));
-      if (!credential.isFile() || !credential.size) throw new Error('Google 未返回可用凭据。');
-      await chmod(token(job.home), 0o600);
+      const credential = await antigravityCredentialFile(job.home);
+      if (!credential) throw Object.assign(new Error(), { code: 'AGY_CREDENTIAL_MISSING' });
+      await chmod(credential, 0o600);
       try { await checkUsage(job.command, job.home, job.env); }
       catch (error) {
-        const reference = job.revision.slice(-12);
         const { eligibility, ...diagnostic } = antigravityUsageFailure(error);
         console.warn('[antigravity-usage] %s', JSON.stringify({ reference, ...diagnostic }));
         const message = eligibility ? 'Google 账号未通过 Antigravity 资格校验。'
           : 'Google 已返回授权，但 SG 未能通过 agy usage 验证。请检查账号和服务器连接。';
         throw fail(`${message}（诊断编号：${reference}）`);
       }
+      stage = 'binding';
       const old = await readBinding(id);
       const label = job.label ?? old?.label;
       await writeDurableJson(pointer(id), { revision: job.revision, ...(label ? { label } : {}) });
       committed = true;
+      stage = 'cleanup';
       if (old) await removeToken(profile(id, old.revision));
     } catch (error) {
-      failures.set(id, error.status ? error.message : '无法完成 Antigravity 绑定，请重试。');
+      if (error.status) failures.set(id, error.message);
+      else {
+        const code = ['AGY_CREDENTIAL_MISSING', 'ENOENT', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT', 'EIO']
+          .includes(error.code) ? error.code : 'OTHER';
+        console.warn('[antigravity-binding] %s', JSON.stringify({ reference, stage, code }));
+        const message = { credential: '登录命令已结束，但服务器未能读取该账号的独立凭据。',
+          binding: '账号验证通过，但服务器未能保存绑定记录。', cleanup: '新绑定已保存，但旧凭据清理失败。' }[stage];
+        failures.set(id, `${message}（诊断编号：${reference}）`);
+      }
     } finally {
       jobs.delete(id);
       // A failed staging home cannot become a routing target.
@@ -163,7 +192,7 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
       if (!command) throw fail('服务器没有安装 Antigravity CLI。');
       const revision = randomUUID(), home = profile(id, revision);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      await mkdir(home, { mode: 0o700 });
+      await mkdir(cliDir(home), { recursive: true, mode: 0o700 });
       await chmod(directory, 0o700);
       const env = { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home) };
       const child = spawn(command, ['login', '--no-browser'], { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -221,8 +250,7 @@ export function createServerAntigravityAuth({ root = join(CONFIG_DIR, 'server-an
         throw fail(`这条请求使用的${bindingLabel} Antigravity 绑定已变化，请重新发送。`);
       }
       const home = profile(id, expected);
-      const credential = await lstat(token(home)).catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
-      if (!credential?.isFile() || !credential.size) {
+      if (!await antigravityCredentialFile(home)) {
         throw Object.assign(fail(`${bindingLabel} Antigravity 授权已失效，请在设置页重新绑定。`), { code: 'AGY_CREDENTIAL_MISSING' });
       }
       return home;

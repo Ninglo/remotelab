@@ -8,7 +8,7 @@ import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
 import { readRecord, serialQueue, writeDurableJson } from '../lib/durable-records.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { acquireCodexRunSlot as acquireRunSlot, readCodexRunSlots as readRunSlots } from '../lib/codex-run-slots.mjs';
-import { antigravityRevisionPattern, antigravityServerAuth, antigravityUsageFailure, createServerAntigravityAuth,
+import { antigravityCredentialFile, antigravityRevisionPattern, antigravityServerAuth, antigravityUsageFailure, createServerAntigravityAuth,
   runAntigravityUsage, serverAntigravityEnabled } from './antigravity-server-auth.mjs';
 
 // Keep the old home and revision format so existing Feishu conversations resume.
@@ -25,15 +25,16 @@ const validLabel = value => typeof value === 'string' && /^[\p{L}\p{N}][\p{L}\p{
 const validPriority = value => Number.isSafeInteger(value) && value >= 0;
 const validCap = value => value === null || (Number.isSafeInteger(value) && value >= 1);
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const tokenFile = home => join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
 
 function deterministicRevision(seed) {
   const hex = createHash('sha256').update(seed).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-async function readTokenMetadata(home) {
-  const raw = await readFile(tokenFile(home), 'utf8').catch(error => {
+async function readTokenMetadata(home, host = true) {
+  const path = await antigravityCredentialFile(home, host);
+  if (!path) return null;
+  const raw = await readFile(path, 'utf8').catch(error => {
     if (error.code === 'ENOENT') return '';
     throw error;
   });
@@ -201,7 +202,7 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
   }
   async function slotEmail(account) {
     const home = await requireSlotHome(account.id, account.revision).catch(() => '');
-    return home ? (await readTokenMetadata(home))?.email || '' : '';
+    return home ? (await readTokenMetadata(home, home === currentHostHome()))?.email || '' : '';
   }
   async function status(actor, access, { refresh = false } = {}) {
     const login = access.canManage ? await loginStatus(actor) : {};
