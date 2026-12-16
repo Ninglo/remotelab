@@ -1,3 +1,4 @@
+import { submitFeishuComparison } from './work-execution-plans.mjs';
 import { registerEventAttachments } from './session-attachment-access.mjs';
 import { canReadSession, isSessionAdministrator } from './session-access.mjs';
 import { projectSessionPersonView } from './session-person-view.mjs';
@@ -578,6 +579,12 @@ export async function handleSessionMainRoutes({
         if (authSession?.authKind === 'service' && initiator.personId === SYSTEM_PERSON_ID) messageOptions.usageActorKind = 'agent';
         const feishuAdmissionOnly = Boolean(requestId && payload.feishuAdmissionOnly === true
           && messageOptions.feishuConnectorAuthenticated && payload.sourceDelivery?.connector === 'feishu');
+        if (payload.feishuCompare) {
+          if (!feishuAdmissionOnly) { writeJson(res, 403, { error: 'Feishu connector admission required' }); return true; }
+          const result = await submitFeishuComparison(sessionId, requestId, payload.text, messageOptions, payload.feishuCompare);
+          writeJson(res, result.duplicate ? 200 : 202, result);
+          return true;
+        }
         const outcome = requestId
           ? await submitHttpMessage(sessionId, payload.text.trim(), [], {
               ...messageOptions,

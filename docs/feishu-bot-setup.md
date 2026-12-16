@@ -537,6 +537,32 @@ groups always remain threaded. A new topic may therefore start with `/quick`
 without conflicting with its Thread identity. An already-bound Standard
 Session cannot be converted in place; start a new topic for a new Quick Session.
 
+To compare answers in a Feishu topic group, start a new topic with one message.
+
+```text
+/compare 如果每周只保留一次项目同步，你会选哪个时间，为什么？
+```
+
+The original topic keeps the normal group default for a separate synthesis and
+ordinary discussion. Three new topics use the same profiles as `/sota` (GPT),
+`/claude` (Opus) and `/agy-c` (Gemini Carbon). Each receives the original
+question and the same attachments. Text after `/compare`, including subsequent
+slash commands, stays in the question. The main topic links to each answer.
+Each new topic links back. Reply in any of the four topics to continue there.
+
+The first synthesis is automatic. After further discussion, the original
+requester can send `/summary` alone in the main topic. It collects new completed
+Feishu exchanges without rerunning the three models. If there are none, the bot
+says so. A failed synthesis can be retried with the same command.
+
+Use this for independent answers and proposals. The models use separate
+histories and working directories but may share authorized resources. All four
+topics are visible to the group. This requires the updated core and connector,
+an ordinary topic group with permission to post, and access to all three
+shortcuts. It does not run in private chat, proactive feeds, or role-restricted
+delivery mode. A missing topic receipt prevents that branch from starting.
+A failed branch is marked missing in the synthesis.
+
 Use `/sota 深入分析这个问题` to run a task with the configured SOTA tier
 (default: Codex, GPT-6.3 Astra, `xhigh`). It follows the same reply placement as
 `/quick`: a new conversation creates a Standard Session with the SOTA runtime;

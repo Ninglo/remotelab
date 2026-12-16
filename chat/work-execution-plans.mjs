@@ -1,5 +1,8 @@
 // The Harness interprets input and human decisions. This module stores the
 // bounded plan, validates its provenance, and transports accepted work/results.
+import { observeSessionMessage } from './session-observations.mjs';
+import { comparisonActor, comparisonInputs, comparisonOpening, comparisonFolder, comparisonLinks,
+  comparisonTurn, comparisonReview, isThreadFollowup } from './feishu-comparison.mjs';
 import { acceptedParallelWorkPolicy } from './parallel-work-policy.mjs';
 import { captureParallelDisplayTrial, activePlanDisplay, branchDisplayName, parallelDisplayPrompt } from './parallel-display-trial.mjs';
 import { createHash } from 'node:crypto';
@@ -75,6 +78,92 @@ function branchOrigin(record) {
   return { connector: 'feishu', sourceRouteId: origin.sourceRouteId, target };
 }
 
+// These explicit commands are authenticated connector control messages. They
+// never give a model authority to select other Sessions or recipient groups.
+export async function submitFeishuComparison(sourceId, requestId, text, options, command, deps) {
+  const { action, profiles } = command;
+  const outcome = await serial(sourceId, async () => {
+    const source = await findSessionMeta(sourceId);
+    const actor = comparisonActor(source, requestId, options, action);
+    const current = plans(source).find(p => p.comparison);
+    const issue = async message => {
+      const id = 'compare-notice:' + hash(requestId);
+      await enqueueSourceDelivery({ sessionId: sourceId, responseId: id,
+        sourceDelivery: options.sourceDelivery, text: message });
+      if (current && current.actor.identityId === actor.identityId && action === 'summary') {
+        await save(sourceId, data => data.executionPlans.find(p => p.id === current.id)
+          .controls.push({ requestId, action, state: 'applied', noticeId: id }));
+      }
+      return { response: { id } };
+    };
+    if (current && (current.actor.personId !== actor.personId || current.actor.identityId !== actor.identityId)) {
+      return issue('请由原提问人在主话题更新总结。');
+    }
+    const priorControl = current?.controls.find(c => c.requestId === requestId);
+    if (priorControl?.noticeId) return { response: { id: priorControl.noticeId }, duplicate: true };
+    if (current && (current.sourceRequestId === requestId || priorControl)) {
+      return { id: current.id, duplicate: true };
+    }
+    if (action === 'summary' && !current) return issue('请在发起 /compare 的主话题里发送 /summary。');
+    if (action === 'compare' && current) return issue('此话题已在比较。请在群里新建话题发起另一组比较。');
+    if (action === 'summary') {
+      if (!['reviewed', 'review-failed'].includes(current.state)) {
+        return issue(['stopping', 'cancelled'].includes(current.state) ? '这组比较已停止。' : '上一轮尚未完成，结果会回到这里。');
+      }
+      if (current.state === 'reviewed' && current.branches.every(b => !b.updates.length)) {
+        return issue('三个话题没有新增的已完成问答，可沿用上一版总结。');
+      }
+    }
+    const inputs = action === 'compare' ? comparisonInputs(profiles, options) : null;
+    await observeSessionMessage(sourceId, { requestId, sourceMessageId: options.sourceContext.messageId,
+      text, attachments: options.preSavedAttachments, initiatedByIdentityId: actor.identityId });
+    if (action === 'summary') {
+      await save(sourceId, data => {
+        const p = data.executionPlans.find(p => p.id === current.id);
+        p.controls.push({ requestId, action, state: 'applied' });
+        p.version++;
+        p.comparison.pending = Object.fromEntries(p.branches.map(b => [b.id, [...b.updates]]));
+        if (p.state === 'reviewed') p.comparison.round++;
+        p.reviewRound = (p.reviewRound || 0) + 1;
+        p.state = 'running';
+        p.returnPlan = options.sourceDelivery;
+      });
+      return { id: current.id };
+    }
+    const id = 'compare_' + hash(JSON.stringify([sourceId, requestId]));
+    const plan = { id, state: 'approved', version: 1, actor, sourceSessionId: sourceId,
+      sourceRequestId: requestId, approvalRequestId: requestId, createdAt: new Date().toISOString(),
+      goal: text, context: '', reason: '同题独立回答', executionMode: 'parallel-sessions', controls: [],
+      ...inputs, selected: inputs.branches.map(b => b.id), folder: source.folder,
+      runtimeSelection: { runtimeSelectionScope: 'auto' }, returnPlan: options.sourceDelivery,
+      branchSurface: 'feishu-thread', branchOrigin: branchOrigin({ options }) };
+    await save(sourceId, data => data.executionPlans.push(plan));
+    return { id };
+  });
+  if (outcome.id) await advancePlan(sourceId, outcome.id, deps);
+  return { requestId, queued: Boolean(outcome.id), duplicate: !!outcome.duplicate, response: outcome.response || { id: requestId } };
+}
+
+// Only normal human Feishu turns in a bound branch count toward /summary.
+// Keep request IDs, not a second copy of the transcript. Freeze the batch
+// before review and consume it only after the review succeeds.
+async function captureComparisonFollowup(record) {
+  const ref = record?.options?.comparisonFollowup;
+  if (!ref) return;
+  return serial(ref.sourceId, async () => {
+    const source = await findSessionMeta(ref.sourceId);
+    const plan = plans(source).find(p => p.id === ref.planId && p.comparison);
+    const b = plan?.branches.find(item => item.sessionId === record.sessionId);
+    if (!b || !isThreadFollowup(record, plan, b) || b.updates.some(item => item.requestId === record.requestId)
+        || record.sequence <= (b.consumedThrough || 0)) return;
+    await save(source.id, data => {
+      data.executionPlans.find(p => p.id === plan.id).branches.find(item => item.id === b.id).updates.push({
+        requestId: record.requestId, sequence: record.sequence,
+      });
+    });
+  });
+}
+
 export async function readExecutionPlans(session) {
   return Promise.all(plans(session).map(async plan => {
     const p = structuredClone(plan);
@@ -143,6 +232,7 @@ export async function handleExecutionPlan(record, body, deps) {
     }
     let plan = plans(source).find(p => p.id === body.planId);
     if (!plan || plan.actor.personId !== actor.personId) fail('Select this requester’s plan in this source conversation');
+    if (plan.comparison && !['stop', 'resume'].includes(body.action)) fail('请在对应模型话题追问，回主话题发 /summary。');
     if (body.action === 'approve') {
       if (plan.approvalRequestId === record.requestId) {
         if (JSON.stringify(plan.selected) !== JSON.stringify(body.selected)) fail('Retry must preserve selected branches');
@@ -337,11 +427,15 @@ export async function validateExecutionPlanTopic(delivery) {
 async function publishPlanAdmissions(sourceId, planId) {
   let plan = plans(await findSessionMeta(sourceId)).find(p => p.id === planId);
   if (!plan || plan.state === 'stopping') return;
-  const admitted = plan.branches.filter(b => b.sessionId && b.runId && !b.admissionNoticeId && !b.stopRequested);
+  const admitted = plan.branches.filter(b => b.sessionId && (b.runId || (plan.comparison && b.boundTopic))
+    && !b.admissionNoticeId && !b.stopRequested);
+  if (plan.comparison && plan.branches.some(b => b.state === 'pending')) return;
   if (admitted.length) {
     const id = 'plan-admission:' + hash(plan.id + ':' + admitted.map(b => b.id).join(','));
     const display = await activePlanDisplay(plan);
-    const text = [display ? '**主对话进展**\n\n已启动以下分工：' : '已创建并提交以下独立子 Session：', '', ...admitted.map(b =>
+    const text = plan.comparison
+      ? '**独立讨论**　' + comparisonLinks(plan) + '\n\n点模型名在对应话题追问。首次回答结束后，这里会自动总结。后续发 /summary 更新。'
+      : [display ? '**主对话进展**\n\n已启动以下分工：' : '已创建并提交以下独立子 Session：', '', ...admitted.map(b =>
       `- ${display ? `${branchDisplayName(plan, b)} · ` : ''}${b.topicUrl ? `[${b.name}](${b.topicUrl})` : plan.branchSurface === 'feishu-thread' ? `${b.name}（已在当前群创建话题，飞书尚未返回话题链接）` : `[${b.name}](${b.sessionUrl})`}：${clipCompactionSection(b.task, 240).replace(/\s+/g, ' ').trim()}`),
       '', plan.branchSurface === 'feishu-thread'
         ? '各独立话题承接对应工作；主话题负责协调、核验和汇总。'
@@ -386,8 +480,11 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
       branch.state = 'blocked'; continue;
     }
     if (dependencies.some(b => b.state !== 'completed')) continue;
-    let target = branch.sessionId ? await findSessionMeta(branch.sessionId) : await api.createSession(plan.folder,
-      plan.runtimeSelection?.tool || source.tool, branch.name, { ...plan.runtimeSelection,
+    const profile = branch.runtimeSelection || plan.runtimeSelection;
+    const folder = plan.comparison ? await comparisonFolder(plan, branch) : plan.folder;
+    let target = branch.sessionId ? await findSessionMeta(branch.sessionId) : await api.createSession(folder,
+      profile?.tool || source.tool, branch.name, { ...profile,
+        ...(plan.comparison ? { systemPrompt: source.systemPrompt || '', comparisonBranch: { sourceId, planId } } : {}),
         sourceId: plan.branchSurface === 'feishu-thread' ? 'feishu' : 'chat',
         ...(plan.branchSurface === 'feishu-thread' ? { conversation: plan.branchOrigin } : {}), initiatedByIdentityId: plan.actor.identityId, viewPersonId: plan.actor.personId,
         delegatedFromSessionId: sourceId, delegationDepth: (source.delegationDepth || 0) + 1,
@@ -405,7 +502,7 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
       const delivery = branch.topicDeliveryId ? await getSourceDelivery(branch.topicDeliveryId)
         : await enqueueSourceDelivery({ sessionId: target.id, responseId: `plan-topic:${plan.id}:${branch.id}`,
           sourceDelivery: plan.branchOrigin,
-          text: `${await activePlanDisplay(plan) ? branchDisplayName(plan, branch) : branch.name}\n\n${branch.task}\n\n本话题承接这项分工，可在这里补充要求。原话题负责协调和汇总。` });
+          text: plan.comparison ? comparisonOpening(plan, branch) : `${await activePlanDisplay(plan) ? branchDisplayName(plan, branch) : branch.name}\n\n${branch.task}\n\n本话题承接这项分工，可在这里补充要求。原话题负责协调和汇总。` });
       await save(sourceId, data => { data.executionPlans.find(p => p.id === planId).branches.find(b => b.id === branch.id).topicDeliveryId = delivery.id; });
       plan = plans(await findSessionMeta(sourceId)).find(p => p.id === planId);
       if (['stopping', 'cancelled'].includes(plan.state) || plan.branches.find(b => b.id === branch.id).stopRequested) {
@@ -413,12 +510,19 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
         if (opening?.state === 'pending') await resolveSourceDelivery(opening.id, { state: 'cancelled', reason: 'Branch stopped during topic admission' });
         continue;
       }
+      if (plan.comparison && ['unknown', 'delivery_failed', 'cancelled'].includes(delivery.state)) {
+        await save(sourceId, data => Object.assign(data.executionPlans.find(p => p.id === planId)
+          .branches.find(b => b.id === branch.id), { state: 'failed', error: '话题未确认送达，未启动。' }));
+        continue;
+      }
       if (delivery.state !== 'delivered') continue;
       target = await findSessionMeta(target.id);
       if (!target.conversation?.target?.rootId) fail('Topic receipt has not bound the child Session');
       const hasThread = target.conversation.target.threadId || target.conversation.target.topicId?.startsWith('omt_');
       await save(sourceId, data => {
-        data.executionPlans.find(p => p.id === planId).branches.find(b => b.id === branch.id).topicUrl = hasThread ? groupWorkHref(target.conversation, target.id) : '';
+        const item = data.executionPlans.find(p => p.id === planId).branches.find(b => b.id === branch.id);
+        item.topicUrl = hasThread ? groupWorkHref(target.conversation, target.id) : '';
+        if (plan.comparison) item.boundTopic = target.conversation;
       });
     }
     plan = plans(await findSessionMeta(sourceId)).find(p => p.id === planId);
@@ -426,15 +530,26 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
     await validateKickoff(plan);
     const amendments = plan.controls.filter(c => c.action === 'amend' && c.selected.includes(branch.id)).map(c => c.text).join('\n');
     const display = parallelDisplayPrompt(await activePlanDisplay(plan), plan, branch);
-    const text = `${display ? display + '\n\n' : ''}经人确认的独立分工。主话题：${sourceId}；方案：${plan.id}；分支：${branch.id}。\n总目标：${plan.goal}\n已确定的背景、约束和来源：\n${plan.context}\n你的任务：${branch.task}\n修改范围：${branch.writeScope}\n${amendments ? '人的后续补充：\n' + amendments : ''}\n${dependencies.length ? '前置结果（需按原证据核对）：\n' + dependencies.map(b => `${b.name} (${b.sessionId}): ${b.result}`).join('\n') : ''}\n仅执行这份分工。不要递归拆分、向其他群发消息或扩大授权。最终返回成果、证据、未解决问题，系统负责回到主话题。需要人补充时使用原生提问，主话题可查到等待状态，不能替人确认。`;
+    const text = plan.comparison ? plan.goal : `${display ? display + '\n\n' : ''}经人确认的独立分工。主话题：${sourceId}；方案：${plan.id}；分支：${branch.id}。\n总目标：${plan.goal}\n已确定的背景、约束和来源：\n${plan.context}\n你的任务：${branch.task}\n修改范围：${branch.writeScope}\n${amendments ? '人的后续补充：\n' + amendments : ''}\n${dependencies.length ? '前置结果（需按原证据核对）：\n' + dependencies.map(b => `${b.name} (${b.sessionId}): ${b.result}`).join('\n') : ''}\n仅执行这份分工。不要递归拆分、向其他群发消息或扩大授权。最终返回成果、证据、未解决问题，系统负责回到主话题。需要人补充时使用原生提问，主话题可查到等待状态，不能替人确认。`;
     const prior = await requests.byRequest(target.id, requestId);
-    const receipt = await api.submitHttpMessage(target.id, prior?.text || text, [], prior?.options || {
-      requestId, ...plan.runtimeSelection, viewPersonId: plan.actor.personId, initiatedByIdentityId: plan.actor.identityId,
-      recordUserMessage: false, suppressSourceDelivery: plan.branchSurface !== 'feishu-thread',
-      ...(plan.branchSurface === 'feishu-thread' ? { sourceDelivery: target.conversation } : {}),
-      workPlanChild: { sourceSessionId: sourceId, planId, branchId: branch.id },
-      sourceContext: { connector: 'work-plan', sourceSessionId: sourceId },
-    });
+    let receipt;
+    try {
+      receipt = await api.submitHttpMessage(target.id, prior?.text || text, [], prior?.options || {
+        requestId, ...profile, viewPersonId: plan.actor.personId, initiatedByIdentityId: plan.actor.identityId,
+        recordUserMessage: false, suppressSourceDelivery: plan.branchSurface !== 'feishu-thread',
+        ...(plan.branchSurface === 'feishu-thread' ? { sourceDelivery: target.conversation } : {}),
+        workPlanChild: { sourceSessionId: sourceId, planId, branchId: branch.id },
+        sourceContext: { connector: 'work-plan', sourceSessionId: sourceId },
+        ...(plan.comparison ? comparisonTurn(plan, target, branch) : {}),
+      });
+    } catch (error) {
+      if (!plan.comparison || await requests.byRequest(target.id, requestId)) throw error;
+      await save(sourceId, data => Object.assign(data.executionPlans.find(p => p.id === planId)
+        .branches.find(b => b.id === branch.id), { state: 'failed', error: clean(error.message, 500) }));
+      await enqueueSourceDelivery({ sessionId: target.id, sourceDelivery: target.conversation,
+        responseId: 'compare-failed:' + requestId, text: branch.name + ' 未能启动，请检查该模型的可用性和调用权限。' });
+      continue;
+    }
     await save(sourceId, data => {
       const p = data.executionPlans.find(p => p.id === planId);
       const b = p.branches.find(b => b.id === branch.id);
@@ -456,13 +571,26 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
   }
   const requestId = 'work-plan-review:' + plan.id + (plan.reviewRound ? ':' + plan.reviewRound : '');
   const display = parallelDisplayPrompt(await activePlanDisplay(plan), plan);
-  const text = `${display ? display + '\n\n' : ''}已确认方案 ${plan.id} 的选定分支已结束，请在主话题核验并汇总。\n原目标：${plan.goal}\n原范围与来源：${plan.context}\n${plan.branches.filter(b => b.state !== 'skipped').map(b => `${b.name} (${b.id}, Session ${b.sessionId || '未启动'})：${b.state}\n${b.result || b.error || '没有成果；不能认定完成。'}`).join('\n\n')}\n这次只核验和整合已有成果，回复原交办者。执行结束不等于业务验收；缺口、冲突和失败必须说明。不要自行重新开工、恢复停止分支或发布到其他群；人的后续决定优先。`;
-  const prior = await requests.byRequest(sourceId, requestId);
-  const receipt = await api.submitHttpMessage(sourceId, prior?.text || text, [], prior?.options || {
-    requestId, ...plan.runtimeSelection, viewPersonId: plan.actor.personId, initiatedByIdentityId: plan.actor.identityId,
-    allowGroupFeedWrite: true, recordUserMessage: false, workPlanReview: { sourceSessionId: sourceId, planId },
-    sourceContext: { connector: 'work-plan-review', sourceSessionId: sourceId }, sourceDelivery: plan.returnPlan,
-  });
+  let receipt;
+  try {
+    const text = plan.comparison ? await comparisonReview(plan) : `${display ? display + '\n\n' : ''}已确认方案 ${plan.id} 的选定分支已结束，请在主话题核验并汇总。\n原目标：${plan.goal}\n原范围与来源：${plan.context}\n${plan.branches.filter(b => b.state !== 'skipped').map(b => `${b.name} (${b.id}, Session ${b.sessionId || '未启动'})：${b.state}\n${b.result || b.error || '没有成果；不能认定完成。'}`).join('\n\n')}\n这次只核验和整合已有成果，回复原交办者。执行结束不等于业务验收；缺口、冲突和失败必须说明。不要自行重新开工、恢复停止分支或发布到其他群；人的后续决定优先。`;
+    const prior = await requests.byRequest(sourceId, requestId);
+    receipt = await api.submitHttpMessage(sourceId, prior?.text || text, [], prior?.options || {
+      requestId, ...plan.runtimeSelection, viewPersonId: plan.actor.personId, initiatedByIdentityId: plan.actor.identityId,
+      allowGroupFeedWrite: true, recordUserMessage: false, workPlanReview: { sourceSessionId: sourceId, planId },
+      sourceContext: { connector: 'work-plan-review', sourceSessionId: sourceId }, sourceDelivery: plan.returnPlan,
+      ...(plan.comparison ? comparisonTurn(plan, source) : {}),
+    });
+  } catch (error) {
+    if (!plan.comparison || await requests.byRequest(sourceId, requestId)) throw error;
+    await save(sourceId, data => {
+      const current = data.executionPlans.find(p => p.id === planId);
+      if (['approved', 'running'].includes(current.state)) current.state = 'review-failed';
+    });
+    await enqueueSourceDelivery({ sessionId: sourceId, sourceDelivery: plan.returnPlan,
+      responseId: 'compare-retry:' + requestId, text: '本次总结未能启动，原回答已保留。请在这里发送 /summary 重试。' });
+    return;
+  }
   await save(sourceId, data => {
     const current = data.executionPlans.find(p => p.id === planId);
     current.reviewRequestId = requestId;
@@ -476,7 +604,7 @@ async function advancePlanUnlocked(sourceId, planId, deps) {
 }
 
 export async function completeExecutionPlan(record, run, deps) {
-  if (!record?.options?.workPlanChild && !record?.options?.workPlanReview) return;
+  if (!record?.options?.workPlanChild && !record?.options?.workPlanReview) return captureComparisonFollowup(record);
   return serial((record.options.workPlanChild || record.options.workPlanReview).sourceSessionId, async () => {
     const ref = record.options.workPlanChild || record.options.workPlanReview;
     const source = await findSessionMeta(ref.sourceSessionId);
@@ -485,10 +613,24 @@ export async function completeExecutionPlan(record, run, deps) {
     if (record.options.workPlanReview) {
       if (['cancelled', 'stopping'].includes(plan.state)) return;
       if (record.requestId !== 'work-plan-review:' + plan.id + (plan.reviewRound ? ':' + plan.reviewRound : '')) return;
-      await save(source.id, data => { Object.assign(data.executionPlans.find(p => p.id === plan.id), {
-        state: record.result?.state === 'completed' ? 'reviewed' : 'review-failed',
-        reviewResult: clean(record.result?.payload?.text, 10000), reviewResultState: record.result?.state,
-      }); });
+      const success = record.result?.state === 'completed' && (!plan.comparison || clean(record.result?.payload?.text));
+      await save(source.id, data => {
+        const current = data.executionPlans.find(p => p.id === ref.planId);
+        current.reviewResult = clean(record.result?.payload?.text, 10000);
+        current.reviewResultState = record.result?.state;
+        current.state = success ? 'reviewed' : 'review-failed';
+        if (success && current.comparison) {
+          for (const b of current.branches) {
+            const consumed = new Set();
+            for (const item of current.comparison.pending?.[b.id] || []) {
+              consumed.add(item.requestId);
+              b.consumedThrough = Math.max(b.consumedThrough || 0, item.sequence);
+            }
+            b.updates = b.updates.filter(item => !consumed.has(item.requestId));
+          }
+          delete current.comparison.pending;
+        }
+      });
       return;
     }
     const branch = plan.branches.find(b => b.id === ref.branchId);
@@ -527,8 +669,14 @@ export async function validateExecutionPlanRequest(record) {
 export async function recoverExecutionPlans(deps) {
   // Event-driven boot recovery; no watcher, polling job or semantic model.
   for (const source of await loadSessionsMeta()) for (const plan of plans(source)) {
-    if (source.archived || !['approved', 'running', 'stopping'].includes(plan.state)) continue;
+    if (source.archived) continue;
     try {
+      if (plan.comparison && plan.state === 'reviewing') {
+        const review = await requests.byRequest(source.id, plan.reviewRequestId);
+        if (review?.result) await completeExecutionPlan(review, { id: review.runId }, deps);
+        continue;
+      }
+      if (!['approved', 'running', 'stopping'].includes(plan.state)) continue;
       await applyControls(source.id, plan.id, deps);
       const current = plans(await findSessionMeta(source.id)).find(p => p.id === plan.id);
       for (const branch of current.branches) if (branch.sessionId && branch.requestId) {
@@ -571,6 +719,7 @@ export async function resumeExecutionPlanTopic(delivery, deps) {
     const b = p?.branches.find(b => b.id === branchId);
     if (!source || source.archived || p?.branchSurface !== 'feishu-thread' || b?.sessionId !== child.id
         || b.topicDeliveryId !== delivery.id || b.stopRequested) return;
+    if (p.comparison) return () => advancePlan(source.id, p.id, deps);
     if (delivery.state !== 'delivered') {
       return async () => enqueueSourceDelivery({ sessionId: source.id,
         responseId: `plan-topic-issue:${p.id}:${b.id}:${delivery.state}:${delivery.attempts}`,

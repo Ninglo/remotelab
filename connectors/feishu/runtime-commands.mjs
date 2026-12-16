@@ -16,6 +16,8 @@ const trim = value => typeof value === 'string' ? value.trim() : '';
 const CONFIG_COMMANDS = new Set(['harness', 'model', 'effort', 'tier']);
 const CLAUDE_SHORTCUT_MODELS = Object.freeze({ claude: 'claude-opus-5-5', 'claude-x': 'claude-fable-5-2' });
 const HELP = [
+  '/compare 问题 — 在话题群新发一帖，另开 GPT、Claude、Gemini 三个独立话题。原帖自动汇总，可直接续聊。',
+  '/summary — 发起人在原帖汇总各话题后续讨论。',
   '/new — 私聊开启新对话；旧对话和已接任务保留。项目工作建议在对应群新开话题。',
   '任务命令可把正文写在同行：/inline [修饰参数] 正文、/thread [修饰参数] 正文、/quick 正文、/sota 正文、/claude 正文。',
   '/inline 和 /thread 的修饰参数：--harness <名称>、--model <模型 ID>、--effort <级别>。',

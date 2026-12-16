@@ -2671,6 +2671,9 @@ export async function createSession(folder, tool, name, extra = {}) {
     if (extra.forkedAt) session.forkedAt = extra.forkedAt;
     if (extra.forkContextMode === 'task_brief') session.forkContextMode = 'task_brief';
     if (extra.delegatedFromSessionId) session.delegatedFromSessionId = extra.delegatedFromSessionId;
+    if (extra.comparisonBranch && extra.comparisonBranch.sourceId === extra.delegatedFromSessionId) {
+      session.comparisonBranch = extra.comparisonBranch;
+    }
     if (Number.isInteger(extra.delegationDepth) && extra.delegationDepth > 0) session.delegationDepth = extra.delegationDepth;
     if (completionTargets.length > 0) session.completionTargets = completionTargets;
     if (hasRequestedActiveAgreements && requestedActiveAgreements.length > 0) {
@@ -3625,6 +3628,9 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
     session = await setSessionArchived(sessionId, false) || session;
   }
   options = applyQuickSessionRuntime(session, options);
+  if (session.comparisonBranch && options.feishuConnectorAuthenticated && !options.workPlanChild) {
+    options = { ...options, comparisonFollowup: session.comparisonBranch };
+  }
   if (options.requireIdle && requestRuntime.active(sessionId).length) throw Object.assign(new Error('Session is busy'), { code: 'SESSION_BUSY' });
   const savedImages = options.preSavedAttachments?.length ? options.preSavedAttachments : await saveAttachments(images, { sessionId });
   const priorRequest = options.requestId ? await requests.byRequest(sessionId, options.requestId) : null;

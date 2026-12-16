@@ -4,6 +4,7 @@ import { progressPolicyForRun } from '../lib/session-progress-policy.mjs';
 export function feishuAdmissionSession(session) {
   return {
     id: session.id, systemPrompt: session.systemPrompt || '',
+    ...(session.comparisonBranch ? { comparisonBranch: true } : {}),
     tool: session.feishuRuntimeSelection?.tool || session.tool,
     executionProfile: session.executionProfile, privateConversationStart: session.privateConversationStart,
   };

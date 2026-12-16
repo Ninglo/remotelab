@@ -36,10 +36,11 @@ export async function buildTurnContextHook(session = {}, { partTimings, sourceCo
     const start = performance.now();
     try { return await read(); } finally { if (partTimings) partTimings[key] = Math.round(performance.now() - start); }
   };
+  const independent = Boolean(session.comparisonBranch);
   const sections = await Promise.allSettled([
     timed('project', () => buildProjectMemoryPromptBlock(session, sourceContext)),
-    timed('groupRouting', () => buildGroupRoutingContext(session, sourceContext, { inputReplyContract: pilotInputReplyContract, messageRoutingPolicy })),
-    timed('directory', () => buildProjectWorkDirectoryPrompt(session, sourceContext)),
+    timed('groupRouting', () => independent ? '' : buildGroupRoutingContext(session, sourceContext, { inputReplyContract: pilotInputReplyContract, messageRoutingPolicy })),
+    timed('directory', () => independent ? '' : buildProjectWorkDirectoryPrompt(session, sourceContext)),
   ]);
   const [project, groupRouting, directory] = sections.map((result, index) => result.status === 'fulfilled'
     ? result.value : 'Context source unavailable: ' + JSON.stringify({ kind: ['project', 'group-routing', 'project-directory'][index], reason: result.reason.message }));
@@ -49,6 +50,7 @@ export async function buildTurnContextHook(session = {}, { partTimings, sourceCo
   const skillExtraction = await timed('skillTrial', () => buildSkillExtractionTrial({ personId, identityId, sourceContext,
     automated: experimentInput.automated }));
   const sectionsBeforeProject = [
+    independent ? '这是独立回答话题。仅根据本话题和允许使用的共同资料独立作答，不读取、检索或转发本次比较的其他对话或总结。首轮只给出自己的回答或方案，不执行外部写入，不另开话题。后续仅接续本话题，除非用户明确提供其他材料。' : '',
     buildLocalBridgePromptBlock(session),
     buildSessionAgreementsPromptBlock(session?.activeAgreements || []),
     buildFeishuLogPromptBlock(sourceContext),
@@ -59,10 +61,10 @@ export async function buildTurnContextHook(session = {}, { partTimings, sourceCo
     personalMemory.feedback,
   ];
   const [parallelWork, topicDiscovery, background, deliveryReview] = await Promise.all([
-    !experimentInput.automated ? timed('parallelWork', () => buildParallelWorkContext(session, sourceContext, { messageRoutingPolicy, parallelWorkPolicy })) : '',
-    timed('topicDiscovery', () => buildWebTopicDiscoveryPrompt(session, { sourceContext: experimentInput.baselineSourceContext || sourceContext,
+    !experimentInput.automated ? timed('parallelWork', () => independent ? '' : buildParallelWorkContext(session, sourceContext, { messageRoutingPolicy, parallelWorkPolicy })) : '',
+    timed('topicDiscovery', () => independent ? '' : buildWebTopicDiscoveryPrompt(session, { sourceContext: experimentInput.baselineSourceContext || sourceContext,
       automated: experimentInput.automated })),
-    timed('experimentBackground', () => experimentBackground(session, { ...experimentInput, sourceContext, requestId, personId, identityId, query })),
+    timed('experimentBackground', () => independent ? '' : experimentBackground(session, { ...experimentInput, sourceContext, requestId, personId, identityId, query })),
     timed('deliveryReview', () => deliveryReviewPrompt(session, sourceContext)),
   ]);
   const sectionsAfterProject = [topicDiscovery, background, deliveryReview];

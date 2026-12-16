@@ -1257,11 +1257,14 @@ async function submitRemoteLabRequest(runtime, summary, {
     : resolveFeishuMessageAttachments(runtime, effectiveSummary, { sessionId: session.id });
   const participationStatus = participationEnabled(runtime, effectiveSummary)
     ? await participationController(runtime).state(effectiveSummary) : null;
+  // A comparison uses only its own retained transcript. In particular, don't
+  // import a recent group window containing the other answers on a follow-up.
+  const independent = Boolean(effectiveSummary.feishuCompare || session.comparisonBranch);
   const [attachmentResolution, conversationContext, linkedProjectContext, groupAnnouncement] = await Promise.all([
     attachmentsPromise,
     // Select the recent activity/topic window. Preparation bounds group text
     // before delivery dedup; raw selected bodies remain in the source snapshot.
-    loadFeishuConversationContext(runtime, effectiveSummary, {
+    independent ? null : loadFeishuConversationContext(runtime, effectiveSummary, {
       ...(pilot ? { maxMessages: 80, timeoutMs: 2000 } : {}),
       includeMetadata: true, deferBudget: true,
       complete: ['p2p', 'private'].includes(effectiveSummary.chatType),
@@ -1272,11 +1275,11 @@ async function submitRemoteLabRequest(runtime, summary, {
         console.warn(`[feishu-connector] failed to load conversation context for ${effectiveSummary.messageId}: ${error?.message || error}`);
         return { messages: [], truncated: true, error: String(error?.message || error) };
       }),
-    loadLinkedFeishuProjectContext(runtime, effectiveSummary).catch((error) => {
+    independent ? null : loadLinkedFeishuProjectContext(runtime, effectiveSummary).catch((error) => {
       console.warn(`[feishu-connector] failed to load linked project context for ${effectiveSummary.messageId}: ${error?.message || error}`);
       return null;
     }),
-    pilot ? null : topicAnnouncementContext(runtime, effectiveSummary, session.id),
+    pilot || independent ? null : topicAnnouncementContext(runtime, effectiveSummary, session.id),
   ]);
   const messageSummary = {
     ...effectiveSummary,
@@ -1341,6 +1344,12 @@ async function submitRemoteLabRequest(runtime, summary, {
     ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
     ...(runtimeSelection.effort ? { effort: runtimeSelection.effort } : {}),
   };
+  if (effectiveSummary.feishuCompare) {
+    if (attachmentResolution.failures.length) {
+      throw Object.assign(new Error('附件没有完整取得，三方比较未启动。请检查附件后重新发起。'), { retryable: false });
+    }
+    payload.feishuCompare = effectiveSummary.feishuCompare;
+  }
   const demoContext = await demoWorkflowContext(runtime.config.demoCheckin, effectiveSummary);
   if (demoContext) payload.text = demoContext + '\n\n' + payload.text;
   if (effectiveSummary.participationOnce) {
@@ -2006,7 +2015,7 @@ function extractLocalCommand(summary, config) {
   let commandText = stripLeadingMentionTokens(rawText);
   if (summary.messageType === 'post' && commandText.trimStart().startsWith('[image]')) {
     const caption = stripLeadingMentionTokens(extractPostMessageText(parseMessageContent(summary.rawContent), { skipLeadingImages: true }));
-    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:claude(?:-x)?|agy-(?:us|h|c|n))(?=\s|$)/i.test(caption)) commandText = caption;
+    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:compare|claude(?:-x)?|agy-(?:us|h|c|n))(?=\s|$)/i.test(caption)) commandText = caption;
   }
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'
@@ -2337,6 +2346,42 @@ async function prepareFeishuMessage(runtime, summary, helpers) {
   return { summary, command };
 }
 
+// Freeze the same three shortcuts a person can already select individually.
+// Preparing with startThread never mutates a previously bound Session.
+async function prepareComparison(runtime, summary, action, command, helpers, authorizeSelection) {
+  if (runtime.config.accessPolicy?.mode === 'roles') return '此机器人不支持跨话题比较。';
+  if (summary.chatType !== 'group' || !isFeishuTopicChat(summary) || summary.proactivityEpoch
+      || summary.sender?.senderType !== 'user' || isFeishuDocumentCommentSummary(summary)) {
+    return '请在飞书话题群新建话题，发送 /compare 和问题。';
+  }
+  if (command.commands.length !== 1) return '/compare 和 /summary 请单独使用。';
+  if (action === 'summary') {
+    if (command.body || getSummaryFeishuResources(summary).length) return '请在原比较话题单独发送 /summary。';
+    if (!await findFeishuThreadSessionBinding(runtime, summary)) return '请在原比较话题发送 /summary。';
+    summary.messageText = summary.textPreview = '/summary';
+    summary.feishuCompare = { action };
+    return '';
+  }
+  if (!command.body.trim() || [summary.rootId, summary.parentId].some(id => id && id !== summary.messageId)) {
+    return '请在群里新建一个话题，首行写 /compare，后面跟上要独立回答的问题。';
+  }
+  let profiles = helpers.preparedRuntimeCommand?.comparisonProfiles;
+  if (!profiles) {
+    const request = helpers.requestRemoteLab || ((path, options) => requestRemoteLab(runtime, path, options));
+    const defaults = await (helpers.resolveFeishuRuntimeSelection || resolveFeishuRuntimeSelection)(runtime, summary);
+    const plans = await Promise.all(['sota', 'claude', 'agy-c'].map(name =>
+      prepareFeishuRuntimeCommandPlan(runtime, { ...summary, startThread: true }, [{ name }],
+        { request, resolveDefault: async () => defaults, taskMode: true })));
+    const failed = plans.find(p => p.error);
+    if (failed) return '本次比较未启动。' + failed.text;
+    profiles = plans.map(p => p.selection);
+    for (const profile of profiles) await authorizeSelection(profile.tool);
+    await helpers.saveRuntimeCommand?.({ comparisonProfiles: profiles });
+  }
+  summary.feishuCompare = { action, profiles };
+  return '';
+}
+
 async function processFeishuMessage(runtime, summary, command, helpers) {
   const authorizeSelection = async tool => {
     if (['codex', 'claude', 'pi', 'antigravity', 'personal-antigravity'].includes(tool)) return;
@@ -2404,6 +2449,13 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
   const commandNames = command?.commands?.map(entry => entry.name) || [];
   const taskCommand = commandNames.some(name => commandDefinition(name)?.task);
   const enqueue = helpers.queueFeishuReply || queueFeishuReply;
+  const comparison = commandNames.find(name => name === 'compare' || name === 'summary');
+  if (comparison) {
+    if (isFeishuBotSender(summary)) return { ignored: true, reason: 'bot_control_command' };
+    const error = await prepareComparison(runtime, summary, comparison, command, helpers, authorizeSelection);
+    if (error) return enqueue(runtime, summary, error);
+    command = null; // Prepared control packets never change the main Session's runtime.
+  }
   if (commandNames.includes('settings')) {
     if (commandNames.length !== 1 || command.body) return enqueue(runtime, summary, '请单独发送 /settings 或“我的设置”。');
     if (!runtime.personalSettings?.enabled(summary)) return enqueue(runtime, summary, '个人设置请在已开放的机器人私聊中打开。');
@@ -2532,7 +2584,7 @@ async function processFeishuMessage(runtime, summary, command, helpers) {
     void Promise.resolve().then(() => (helpers.addProcessingReaction || addProcessingReaction)(runtime, summary, 'Get'))
       .catch(error => console.warn(`[feishu-connector] failed to acknowledge document mention ${summary.messageId}: ${error?.message || error}`));
   }
-  if (groupSettings.jevReactions) startJevReaction(runtime, summary, receipt, helpers, controller);
+  if (groupSettings.jevReactions && !summary.feishuCompare) startJevReaction(runtime, summary, receipt, helpers, controller);
   if (runtime.personalSettings?.enabled(summary)) {
     try { await runtime.personalSettings.publish(summary, { automatic: true }); }
     catch (error) { console.warn(`[feishu-personal-settings] welcome: ${error.message}`); }

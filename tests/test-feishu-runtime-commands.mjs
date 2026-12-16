@@ -184,6 +184,30 @@ try {
       return { sessionId: 's1', runId: `run_log_${aiCalls}` };
     },
   };
+  {
+    const admitted = [];
+    const comparison = { ...helpers, submitRemoteLabRequest: async (_, msg) => {
+      admitted.push(msg);
+      return { sessionId: 's1', requestId: 'feishu:' + msg.messageId };
+    } };
+    const control = (messageText, extra = {}) => handleMessage(runtime, { ...summary,
+      chatMode: 'topic', messageText, ...extra }, 'test', comparison);
+    const before = structuredClone(session);
+    await control('/compare 同一个问题\n/claude 也保留这行');
+    assert.equal(admitted.length, 1, replies.at(-1));
+    assert.equal(admitted[0].messageText, '同一个问题\n/claude 也保留这行');
+    assert.deepEqual(admitted[0].feishuCompare.profiles.map(p => [p.tool, p.model]),
+      [['codex', 'frontier'], ['claude', 'claude-opus-5-5'], ['antigravity', 'gemini-4-carbon-high']]);
+    await control('/summary', { messageId: 'follow', rootId: 'm1' });
+    assert.deepEqual(admitted[1]?.feishuCompare, { action: 'summary' });
+    await control('/compare 新任务', { messageId: 'follow', rootId: 'm1' });
+    await control('/compare', { messageId: 'empty' });
+    await control('/compare 私聊', { chatType: 'p2p' });
+    await control('/summary 多余参数');
+    assert.equal(admitted.length, 2);
+    assert.deepEqual(session, before);
+    replies.length = 0;
+  }
   const personalEntries = [];
   runtime.personalSettings = { enabled: s => s.chatType === 'p2p', publish: async (s, opts) => personalEntries.push({ s, opts }) };
   for (const text of ['我的设置', '个人设置', '/settings', '使用说明', 'My settings', 'How to use']) {

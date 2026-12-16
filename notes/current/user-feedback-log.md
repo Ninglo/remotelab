@@ -1,5 +1,13 @@
 # Shared User Feedback Log
 
+### 2026-12-16 — Compare independently and keep all four conversations reachable
+
+A user manually posted one question three times to compare both phrasing and
+reasoning. They accepted four visible Feishu topics for a first version because
+they could move between a default synthesis and each original answer without
+opening a browser. Test returning to an earlier model after talking to another
+one, then updating the synthesis without losing newer replies.
+
 ### 2026-12-15 — Verify Antigravity binding after submitting the code
 
 A follow-up reported a generic failure after code submission. The installed
