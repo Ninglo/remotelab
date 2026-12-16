@@ -34,13 +34,21 @@ const settings = { realm: 'fixture', tenantKey: 'fixture-company', workbenchRegi
   feishuConfigPath: join(configDir, 'app.json') };
 await writeFile(join(configDir, 'site-login.json'), JSON.stringify(settings));
 await writeFile(settings.feishuConfigPath, JSON.stringify({ appId: 'fixture-app', appSecret: 'fixture-secret' }));
+const hold = join(root, 'hold');
 const tool = join(root, 'fixture-codex');
 await writeFile(tool, `#!/usr/bin/env node
 const text = ${JSON.stringify('<private>hidden control metadata</private>已收到测试问题。')};
 console.log(JSON.stringify({type:'thread.started',thread_id:'fixture-thread'}));
 console.log(JSON.stringify({type:'turn.started'}));
-console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
+if (require('node:fs').existsSync(${JSON.stringify(hold)}) && process.argv.includes('exec')) {
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'<progress>检查中</progress>',phase:'commentary'}}));
+  // End any background status helper on fixture cleanup, even after an assertion failure.
+  require('node:fs').watch(${JSON.stringify(hold)}, () => process.exit(0));
+  setTimeout(() => process.exit(1), 30000);
+} else {
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}));
 console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}));
+}
 `, { mode: 0o700 });
 await writeFile(join(configDir, 'tools.json'), JSON.stringify([{ id: 'fixture-codex', name: 'Fixture Codex', command: tool,
   runtimeFamily: 'codex-json' }]));
@@ -66,9 +74,11 @@ const siteLogin = createSiteLoginHandler({ identity, personFor });
 const workbench = createWorkbenchSiteLogin({ personFor });
 let dropFirstReceipt = true;
 const postedIds = [];
+const calls = [];
 const server = http.createServer(async (req, res) => {
   try {
     const { pathname } = new URL(req.url, 'http://localhost');
+    calls.push([req.method, pathname]);
     if (pathname === '/api/site-login/poll') now += 5000;
     if (await siteLogin(req, res, pathname) || await workbench(req, res, pathname)) return;
     if (req.method === 'POST' && pathname.endsWith('/messages')) {
@@ -118,9 +128,58 @@ try {
   assert.doesNotMatch(next.stderr, new RegExp(sessionId));
   const { session_token: token } = JSON.parse(await readFile(stateFile, 'utf8'));
   assert.equal((await fetch(`${base}/api/sessions/${sessionId}/responses/${requestId}`)).status, 401);
+  const before = calls.length;
+  const context = JSON.parse((await run('context', '测试问题')).stdout);
+  assert.deepEqual(calls.slice(before), [['GET', '/api/sessions/search'], ['GET', '/api/sessions/search']]);
+  assert.ok(context.hits.some(hit => hit.id === sessionId && hit.excerpt.includes('测试问题')), JSON.stringify(context));
+  assert.equal(typeof context.incomplete, 'boolean');
+  await assert.rejects(run('context', '--limit', '21', '无效'));
+  await assert.rejects(run('delegate', '--target', ' ', '无效'));
+  await assert.rejects(run('cancel', sessionId, requestId));
+  const askSession = JSON.parse(await readFile(stateFile, 'utf8')).session_id;
+  dropFirstReceipt = true;
+  const job = JSON.parse((await run('delegate', '--target', '测试工位', '仅查询状态，不启动设备')).stdout);
+  assert.notEqual(job.session_id, askSession);
+  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).session_id, askSession);
+  const ids = [job.session_id, job.request_id];
+  assert.deepEqual(postedIds.slice(-2), [job.request_id, job.request_id]);
+  assert.equal((await run('result', ...ids)).stdout, first.stdout);
+  assert.equal(JSON.parse((await run('status', ...ids)).stdout).state, 'ready');
+  const initialPosts = calls.filter(([method]) => method === 'POST').length;
+  assert.equal(JSON.parse((await run('cancel', ...ids)).stdout).state, 'ready');
+  await assert.rejects(run('cancel', sessionId, job.request_id));
+  assert.equal(calls.filter(([method]) => method === 'POST').length, initialPosts);
+  await writeFile(hold, '');
+  const task = JSON.parse((await run('delegate', '--target', '测试工位', '只查进度')).stdout);
+  assert.notEqual(task.session_id, job.session_id);
+  const active = [task.session_id, task.request_id];
+  await assert.rejects(run('result', ...active, '--timeout', '1'), /本地等待已到时/);
+  const current = JSON.parse((await run('status', ...active)).stdout);
+  assert.equal(current.state, 'running');
+  assert.equal(current.progress, '检查中');
+  const events = await (await fetch(`${base}/api/sessions/${task.session_id}/events`, {
+    headers: { Cookie: `session_token=${token}` },
+  })).json();
+  const input = events.events.find(event => event.role === 'user');
+  assert.match(input.content, /测试工位/);
+  assert.match(input.content, /只查进度/);
+  const queuedId = 'index-delegate-' + '7'.repeat(32);
+  const queued = await fetch(`${base}/api/sessions/${task.session_id}/messages`, {
+    method: 'POST', headers: { Cookie: `session_token=${token}`, Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: queuedId, text: 'queued fixture' }),
+  });
+  assert.equal((await queued.json()).queued, true);
+  assert.equal(JSON.parse((await run('cancel', task.session_id, queuedId)).stdout).state, 'cancelled');
+  assert.equal(JSON.parse((await run('status', ...active)).stdout).state, 'running');
+  const stopping = JSON.parse((await run('cancel', ...active)).stdout);
+  assert.ok(stopping.cancelRequested, JSON.stringify(stopping));
+  await assert.rejects(run('result', ...active, '--timeout', '10'), /已取消/);
+  assert.equal(JSON.parse((await run('cancel', ...active)).stdout).state, 'cancelled');
+  assert.equal(calls.filter(([method, path]) => method === 'POST' && /^\/api\/runs\/run_[a-f0-9]+\/cancel$/.test(path)).length, 1);
+  assert.ok(!calls.some(([, path]) => /^\/api\/sessions\/.+\/cancel$/.test(path)));
   await run('logout');
   assert.equal((await fetch(`${base}/api/auth/me`, { headers: { Cookie: `session_token=${token}` } })).status, 401);
-  console.log('Index CLI PASS: real login and Session APIs, request replay, final text, follow-up, new conversation, logout');
+  console.log('Index CLI PASS: real login and Session APIs, request replay, GET search, separate delegation, visible progress, exact cancellation, result, logout');
 } finally {
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));

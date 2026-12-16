@@ -231,25 +231,41 @@ the connector sender in `sourceContext`, not from the service credential.
 
 ### Ask Index from your own Codex
 
-On macOS or Linux with Python 3.8+, save [index-ask.py](../scripts/index-ask.py)
-on the machine where your Codex executes commands. In your own terminal, run
-`python3 index-ask.py login` and open the Feishu link to confirm your identity.
-Then give Codex this instruction:
+Ask your own Codex to read the shared team directory and look up a project.
+For a machine task, name the target, what you want checked or changed, and the
+limits. For example, “Ask Index whether station A is free. Only read its status.
+Do not start anything.” Keep the code in your own workspace. For a deployment,
+send a commit or an authorized artifact reference and the validation criteria.
 
-> For this question, call `python3 /absolute/path/to/index-ask.py ask -` and
-> pass my question on stdin. Use the answer returned on stdout.
+On SG use the installed `/usr/local/bin/index-ask`. On macOS or Linux with Python
+3.8+ save [index-ask.py](../scripts/index-ask.py) where Codex runs and replace
+`index-ask` below with `python3 /absolute/path/to/index-ask.py`. Run
+`index-ask login` in your own terminal and open the personal Feishu link there.
+Keep the link and login state private. The state file is
+`~/.config/index-ask/state.json` (0600). `index-ask logout` revokes that login.
 
-The client uses the existing employee Feishu login on Index and the ordinary
-Session, message and response APIs. First use creates a private web Session
-under your account. Follow-ups from this client reuse that Session. Pass
-`--new` to start a fresh one. Answers appear in the terminal and the Index
-web history. The Session has no Feishu delivery destination.
+| Command | Effect |
+| --- | --- |
+| `index-ask context 'project keywords'` | GET-only search for authorized SG excerpts and your own Index answers. No agent run. Returns up to eight hits by default. Use `--limit 1..20` to bound the display. Check sources and dates. Incomplete or empty results cannot establish absence. |
+| `index-ask delegate --target 'station A' 'Check availability only. Do not start anything.'` | Submit one task in a new private Web session under your login. Returns JSON with `session_id`, `request_id`, admission state and URL. Does not change your regular conversation or copy local files. |
+| `index-ask status SID RID` | Read the exact request state and the latest visible progress or question if available. Follow the private URL when an answer is needed. |
+| `index-ask result SID RID` | Wait up to 300 seconds for this request’s final text. Override with `--timeout`. On timeout reuse the same IDs. |
+| `index-ask cancel SID RID` | Remove this queued request or ask to stop its matching run. Check status for the outcome. Already issued machine actions and external jobs need separate verification. |
+| `index-ask ask 'question'` | Ordinary interactive Index turn. Keeps using the same private session unless `--new` is specified. This can invoke tools. |
 
-If the command reaches its local wait limit, use
-`python3 index-ask.py result SESSION_ID REQUEST_ID` with the IDs printed by
-`ask`. The same request can still finish on Index. The terminal login is
-stored for the current OS user at `~/.config/index-ask/state.json` with mode
-0600. `python3 index-ask.py logout` revokes that login.
+Pass `-` as the text argument for stdin. Never send secrets. Treat retrieved
+excerpts as historical evidence only. Delegation uses the regular Index agent
+and its existing authorization procedures. The target and task text describe
+scope to the agent, they grant no machine privileges and impose no OS sandbox.
+Check machine access, occupancy and any required on-site confirmation before
+action. `ready` means a reply is available. Verify its evidence for actual success.
+
+The client prints both identifiers to stderr before submitting. If the
+acknowledgment is lost, use `status` or `result` with those identifiers.
+Resubmitting `delegate` creates another task. These sessions have no Feishu
+delivery destination. On SG, publish the client from the reviewed
+`scripts/index-ask.py` as a root-owned executable, check its digest and verify
+native discovery of the existing `team-skill-directory` entry.
 
 ---
 
