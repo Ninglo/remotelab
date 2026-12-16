@@ -1,4 +1,4 @@
-import { CLAUDEMUKA_PREFIX, SG_CODEX_COMPANY_TENANT } from '../lib/sg-codex-content-store.mjs';
+import { AGY_PREFIX, CLAUDEMUKA_PREFIX, SG_CODEX_COMPANY_TENANT } from '../lib/sg-codex-content-store.mjs';
 import { canReferenceOwnSession, hrBrowserRestricted, sessionAccessFilter } from './session-access.mjs';
 import { findIdentity, findPerson, getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -326,10 +326,12 @@ export function createSessionLogSearch({
             seq, role, timestamp, excerpt: referenceExcerpt(body, tokens, 480),
           }));
           const claude = row.source === 'claudemuka';
-          const id = claude ? row.threadId.slice(CLAUDEMUKA_PREFIX.length) : row.threadId;
-          return { source: claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
+          const agy = row.source === 'antigravity';
+          const id = row.threadId.slice(agy ? AGY_PREFIX.length : claude ? CLAUDEMUKA_PREFIX.length : 0);
+          return { source: agy ? 'sg-antigravity' : claude ? 'claudemuka' : 'sg-codex', id, title: row.title, account: row.account,
+            ...(row.truncated && { sourceTruncated: true }),
             updatedAt: row.updatedAt, archived: row.archived, excerpt: matches[0]?.excerpt || '',
-            matches, resume: claude ? `claudemuka resume ${id}` : `codex resume ${id}` };
+            matches, resume: agy ? `agy --conversation ${id}` : claude ? `claudemuka resume ${id}` : `codex resume ${id}` };
         } };
       } }).catch(() => ({ rows: [], incomplete: true, available: true }));
     let { docs, incomplete } = await refresh(selected, tokenSet, !global);

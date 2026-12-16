@@ -10,7 +10,7 @@ import { writeDurableJson } from '../lib/durable-records.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
 import {
-  boundSgAccount, CLAUDEMUKA_PREFIX, digest, isClaudemukaThread, MAX_ROLLOUT_BYTES, ordinarySgAccount,
+  AGY_PREFIX, boundSgAccount, CLAUDEMUKA_PREFIX, digest, isAgyThread, isClaudemukaThread, sgThreadSource, MAX_ROLLOUT_BYTES, ordinarySgAccount,
   privateContentDirectory, readSgContentSnapshot, readContentState, readSgCodexBindings,
   SG_CODEX_BINDINGS_FILE, SG_CODEX_CONTENT_DIR, SG_CODEX_PROJECTION_VERSION, validSgThreadId,
 } from '../lib/sg-codex-content-store.mjs';
@@ -22,7 +22,7 @@ const emptyState = () => ({ schema: 1, accounts: {}, files: {} });
 const snapshotFile = (root, account, id) => join(root, account, `${id}.json`);
 const iso = timestamp => Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toISOString() : '';
 const reportFor = account => ({ account, threads: 0, parsed: 0, skipped: 0, indexed: 0, excluded: 0,
-  sources: { codex: 0, claudemuka: 0 }, gaps: [], bytesSource: 0, bytesText: 0, bytesParsed: 0, bytesStored: 0 });
+  sources: { codex: 0, claudemuka: 0, antigravity: 0 }, agyIndexed: 0, agyTruncated: 0, gaps: [], bytesSource: 0, bytesText: 0, bytesParsed: 0, bytesStored: 0 });
 const snapshotStamp = info => `${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`;
 
 async function systemSource(account, binding, home) {
@@ -48,6 +48,10 @@ function checkedCandidate(frame, home, claudemukaOnly) {
   const safePath = claude ? parts.length === 5 && parts[0] === '.claudemuka' && parts[1] === 'sessions'
     && parts[2] === 'projects' && /^[A-Za-z0-9_.-]+$/.test(parts[3])
     && parts[4] === frame.threadId.slice(CLAUDEMUKA_PREFIX.length) + '.jsonl'
+    : isAgyThread(frame.threadId) ? !claudemukaOnly && parts.length === 7 && parts[0] === '.gemini'
+      && ['antigravity', 'antigravity-cli', 'antigravity-hub'].includes(parts[1]) && parts[2] === 'brain'
+      && parts[3] === frame.threadId.slice(AGY_PREFIX.length)
+      && parts.slice(4).join('/') === '.system_generated/logs/transcript.jsonl'
     : !claudemukaOnly && parts.length >= 3 && ['.codex', '.codex-sg'].includes(parts[0])
       && ['sessions', 'archived_sessions'].includes(parts[1]);
   if (canonical !== frame.path || !isAbsolute(canonical) || !safePath) throw new Error('UNSAFE_ROLLOUT_PATH');
@@ -75,9 +79,9 @@ function merge(frame, result, base, account, prior) {
   const title = [...stripHiddenBlocks(candidateTitle)].slice(0, 240).join('') || '未命名会话';
   const cwd = result.metadata.cwd ?? base?.cwd ?? '';
   const latest = [iso(result.metadata.timestamp), base ? prior.latest : ''].sort().at(-1);
-  const row = { schema: 1, source: isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex', account, threadId: frame.threadId, title, cwd,
+  const row = { schema: 1, source: sgThreadSource(frame.threadId), account, threadId: frame.threadId, title, cwd,
     updatedAt: latest || new Date(frame.mtimeMs).toISOString(), archived: frame.archived,
-    complete: result.complete, segments };
+    complete: result.complete && !result.truncated, ...(result.truncated && { truncated: true }), segments };
   return { row, bytesText, latest, explicitTitle: Boolean(explicitTitle) };
 }
 
@@ -108,7 +112,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         if (seen.has(frame.threadId)) throw new Error('DUPLICATE_SOURCE_THREAD');
         seen.add(frame.threadId);
         observed++;
-        report.sources[isClaudemukaThread(frame.threadId) ? 'claudemuka' : 'codex']++;
+        report.sources[sgThreadSource(frame.threadId)]++;
         report.bytesSource += frame.size;
         const titleHash = digest(frame.indexTitle);
         let prior = previous.files[frame.path];
@@ -123,7 +127,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
           ? await storedSnapshot(root, account, frame, prior) : null;
         pending = { frame, prior, base, titleHash, skip };
         await send(skip ? { skip: true } : { prior: base ? {
-          inode: prior.inode, prefixHash: prior.prefixHash, bytesConsumed: prior.bytesConsumed, seenMeta: prior.seenMeta,
+          inode: prior.inode, prefixHash: prior.prefixHash, bytesConsumed: prior.bytesConsumed, seenMeta: prior.seenMeta, truncated: prior.truncated,
         } : null });
       } else if (frame.kind === 'end' && !pending && seenScan && observed === report.threads) {
         ended = true;
@@ -163,7 +167,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
             Object.assign(entry, { bytesConsumed: frame.bytesConsumed, prefixHash: frame.prefixHash,
               resumable: frame.resumable, seenMeta: frame.seenMeta, snapshotStamp: persisted, recordHash,
               bytesText, bytesStored: Buffer.byteLength(serialized), latest, explicitTitle });
-            if (!row.complete) entry.gap = 'pending-partial-line';
+            if (row.truncated) entry.truncated = true;
+            if (!frame.complete) entry.gap = 'pending-partial-line';
             report.parsed++;
           } else if (projection) {
             entry.restricted = true;
@@ -174,6 +179,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         if (entry.recordHash) {
           records[source.threadId] = entry.recordHash;
           report.indexed++;
+          if (isAgyThread(source.threadId)) report.agyIndexed++;
+          if (entry.truncated) report.agyTruncated++;
           report.bytesText += entry.bytesText;
           report.bytesStored += entry.bytesStored;
         }

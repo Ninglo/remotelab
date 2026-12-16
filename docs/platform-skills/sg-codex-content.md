@@ -1,10 +1,12 @@
-# SG Codex 与 claudemuka 正文同步与检索
+# SG Codex、claudemuka 与反重力正文同步与检索
 
 > 在 SG 的 Index 实例按指定 Git 版本上线正文同步。用生产同步任务的账号与挂载视图 做只读覆盖审计，按预计产物核对数据盘空间。空间足够时先回填到私有目录，再切换正文快照、更新同步任务并发布 Index。用非原作者的公司成员、登记群及拒绝用例验收。
 
 ## Index 能看到什么
 
 - 正文来自已绑定 Index 身份的普通 SG 账号，包含新旧会话。Codex 读取 `~/.codex` 和 `~/.codex-sg` 下的 `sessions`、`archived_sessions`。Claude 读取 `~/.claudemuka/sessions/projects` 下的主会话 JSONL。辅助进程以源账号 UID 读取，跳过符号链接、硬链接及非本人文件。重复线程取最新原始文件。Codex 同时间优先归档和明文。
+- 反重力（Antigravity）读取 `~/.gemini/{antigravity,antigravity-cli,antigravity-hub}/brain/<UUID>/.system_generated/logs/transcript.jsonl`。跨目录同一 UUID 只收一次。只取用户明确输入和助手的可见回复，去掉编辑器附加信息，跳过无用户提问的子任务。只核对 `conversations/` 下的文件名以发现缺失的日志，不读二进制库。Index 自己的运行记录沿用原权限。
+- 反重力日志有时只保存长文本的前半段。命中有截短标记的会话时会返回 `sourceTruncated=true`。同步回执中 `sources.antigravity`、`agyIndexed` 和 `agyTruncated` 分别是发现、可检索和源端截短的会话数。已有会话库却缺少明文记录时检查 `agy-missing-transcript`。
 - 正文只取 user 和 assistant 消息的文字。排除工具调用与输出、附件、内部事件、配置目录、凭据文件和识别为凭据的文字。Codex 标题按线程索引、会话元数据、首条用户消息的顺序取得。快照写入 `$REMOTELAB_CONFIG_DIR/sg-codex-content`，目录权限为 0700，文件权限为 0600。
 - 排除服务账号和 HR 工作目录。已授权来源的标题、路径和消息正文不再按业务词表筛选。升级前复核来源绑定、公司共享范围与群登记。新同步程序会按投影版本重新核对旧索引，首次运行需预留完整解析和落盘空间。
 - 单文件落盘和解压大小上限均为 512 MiB，单行 32 MiB，单线程抽取文本 16 MiB。追加时校验已消费前缀的 SHA-256，压缩文件变化时重新读取。活跃会话尾行尚未写全时保留已完成的行并报缺口。
@@ -15,7 +17,11 @@ Index 设置 `REMOTELAB_SG_CODEX_COMPANY_TENANT` 后启用 SG 默认共享。登
 
 来自飞书群或话题的查询用 `scope=group`。系统核对已受理请求、`group-routing-pilot.json` 中登记的 Bot 路由／租户／群，以及飞书返回的当前 `external: false` 群属性。外部、未登记或无法确认属性的群没有 SG 结果。没有可核验来源的服务查询也没有 SG 结果。在 SG 默认共享模式下，`threadShares` 可留作兼容字段，不参与这项授权。个人上下文和旧标题目录保留各自的本人访问规则。未启用默认共享的实例继续使用原来的正文访问规则。
 
-结果带来源、账号、线程 ID、更新时间和命中文字。`claudemuka` 来源给出 `claudemuka resume <UUID>`，`sg-codex` 来源给出 `codex resume <UUID>`。续聊仍由原 SG 账号在原目录进行。旧标题目录的规则见 [Session Catalog](../session-catalog.md)。
+结果带来源、账号、线程 ID、更新时间和命中文字。反重力标记为 `sg-antigravity`，本人可用 `agy --conversation <UUID>` 接续。`claudemuka` 来源给出 `claudemuka resume <UUID>`，`sg-codex` 来源给出 `codex resume <UUID>`。续聊仍由原 SG 账号在原目录进行。旧标题目录的规则见 [Session Catalog](../session-catalog.md)。
+
+## 反重力的共享 Skill
+
+SG 已绑定的研发账号在开通时可用 `node scripts/sg-codex-directory/seed-antigravity.mjs --account NAME` 检查入口，指定 `--apply` 补缺，批量检查用 `--all`。以目标 UID 在 `~/.gemini/config/skills/team-skill-directory/SKILL.md` 创建指向 `/etc/codex/skills/team-skill-directory/SKILL.md` 的链接，保留已有个人文件。同步任务本身只读源账号。新对话可发现共享入口，首次使用由本人在自己的终端执行 `index-ask login`。用 `index-ask context` 查知识，明确交办后才用 `index-ask delegate`。
 
 ## 部署与验收
 

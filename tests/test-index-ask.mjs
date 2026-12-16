@@ -139,13 +139,16 @@ class Client:
     def request(self, path, timeout):
         if 'personal-context' in path:
             return {'sessions':[{'id':'own','matches':[{'excerpt':'personal'}]}],'incomplete':False}
-        return {'sessions':[{'source':'sg-codex','id':'sg','matches':[{'excerpt':'sg'}]}],
+        return {'sessions':[{'source':'sg-codex','id':'sg','matches':[{'excerpt':'sg'}]},
+                            {'source':'sg-antigravity','id':'ag','sourceTruncated':True,'matches':[{'excerpt':'agy'}]}],
                 'teamKnowledge':{'hits':[{'id':'knowledge-sample','source':'data-team','day':'2025-01-01','excerpt':'summary'}],
                                  'through':'2025-01-01','stale':True,'truncated':False}, 'incomplete':True}
 output=lookup(Client(),'topic',3)
 assert [h['source'] for h in output['hits']]==['data-team','sg-codex','index']
 assert output['hits'][0]['excerpt']=='summary' and output['teamKnowledge']['stale'] and output['incomplete']
 assert lookup(Client(),'topic',1)['truncated']
+agy=lookup(Client(),'topic',4)['hits'][-1]
+assert agy['source']=='sg-antigravity' and agy['sourceTruncated'] and agy['excerpt']=='agy'
 `,script]);
   await assert.rejects(run('context', '--limit', '21', '无效'));
   await assert.rejects(run('delegate', '--target', ' ', '无效'));

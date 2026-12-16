@@ -223,7 +223,7 @@ Employee SSH Codex memory: [authenticated account and file evidence](monitoring.
 
 - [会话元数据目录](session-catalog.md)：按记录访问、离线切换和保留最新数据的回退。
 - [会话访问与列表缓存](session-access.md)：保留本人登录身份；Cookie、Bearer 与缓存列表按当前 HR 策略执行，权限变化后立即重算。
-- [SG 对话与团队经验检索](platform-skills/sg-codex-content.md) 说明 Index 的正文同步、共享范围、覆盖审计及 `index-ask context` 的数据时效。
+- [SG 对话与团队经验检索](platform-skills/sg-codex-content.md) 说明 SG 上 Codex、claudemuka 和反重力的正文同步、共享范围、覆盖审计、反重力共享 Skill 安装以及 `index-ask context` 返回的截短标记和数据时效。
 
 [Employee site login](employee-site-login.md) shares Feishu login across managed static pages, previews and research pages on the same instance domain. New sites record their creator and reserve administrators without introducing role management.
 

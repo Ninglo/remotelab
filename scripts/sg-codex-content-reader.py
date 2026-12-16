@@ -1,4 +1,4 @@
-"""Private Codex source adapter. Only the collecting parent receives frames."""
+"""Private SG conversation source adapter. Only the collecting parent receives frames."""
 import hashlib
 import json
 import os
@@ -237,8 +237,87 @@ def string(value):
     return value if isinstance(value, str) else ''
 
 
+def agy_inventory(home, uid):
+    # The same ID may move between CLI and desktop. Only read the transcript,
+    # never the binary conversations store, attachments or auxiliary files.
+    picked, gaps, saved = {}, set(), set()
+    for product in ('antigravity', 'antigravity-cli', 'antigravity-hub'):
+        root = ('.gemini', product)
+        try:
+            with beneath(home, (*root, 'conversations'), DIR, uid) as db:
+                for name in os.listdir(db):
+                    match = re.fullmatch('(' + UUID + r')\.(?:db|pb)', name)
+                    if match:
+                        saved.add(match[1])
+        except FileNotFoundError:
+            pass
+        except (OSError, Gap):
+            gaps.add('agy-inventory-unavailable')
+        try:
+            prefix = (*root, 'brain')
+            with beneath(home, prefix, DIR, uid) as brain:
+                for native in sorted(os.listdir(brain)):
+                    if not re.fullmatch(UUID, native):
+                        continue
+                    tail = (native, '.system_generated', 'logs', 'transcript.jsonl')
+                    try:
+                        with beneath(brain, tail, FILE, uid) as transcript:
+                            stamp = file_stamp(os.fstat(transcript))
+                            if native not in picked or picked[native]['mtimeMs'] < stamp['mtimeMs']:
+                                picked[native] = dict(path=(*prefix, *tail), threadId='agy:' + native,
+                                                      archived=False, indexTitle='', **stamp)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, Gap):
+                        gaps.add('agy-transcript-unavailable')
+        except FileNotFoundError:
+            pass
+        except (OSError, Gap):
+            gaps.add('agy-brain-unavailable')
+    if saved.difference(picked):
+        gaps.add('agy-missing-transcript')
+    return list(picked.values()), sorted(gaps)
+
+
+AGY_SECRET = re.compile(
+    r'(?im)(?:\b(?:set[-_ ]?cookie|cookie|refresh[-_ ]?token|id[-_ ]?token|oauth[-_ ]?token'
+    r'|session[-_ ]?(?:cookie|token|id))["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27;,]{4,}'
+    r'|\b(?:AIza[a-z0-9_-]{35}|ya29\.[a-z0-9._-]{12,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}))')
+
+
+def agy_message(row):
+    text = string(row.get('content')).strip()
+    if not text or row.get('status', 'DONE') != 'DONE' or row.get('tool_calls'):
+        return '', ''
+    if row.get('source') == 'USER_EXPLICIT' and row.get('type') == 'USER_INPUT':
+        role = 'user'
+        # Explicit inputs contain a separate IDE metadata envelope with private
+        # paths and environment. Never fall back to it on partial/malformed tags.
+        if '<USER_REQUEST>' in text or '</USER_REQUEST>' in text:
+            if not text.startswith('<USER_REQUEST>') or text.count('<USER_REQUEST>') != 1 or text.count('</USER_REQUEST>') != 1:
+                return '', ''
+            text = text[len('<USER_REQUEST>'):text.index('</USER_REQUEST>')].strip()
+        if '<ADDITIONAL_METADATA>' in text or CODEX_SYNTHETIC.search(text):
+            return '', ''
+    elif row.get('source') == 'MODEL' and row.get('type') == 'PLANNER_RESPONSE':
+        role = 'assistant'
+    else:
+        return '', ''
+    # Closed private sections are stripped by the common projector. Reject
+    # unbalanced or nested markup (including truncation inside a hidden span).
+    active = ''
+    for tag in re.finditer(r'<(/?)(private|hide)\b[^>]*>', text, re.I):
+        name = tag[2].lower()
+        if tag[0].lower() != '<' + tag[1] + name + '>' or active != (name if tag[1] else ''):
+            return '', ''
+        active = '' if tag[1] else name
+    if active or CREDENTIAL.search(text) or AGY_SECRET.search(text):
+        return '', ''
+    return role, text
+
+
 def protected_cwd(cwd):
-    path = os.path.normpath(cwd)
+    path = os.path.normpath('/' + cwd.lstrip('/')) if cwd.startswith('/') else os.path.normpath(cwd)
     return any(path == root or path.startswith(root + '/') for root in ('/home/hr', '/data/home/hr'))
 
 
@@ -256,6 +335,8 @@ def record_lines(source, candidate, prior, limit, compressed):
     complete, segments, text_bytes = True, [], 0
     metadata, latest, terminated = {}, '', True
     end = limit if compressed else candidate['size']
+    agy = candidate['threadId'].startswith('agy:')
+    truncated = bool(agy and append and prior.get('truncated'))
     claude = candidate['threadId'].startswith('claudemuka:')
     native_id = candidate['threadId'].removeprefix('claudemuka:')
     while offset < end:
@@ -285,7 +366,21 @@ def record_lines(source, candidate, prior, limit, compressed):
         if not isinstance(row, dict):
             raise Gap('invalid-rollout-line')
         timestamp = string(row.get('timestamp'))
-        if claude:
+        if agy:
+            timestamp = string(row.get('created_at'))
+            if protected_cwd(string(row.get('cwd'))) or re.search(r'/(?:data/)?home/hr(?:/|\b)', string(row.get('content'))):
+                raise Restricted()
+            role, text = agy_message(row)
+            fields = row.get('truncated_fields') or []
+            if not isinstance(fields, list):
+                raise Gap('invalid-message')
+            if row.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE') and 'content' in fields:
+                truncated = True
+            if role == 'user' and text:
+                seen_meta = True
+            if not seen_meta:
+                continue
+        elif claude:
             cwd = string(row.get('cwd'))
             if protected_cwd(cwd):
                 raise Restricted()
@@ -324,7 +419,7 @@ def record_lines(source, candidate, prior, limit, compressed):
             segments.append(dict(role=role, timestamp=timestamp, text=text))
     if compressed and offset == end and source.read(1):
         raise Gap('rollout-too-large')
-    return dict(append=append, complete=complete, segments=segments, metadata=dict(metadata, timestamp=latest),
+    return dict(append=append, complete=complete, truncated=truncated, segments=segments, metadata=dict(metadata, timestamp=latest),
                 bytesConsumed=offset, prefixHash=digest.hexdigest(), bytesParsed=offset-start,
                 resumable=not compressed and terminated, seenMeta=seen_meta)
 
@@ -351,8 +446,9 @@ def collect(home, home_path, uid, limit, claudemuka_only=False):
     candidates, gaps = claude_inventory(home, uid)
     if not claudemuka_only:
         codex, codex_gaps = codex_inventory(home, uid, limit)
-        candidates += codex
-        gaps = sorted(set(gaps + codex_gaps))
+        agy, agy_gaps = agy_inventory(home, uid)
+        candidates += codex + agy
+        gaps = sorted(set(gaps + codex_gaps + agy_gaps))
     emit('scan', threads=len(candidates), gaps=gaps)
     for candidate in candidates:
         absolute = str(home_path.joinpath(*candidate['path']))

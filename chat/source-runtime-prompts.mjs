@@ -21,11 +21,11 @@ function buildFeishuRuntimePrompt(session) {
   const automaticCommentReply = documentComment && session?.sourceContext?.documentBinding === true
     && session.sourceContext.documentReplyMode === 'comment';
   const sgPrivateScope = SG_CODEX_COMPANY_TENANT
-    ? 'Results cover this private chat and shared Claude/Codex text from bound SG accounts.' + TEAM_SEARCH
-    : 'Results cover this Bot/private chat and the owner\'s SG Codex and claudemuka history.';
+    ? 'Results cover this private chat and shared Claude/Codex/Antigravity text from bound SG accounts.' + TEAM_SEARCH
+    : 'Results cover this Bot/private chat and the owner\'s SG Codex, claudemuka and Antigravity history.';
   const sgGroupScope = SG_CODEX_COMPANY_TENANT
-    ? 'Registered internal Feishu groups and topics can search shared Claude/Codex text from bound SG accounts.' + TEAM_SEARCH
-    : 'SG Codex and claudemuka results in registered groups are limited to threads shared with this group.';
+    ? 'Registered internal Feishu groups and topics can search shared Claude/Codex/Antigravity text from bound SG accounts.' + TEAM_SEARCH
+    : 'SG Codex, claudemuka and Antigravity results in registered groups are limited to threads shared with this group.';
   return [
     `You are interacting through a ${sourceName} bot powered by RemoteLab on the user's own machine.`,
     'Match the user\'s language when practical.',

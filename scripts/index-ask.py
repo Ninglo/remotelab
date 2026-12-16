@@ -169,7 +169,7 @@ def search_context(client, query, limit):
     # Only the caller's existing Web search. Do not submit turns or follow links from a hit.
     path = "/api/sessions/search?q=" + quote(query, safe="")
     data = client.request(path, timeout=60)
-    shared = [row for row in data["sessions"] if row.get("source") in {"sg-codex", "claudemuka"}]
+    shared = [row for row in data["sessions"] if row.get("source") in {"sg-codex", "claudemuka", "sg-antigravity"}]
     # Global search only returns titles for Index sessions. Request final excerpts
     # under the narrower personal scope, never the full event log.
     own = client.request(path + "&scope=personal-context", timeout=60)
@@ -184,6 +184,7 @@ def search_context(client, query, limit):
         hits.append({"source": row.get("source", "index"), "id": row["id"],
                      "title": row.get("title", "")[:240], "role": match.get("role"),
                      "seq": match.get("seq"),
+                     **({"sourceTruncated": True} if row.get("sourceTruncated") else {}),
                      "time": match.get("timestamp") or row.get("updatedAt") or row.get("day"),
                      "excerpt": (match.get("excerpt") or row.get("excerpt") or "")[:800]})
     result = {"hits": hits, "incomplete": bool(data["incomplete"] or own["incomplete"]),

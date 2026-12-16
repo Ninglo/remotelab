@@ -4,7 +4,7 @@ import { getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { routingPilotCardScope } from '../lib/group-routing-pilot.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import {
-  boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readPrivateContentFile, readSgCodexBindings,
+  boundSgAccount, CODEX_THREAD_ID, readSgContentSnapshot, readContentState, readPrivateContentFile, readSgCodexBindings,
   SG_CODEX_COMPANY_TENANT, SG_CODEX_CONTENT_DIR, SG_CODEX_PROJECTION_VERSION,
 } from '../lib/sg-codex-content-store.mjs';
 import { hrBrowserRestricted, isSessionAdministrator } from './session-access.mjs';
@@ -90,7 +90,7 @@ export function createSgCodexContentSearch({
         && isSessionAdministrator(principal, getAuthReadSnapshot());
       const allAccounts = companySharing && !ownerOnly;
       const canReference = (binding, id) => allAccounts || (group ? sharedThread(binding, id, group)
-        : isOwner(binding) || (canReadCodex && !isClaudemukaThread(id)));
+        : isOwner(binding) || (canReadCodex && CODEX_THREAD_ID.test(id)));
       const jobs = [];
       for (const account of Object.keys(accounts)) {
         const binding = boundSgAccount(account, accounts);

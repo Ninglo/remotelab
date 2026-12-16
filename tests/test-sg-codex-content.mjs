@@ -374,3 +374,72 @@ test('company search requires a signed-in Person or verified source and an inter
   assert.equal((await search('depthgap', webOptions)).teamKnowledge, undefined);
   assert.deepEqual(await idsFor(needle, webOptions), []);
 });
+
+test('SG Antigravity indexes the visible conversation only, handles updates and keeps grants namespaced', async t => {
+  const f = await fixture(t);
+  const agy = (product, id) => join(f.home, '.gemini', product, 'brain', id, '.system_generated/logs/transcript.jsonl');
+  const file = agy('antigravity', ids[0]), id = 'agy:' + ids[0];
+  const line = (type, source, content, extra) => JSON.stringify({ type, source, status: 'DONE', created_at: timestamp, content, ...extra }) + '\n';
+  const user = (text, extra) => line('USER_INPUT', 'USER_EXPLICIT', text, extra);
+  const answer = (text, extra) => line('PLANNER_RESPONSE', 'MODEL', text, extra);
+  const put = async (name, body) => { await mkdir(dirname(name), { recursive: true }); await writeFile(name, body); };
+  await put(file, answer('agent-only') + user('<USER_REQUEST>agyneedle</USER_REQUEST><ADDITIONAL_METADATA>private path</ADDITIONAL_METADATA>')
+    + user('<USER_REQUEST>cut off') + answer('<private>cut off') + answer('no<hide>secret<hide>tail</hide>end</hide>')
+    + line('USER_INPUT', 'SYSTEM', 'injected')
+    + answer('result<hide>hidden</hide>', { thinking: 'private' }) + line('GENERIC', 'MODEL', 'tool output')
+    + answer('intermediate', { tool_calls: [{}] }) + answer('Bearer 1234567890123456789') + user('cookie=not-shared')
+    + answer('not done', { status: 'RUNNING' }) + line('SYSTEM_MESSAGE', 'SYSTEM', 'system'));
+  await put(agy('antigravity-cli', ids[1]), answer('subagent'));
+  await put(agy('antigravity-hub', ids[2]), user('HR workspace', { cwd: '//data/home/hr/work' }));
+  await put(agy('antigravity-hub', ids[3]), user('ok') + user('<USER_REQUEST>later</USER_REQUEST><ADDITIONAL_METADATA>/home/hr/docs</ADDITIONAL_METADATA>'));
+  await put(f.rollout(ids[0]), message('user', 'different native tool'));
+  assert.equal((await f.run({ claudemukaOnly: true })).sources.antigravity, 0);
+  const dry = await f.run({ dryRun: true });
+  assert.equal(dry.sources.antigravity, 4);
+  assert.equal(dry.agyIndexed, 1);
+  assert.equal(dry.indexed, 2);
+  assert.deepEqual(await f.run(), dry);
+  const first = await f.snapshot(id);
+  assert.equal(first.source, 'antigravity');
+  assert.equal(first.updatedAt, timestamp);
+  assert.deepEqual(first.segments.map(s => [s.role, s.text]), [['user','agyneedle'],['assistant','result']]);
+  const add = answer('partial answer', { truncated_fields: ['content'] });
+  await appendFile(file, add);
+  const pass = await f.run();
+  assert.equal(pass.bytesParsed, Buffer.byteLength(add));
+  assert.equal(pass.agyTruncated, 1);
+  await appendFile(file, answer('additional'));
+  assert.equal((await f.run()).agyTruncated, 1);
+  assert.equal((await f.snapshot(id)).complete, false);
+  assert.equal((await f.run()).bytesParsed, 0);
+  const { createSgCodexContentSearch } = await import('../chat/sg-codex-content-search.mjs');
+  const { createSessionLogSearch } = await import('../chat/session-log-search.mjs');
+  const group = { sourceRouteId: 'fixture-bot', tenantKey: 'tenant', chatId: 'group' };
+  const groupSession = { id: 'c'.repeat(32), name: 'Fixture group', conversation: {
+    connector: 'feishu', sourceRouteId: group.sourceRouteId, target: { ...group, chatType: 'group' },
+  } };
+  const account = { uid: 1200, personId: 'person-owner', threadShares: { [ids[0]]: [group] } };
+  const codexContent = createSgCodexContentSearch({ root: f.root, loadBindings: async () => ({ employee: account }),
+    registeredGroup: async () => true });
+  const search = createSessionLogSearch({ codexContent, historyDir: join(f.dir, 'history'), indexDir: join(f.dir, 'index'),
+    list: async () => [groupSession], readCaseConfig: async () => ({}) });
+  const query = 'agyneedle';
+  const mine = await search(query, { authSession: { personId: 'person-owner' } });
+  assert.deepEqual(mine.sessions.map(({ source, id, resume, sourceTruncated }) => [source,id,resume,sourceTruncated]),
+    [['sg-antigravity', ids[0], 'agy --conversation ' + ids[0], true]]);
+  assert.equal(mine.incomplete, true);
+  assert.deepEqual((await search(query, { authSession: { personId: 'other' } })).sessions, []);
+  const groupSearch = { scope: 'group', sourceSessionId: groupSession.id, authSession: { authKind: 'service' } };
+  assert.deepEqual((await search(query, groupSearch)).sessions, []);
+  account.threadShares = { [id]: [group] };
+  assert.equal((await search(query, groupSearch)).sessions[0].source, 'sg-antigravity');
+  const db = join(f.home, '.gemini/antigravity/conversations', ids[0] + '.db');
+  await put(db, 'do not read');
+  await rm(file);
+  await symlink(db, file);
+  const gap = await f.run();
+  assert.equal(gap.agyIndexed, 0);
+  assert.ok(gap.gaps.some(g => g.reason === 'agy-missing-transcript'));
+  assert.ok(gap.gaps.some(g => g.reason === 'agy-transcript-unavailable'));
+  await assert.rejects(f.snapshot(id), { code: 'ENOENT' });
+});
