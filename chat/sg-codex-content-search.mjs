@@ -1,9 +1,10 @@
+import { join } from 'node:path';
 import { lstat } from 'node:fs/promises';
 import { getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { routingPilotCardScope } from '../lib/group-routing-pilot.mjs';
 import { runtimeHrPolicy } from '../lib/hr-policy.mjs';
 import {
-  boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readSgCodexBindings,
+  boundSgAccount, isClaudemukaThread, readSgContentSnapshot, readContentState, readPrivateContentFile, readSgCodexBindings,
   SG_CODEX_COMPANY_TENANT, SG_CODEX_CONTENT_DIR, SG_CODEX_PROJECTION_VERSION,
 } from '../lib/sg-codex-content-store.mjs';
 import { hrBrowserRestricted, isSessionAdministrator } from './session-access.mjs';
@@ -32,6 +33,25 @@ async function internalFeishuGroup(group) {
   const info = await monitoringIm({ chatId, profile: group.sourceRouteId }, 'GET',
     `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`);
   return info.external === false && ['group', 'topic'].includes(info.chat_mode);
+}
+
+// The producer publishes only verified summaries here, never native packets.
+// A missing deployment is optional. A damaged projection must not suppress SG hits.
+async function readTeamKnowledge(root) {
+  let raw;
+  try { raw = await readPrivateContentFile(join(root, 'team-knowledge.json'), 512 * 1024); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const { schema, through, rows } = JSON.parse(raw);
+  const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && new Date(value).toISOString().slice(0, 10) === value;
+  if (schema !== 1 || !day(through) || !Array.isArray(rows)
+      || !rows.every(r => Object.keys(r).sort().join() === 'aliases,day,excerpt,title'
+        && day(r.day) && r.day <= through && Array.isArray(r.aliases)
+        && [r.title, r.excerpt, ...r.aliases].every(v => typeof v === 'string' && v.trim())))
+    throw new Error('INVALID_TEAM_KNOWLEDGE');
+  // 08:00 Beijing import plus the service's 30-minute completion window.
+  const due = new Date(Date.now() - 86400000 - 1800000).toISOString().slice(0, 10);
+  return { through, stale: through < due, rows };
 }
 
 export function createSgCodexContentSearch({
@@ -107,7 +127,17 @@ export function createSgCodexContentSearch({
           }
         }
       }));
-      if (!best.length || !await allowedGroup()) return response;
+      let knowledge;
+      if (allAccounts && !personalOnly) {
+        try { knowledge = await readTeamKnowledge(root); }
+        catch { response.incomplete = true; }
+      }
+      if ((!best.length && !knowledge) || !await allowedGroup() || restrictedRuntime()) return response;
+      if (knowledge) {
+        response.knowledge = knowledge;
+        response.incomplete ||= knowledge.stale;
+      }
+      if (!best.length) return response;
       // A binding or group can change while the search reads snapshots.
       const current = await loadBindings();
       response.rows = best.filter(item => {

@@ -133,6 +133,20 @@ try {
   assert.deepEqual(calls.slice(before), [['GET', '/api/sessions/search'], ['GET', '/api/sessions/search']]);
   assert.ok(context.hits.some(hit => hit.id === sessionId && hit.excerpt.includes('测试问题')), JSON.stringify(context));
   assert.equal(typeof context.incomplete, 'boolean');
+  await execute('python3',['-c', `import runpy, sys
+lookup=runpy.run_path(sys.argv[1])['search_context']
+class Client:
+    def request(self, path, timeout):
+        if 'personal-context' in path:
+            return {'sessions':[{'id':'own','matches':[{'excerpt':'personal'}]}],'incomplete':False}
+        return {'sessions':[{'source':'sg-codex','id':'sg','matches':[{'excerpt':'sg'}]}],
+                'teamKnowledge':{'hits':[{'id':'knowledge-sample','source':'data-team','day':'2025-01-01','excerpt':'summary'}],
+                                 'through':'2025-01-01','stale':True,'truncated':False}, 'incomplete':True}
+output=lookup(Client(),'topic',3)
+assert [h['source'] for h in output['hits']]==['data-team','sg-codex','index']
+assert output['hits'][0]['excerpt']=='summary' and output['teamKnowledge']['stale'] and output['incomplete']
+assert lookup(Client(),'topic',1)['truncated']
+`,script]);
   await assert.rejects(run('context', '--limit', '21', '无效'));
   await assert.rejects(run('delegate', '--target', ' ', '无效'));
   await assert.rejects(run('cancel', sessionId, requestId));

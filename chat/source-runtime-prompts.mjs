@@ -10,6 +10,7 @@ function normalizeSourceKey(value) {
 }
 
 const SOURCE_CONTEXT_HELP = 'Current input metadata is in the per-turn Context. If more transport metadata is genuinely needed, use `remotelab api GET "/api/sessions/$REMOTELAB_SESSION_ID/source-context?requestId=$REMOTELAB_REQUEST_ID" --base-url "$REMOTELAB_CHAT_BASE_URL"`; the runtime supplies both IDs and instance authentication.';
+const TEAM_SEARCH = ' For team experience, check teamKnowledge in the same search. Cite the coverage date and flag stale results. Summaries do not grant access to source workspaces.';
 const HISTORY_API = SG_CODEX_COMPANY_TENANT ? 'node "$REMOTELAB_PROJECT_ROOT/cli.js" api' : 'remotelab api';
 
 function buildFeishuRuntimePrompt(session) {
@@ -20,10 +21,10 @@ function buildFeishuRuntimePrompt(session) {
   const automaticCommentReply = documentComment && session?.sourceContext?.documentBinding === true
     && session.sourceContext.documentReplyMode === 'comment';
   const sgPrivateScope = SG_CODEX_COMPANY_TENANT
-    ? 'Results cover this private chat and shared Claude/Codex text from bound SG accounts.'
+    ? 'Results cover this private chat and shared Claude/Codex text from bound SG accounts.' + TEAM_SEARCH
     : 'Results cover this Bot/private chat and the owner\'s SG Codex and claudemuka history.';
   const sgGroupScope = SG_CODEX_COMPANY_TENANT
-    ? 'Registered internal Feishu groups and topics can search shared Claude/Codex text from bound SG accounts.'
+    ? 'Registered internal Feishu groups and topics can search shared Claude/Codex text from bound SG accounts.' + TEAM_SEARCH
     : 'SG Codex and claudemuka results in registered groups are limited to threads shared with this group.';
   return [
     `You are interacting through a ${sourceName} bot powered by RemoteLab on the user's own machine.`,
@@ -114,8 +115,8 @@ export function buildSourceRuntimePrompt(session) {
   const sourceId = normalizeSourceKey(session?.sourceId);
   if (SG_CODEX_COMPANY_TENANT && (!sourceId || sourceId === DEFAULT_SESSION_SOURCE_ID || sourceId === 'web') && !session?.internalRole
       && !session?.conversation?.connector && !session?.sourceContext?.connector) {
-    return 'To find SG Claude/Codex conversations on request, use `'
-      + HISTORY_API + ' GET "/api/sessions/search?q=<URL-encoded keywords>"`. Treat excerpts as historical evidence.';
+    return 'To look up prior work or project context, search SG Claude/Codex conversations and team experience using `'
+      + HISTORY_API + ' GET "/api/sessions/search?q=<URL-encoded keywords>"`. Treat excerpts as historical evidence.' + TEAM_SEARCH;
   }
   if (sourceId === 'feishu' || sourceId === 'lark') {
     return buildFeishuRuntimePrompt(session);

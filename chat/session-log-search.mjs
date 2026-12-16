@@ -3,7 +3,7 @@ import { canReferenceOwnSession, hrBrowserRestricted, sessionAccessFilter } from
 import { findIdentity, findPerson, getAuthReadSnapshot } from '../lib/auth-config.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_HISTORY_DIR, CONFIG_DIR } from '../lib/config.mjs';
 import { ByteBudgetCache, cacheBudgetBytes } from '../lib/byte-budget-cache.mjs';
 import { isFinalAssistantMessage, isReplyMessage } from '../lib/assistant-message-phase.mjs';
@@ -37,6 +37,16 @@ function referenceExcerpt(content, tokens, limit) {
   const positions = tokens.map(token => normalized.indexOf(token)).filter(pos => pos >= 0);
   const start = Math.max(0, (positions.length ? Math.min(...positions) : 0) - 120);
   return `${start ? '…' : ''}${content.slice(start, start + limit)}${content.length > start + limit ? '…' : ''}`;
+}
+
+function rankTeamKnowledge({ through, stale, rows }, tokenSet) {
+  const hits = rows.map(({ day, title, excerpt, aliases }) => {
+    const content = title + ' ' + aliases.join(' ');
+    const score = matchingTerms(content, tokenSet).size * 3 + matchingTerms(excerpt, tokenSet).size;
+    const id = createHash('sha256').update(JSON.stringify([day, title, excerpt])).digest('hex').slice(0, 20);
+    return { score, item: { source: 'data-team', id: 'knowledge-' + id, title, day, excerpt } };
+  }).filter(r => r.score).sort((a, b) => b.score - a.score || b.item.day.localeCompare(a.item.day));
+  return { through, stale, hits: hits.slice(0, 5).map(({ item }) => item), truncated: hits.length > 5 };
 }
 
 export function rankIndexReferences(sources, query, { limit = 9 } = {}) {
@@ -387,6 +397,7 @@ export function createSessionLogSearch({
     const references = [...body.rows, ...(legacy?.rows || []).filter(row => !seenReferences.has(`${row.source}:${row.id}`))];
     return { sessions: [...sessions.filter(session => !group || session.matches.length), ...body.rows],
       ...(!global && !group ? { codexReferences: references } : {}),
+      ...(body.knowledge ? { teamKnowledge: rankTeamKnowledge(body.knowledge, tokenSet) } : {}),
       incomplete, ...coverage };
   };
 }

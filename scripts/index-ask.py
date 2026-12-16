@@ -174,18 +174,23 @@ def search_context(client, query, limit):
     # under the narrower personal scope, never the full event log.
     own = client.request(path + "&scope=personal-context", timeout=60)
     personal = [row for row in own["sessions"] if not row.get("source") and row.get("matches")]
-    # Reserve at least one slot for shared work whenever possible.
-    split = max(1, limit - len(personal))
-    rows = shared[:split] + personal + shared[split:]
+    # Preserve coverage across sources. Reviewed summaries are not resumable sessions.
+    team = data.get("teamKnowledge")
+    summaries = team["hits"] if team else []
+    rows = summaries[:1] + shared[:1] + personal[:1] + summaries[1:] + personal[1:] + shared[1:]
     hits = []
     for row in rows[:limit]:
         match = next(iter(row.get("matches") or []), {})
         hits.append({"source": row.get("source", "index"), "id": row["id"],
                      "title": row.get("title", "")[:240], "role": match.get("role"),
                      "seq": match.get("seq"),
-                     "time": match.get("timestamp") or row.get("updatedAt"),
+                     "time": match.get("timestamp") or row.get("updatedAt") or row.get("day"),
                      "excerpt": (match.get("excerpt") or row.get("excerpt") or "")[:800]})
-    return {"hits": hits, "incomplete": bool(data["incomplete"] or own["incomplete"]), "truncated": len(rows) > limit}
+    result = {"hits": hits, "incomplete": bool(data["incomplete"] or own["incomplete"]),
+              "truncated": len(rows) > limit or bool(team and team["truncated"])}
+    if team:
+        result["teamKnowledge"] = {"through": team["through"], "stale": team["stale"]}
+    return result
 
 
 def publication(client, sid, rid, timeout=10):

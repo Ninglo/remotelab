@@ -337,17 +337,40 @@ test('company search requires a signed-in Person or verified source and an inter
     sourceRequestId: 'verified', sessionId: session.id });
   const idsFor = async (query, options) => (await search(query, options)).sessions.map(row => row.id).sort();
   const matches = [ids[0], ids[3]];
+  const file = join(f.root, 'team-knowledge.json');
+  const entry = { title: '相机缺帧', day: '2025-01-01', excerpt: '核对时间戳', aliases: ['depthgap'] };
+  const putTeam = row => writeFile(file, JSON.stringify({ schema: 1, through: '2025-01-01', rows:[row] }), { mode:0o600 });
+  await putTeam(entry);
+  for (const opts of [webOptions, from(web, 'all'), from(p2p, 'private-chat'), from(group, 'group'), from(topic, 'group')]) {
+    const result = await search('depthgap', opts);
+    assert.equal(result.teamKnowledge.stale, true);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.teamKnowledge.hits[0].excerpt, entry.excerpt);
+    assert.equal(result.teamKnowledge.hits[0].source, 'data-team');
+    assert.equal(result.teamKnowledge.hits[0].aliases, undefined);
+    assert.equal(result.sessions.length, 0);
+    assert.equal((await search('相机缺帧',opts)).teamKnowledge.hits[0].title, entry.title);
+  }
   for (const opts of [webOptions, from(web, 'all'), from(p2p, 'private-chat'), from(group, 'group'), from(topic, 'group')])
     assert.deepEqual(await idsFor(needle, opts), matches);
   for (const opts of [undefined, { authSession: service }, { authSession: { personId: visitor } },
     from(externalSender, 'private-chat'), from(externalGroup, 'group'), from(unregistered, 'group'),
     { ...from(group, 'group'), sourceRequestId: 'unknown' },
-    { ...webOptions, scope: 'personal-context' }])
+    { ...webOptions, scope: 'personal-context' }]) {
     assert.deepEqual(await idsFor(needle, opts), []);
+    assert.equal((await search('depthgap', opts)).teamKnowledge, undefined);
+  }
+  await putTeam({...entry, refs:['internal-only']});
+  const broken = await search(needle, webOptions);
+  assert.equal(broken.teamKnowledge, undefined);
+  assert.equal(broken.incomplete, true);
+  assert.deepEqual(broken.sessions.map(r=>r.id).sort(),matches);
+  await putTeam(entry);
   assert.deepEqual(await idsFor('ordinaryreview', webOptions), [ids[2]]);
   for (const query of ['synthetichronly', 'tooloutputneedle', 'credential'])
     assert.deepEqual(await idsFor(query, webOptions), []);
   assert.deepEqual(await idsFor('websessionneedle', from(web, 'all')), []);
   restricted = true;
+  assert.equal((await search('depthgap', webOptions)).teamKnowledge, undefined);
   assert.deepEqual(await idsFor(needle, webOptions), []);
 });

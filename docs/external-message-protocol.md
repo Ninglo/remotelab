@@ -246,7 +246,7 @@ Keep the link and login state private. The state file is
 
 | Command | Effect |
 | --- | --- |
-| `index-ask context 'project keywords'` | GET-only search for authorized SG excerpts and your own Index answers. No agent run. Returns up to eight hits by default. Use `--limit 1..20` to bound the display. Check sources and dates. Incomplete or empty results cannot establish absence. |
+| `index-ask context 'project keywords'` | GET-only search for authorized SG excerpts, reviewed team summaries and your own Index answers. When configured, `teamKnowledge.through` and `stale` describe the team import. A `data-team` hit is historical evidence with no resumable session. No agent run. Returns up to eight hits by default. Use `--limit 1..20` to bound the display. Check sources and dates. Incomplete or empty results cannot establish absence. |
 | `index-ask delegate --target 'station A' 'Check availability only. Do not start anything.'` | Submit one task in a new private Web session under your login. Returns JSON with `session_id`, `request_id`, admission state and URL. Does not change your regular conversation or copy local files. |
 | `index-ask status SID RID` | Read the exact request state and the latest visible progress or question if available. Follow the private URL when an answer is needed. |
 | `index-ask result SID RID` | Wait up to 300 seconds for this request’s final text. Override with `--timeout`. On timeout reuse the same IDs. |
