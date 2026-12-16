@@ -9,6 +9,13 @@ const terminal = run => ['completed', 'failed', 'cancelled'].includes(run?.state
 const endedContinuation = error => /Original execution ended|continuation cannot (?:re)?start/.test(String(error || ''));
 const now = () => new Date().toISOString();
 
+const webOnly = request => request.options?.usageSurface === 'web' && request.options.suppressSourceDelivery;
+function privateFeishu(request) {
+  const plan = request.deliveryPlan || request.options?.sourceDelivery;
+  return request.options?.feishuConnectorAuthenticated && plan?.connector === 'feishu'
+    && ['p2p', 'private'].includes(plan.target?.chatType);
+}
+
 // Admission and dispatch must agree on whether this request may join the
 // current execution. Internal work stays sequential on either side of the pair.
 export function canForwardNativeRequest(record, head) {
@@ -21,6 +28,10 @@ export function canForwardNativeRequest(record, head) {
       || record.options?.internalOperation || record.options?.routingRethink
       || head.options?.routingRethink || record.options?.reviewFeedback || record.options?.workPlanReview || head.options?.workPlanReview) return false;
   if (!record.options?.nativeQuestionId && (record.options?.confirmedHandoff || head.options?.confirmedHandoff || head.options?.reviewFeedback)) return false;
+  // A shared final uses the head's response ID. Web-only work has no Feishu
+  // reply grant, and its result must not be included in a private reply.
+  if (!record.options?.nativeQuestionId && ((webOnly(head) && privateFeishu(record))
+      || (webOnly(record) && privateFeishu(head)))) return false;
   if (record.nativeDeclinedRunIds?.includes(head.runId)) return false;
   if (!record.options?.nativeQuestionId
       && (record.options?.sourceContext?.feishuThreadSessionVersion || 0)

@@ -81,6 +81,13 @@ visible in the Session queue, and can be removed until execution or native
 handoff starts. Admission and dispatch share the request compatibility checks;
 native capability alone does not mean a follow-up can join the active request.
 
+Ordinary Web-only input and authenticated Feishu private messages in the same
+Session also run sequentially when their timing overlaps. The later input
+queues until the active turn finishes. Web-only output stays in the browser.
+The private reply uses the original Feishu message's response ID and current
+role check. Explicit answers to a pending native question still return to
+the turn that asked it.
+
 ## Continuing an execution from its Feishu reply Thread
 
 New group mainline inputs use `feishuThreadSessionVersion: 1`: the Harness opens

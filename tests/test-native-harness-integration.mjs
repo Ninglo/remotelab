@@ -207,6 +207,32 @@ try {
   await rpc('complete', replyFinal.delivery.id, replyFinal.leaseId, { externalId: 'final-opening-test' });
   assert.equal(await rpc('claim', { connector: 'feishu' }), null, 'a shared stopped Run publishes its result once');
   await evidence('PASS steering opening: Web-before-ack, same-topic duplicate opener suppressed, controller recovery and one terminal result');
+  // A private input arriving during Web-only work owns a separate reply.
+  const dmPlan = { connector: 'feishu', sourceRouteId: 'private-bot',
+    target: { chatType: 'p2p', chatId: 'private-chat', messageId: 'private-input', tenantKey: 'tenant' } };
+  const mixedSession = await rpc('create', { conversation: dmPlan });
+  const web = await rpc('accept', mixedSession.id, 'Only in browser', [], {
+    ...options('web-only'), sourceDelivery: undefined, usageSurface: 'web', suppressSourceDelivery: true,
+  });
+  await until(async () => (await logs()).some(e => e.runId === web.run.id && e.kind === 'turn/start'), 'Web started');
+  const dmOptions = { ...options('private-followup'), usageSurface: 'feishu', feishuConnectorAuthenticated: true,
+    sourceContext: { connector: 'feishu', chatType: 'p2p' }, sourceDelivery: dmPlan };
+  const dm = await rpc('accept', mixedSession.id, 'Reply privately', [], dmOptions);
+  assert.equal(dm.queued, true);
+  await writeFile(join(root, `${web.run.id}.release`), 'complete Web');
+  await awaitAnswer(mixedSession.id, 'web-only');
+  await until(async () => (await logs()).some(e => e.runId === dm.run.id && e.kind === 'turn/start'), 'private turn started');
+  assert.deepEqual((await rpc('request', mixedSession.id, 'web-only')).deliveries, []);
+  await writeFile(join(root, `${dm.run.id}.release`), 'complete private request');
+  await awaitAnswer(mixedSession.id, 'private-followup');
+  const privateClaim = await rpc('claim', { connector: 'feishu', sourceRouteId: 'private-bot' });
+  assert.equal(privateClaim.delivery.responseId, dmOptions.requestId);
+  assert.equal(privateClaim.delivery.target.messageId, dmPlan.target.messageId);
+  assert.equal(privateClaim.delivery.kind, 'content');
+  await rpc('complete', privateClaim.delivery.id, privateClaim.leaseId, { externalId: 'private-receipt' });
+  assert.equal((await rpc('accept', mixedSession.id, 'Reply privately', [], dmOptions)).duplicate, true);
+  assert.equal(await rpc('claim', { connector: 'feishu', sourceRouteId: 'private-bot' }), null);
+  await evidence('PASS: private reply retains its own response, target and single receipt after Web-only work.');
   // Explicit per-request reply destinations also share a result without a
   // Session binding. Another topic must still get its own single copy.
   const multiSession = await rpc('create');

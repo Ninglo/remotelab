@@ -13,6 +13,15 @@ const newFeishu = { key: 'new', options: { sourceContext: { ...oldFeishu.options
 assert.equal(canForwardNativeRequest(newFeishu, oldFeishu), false, 'new placement protocol cannot rewrite a legacy running turn');
 assert.equal(canForwardNativeRequest({ ...newFeishu, key: 'next' }, newFeishu), true);
 
+const webOnly = { key: 'web', options: { usageSurface: 'web', suppressSourceDelivery: true } };
+const privateInput = { key: 'dm', options: { feishuConnectorAuthenticated: true,
+  sourceDelivery: { connector: 'feishu', target: { chatType: 'p2p' } } } };
+assert.equal(canForwardNativeRequest(privateInput, webOnly), false, 'private input must own its reply authorization');
+assert.equal(canForwardNativeRequest(webOnly, privateInput), false, 'a Web-only result must stay off Feishu');
+assert.equal(canForwardNativeRequest({ ...privateInput, key: 'next' }, privateInput), true);
+assert.equal(canForwardNativeRequest({ ...webOnly, key: 'next' }, webOnly), true);
+assert.equal(canForwardNativeRequest({ ...privateInput, options: { ...privateInput.options, nativeQuestionId: 'answer' } }, webOnly), true);
+
 const root = await mkdtemp(join(tmpdir(), 'native-dispatch-test-'));
 const store = createRequestStore(join(root, 'requests'));
 const accepted = async id => (await store.accept({ sessionId: 'session', requestId: id, text: id, options: {}, runtimeSelection: { tool: 'fake', model: 'test' } })).record;
