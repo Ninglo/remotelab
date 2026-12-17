@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createInboxFailureAlerts, setInboxFailureAlertPause, INBOX_FAILURE_ALERT_INTERVAL_MS } from '../connectors/feishu/inbox-failure-alerts.mjs';
+import { createInboxFailureAlerts, setInboxFailureAlertPause, setSubmissionTimeoutPause,
+  INBOX_FAILURE_ALERT_INTERVAL_MS } from '../connectors/feishu/inbox-failure-alerts.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'inbox-alerts-'));
 try {
@@ -38,6 +39,31 @@ try {
   await setInboxFailureAlertPause(root, 'bot', entry, null);
   await notify('bot', entry, send);
   assert.equal(calls, 5, 'an explicit resume permits the existing incident again');
+  const timedOut = { id: 'exhausted', attempts: 5, lastError: 'The operation was aborted due to timeout',
+    submission: { mode: 'execute' }, receipt: { retryExhausted: true },
+    summary: { tenantKey: 'one', eventType: 'im.message.receive_v1', chatId: 'group', sender: { openId: 'a' } } };
+  const another = { ...timedOut, id: 'another', summary: { ...timedOut.summary, chatId: 'p2p', sender: { openId: 'b' } } };
+  await notify('bot', timedOut, send);
+  await setSubmissionTimeoutPause(root, 'bot', timedOut, { requestId: 'incident' }, clock);
+  clock += INBOX_FAILURE_ALERT_INTERVAL_MS - 1;
+  assert.equal((await notify('bot', another, send)).reason, 'submission_timeout_paused');
+  notify = createInboxFailureAlerts(root, { now: () => clock });
+  clock += 2;
+  assert.equal((await notify('bot', timedOut, send)).reason, 'submission_timeout_paused',
+    'the last matching failure extends the quiet interval across restarts');
+  assert.equal(calls, 6);
+  for (const [route, item] of [
+    ['other', another], ['bot', { ...another, summary: { ...another.summary, tenantKey: 'two' } }],
+    ['bot', { ...another, lastError: 'different failure' }], ['bot', { ...another, crashAttempts: 1 }],
+    ['bot', { ...another, summary: { ...another.summary, sourceKind: 'choice_card' } }],
+    ['bot', { ...another, submission: undefined, summary: { ...another.summary, chatId: 'before' } }],
+  ]) assert.ok((await notify(route, item, send)).deliveryId, 'unrelated alerts still enqueue');
+  await assert.rejects(setSubmissionTimeoutPause(root, 'bot', entry, {}, clock), /exhausted/);
+  clock += INBOX_FAILURE_ALERT_INTERVAL_MS;
+  assert.ok((await notify('bot', timedOut, send)).deliveryId, 'a new outage alerts after a quiet interval');
+  await setSubmissionTimeoutPause(root, 'bot', timedOut, { requestId: 'second' }, clock);
+  await setSubmissionTimeoutPause(root, 'bot', timedOut, null, clock);
+  assert.ok((await notify('bot', another, send)).deliveryId, 'manual resume works without waiting');
   console.log('Feishu inbox alert grouping, three-hour persistence and uncertain delivery recovery: passed');
 } finally {
   await rm(root, { recursive: true, force: true });

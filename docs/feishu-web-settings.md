@@ -119,6 +119,8 @@ Parallel work is enabled by default for verified members in registered Feishu gr
 
 操作者要求暂停单次故障告警时，使用 `setInboxFailureAlertPause(storageDir + '/inbox-alerts', route, entry, { reason, requestId })` 保存到该故障记录；同故障的新事件、三小时窗口到期和进程重启都不会自动恢复推送。传入 `null` 明确恢复。此操作保留输入、历史投递回执和未确认投递 ID，也不暂停其他告警或故障处理；无需关闭全局 `alertDelivery.enabled`。
 
+多个会话的普通消息同时在提交阶段超时，可按[飞书接入说明](feishu-bot-setup.md)用 `setSubmissionTimeoutPause` 临时暂停同一机器人和租户的这类运维提醒。连续三小时没有同类重试耗尽后自动恢复，也可提前解除。原会话的失败通知和输入归档照常保留。
+
 验证使用隔离环境的 `tests/test-feishu-personal-settings-card.mjs`，覆盖身份隔离、版本冲突、事件重放、
 记忆开关、首次欢迎去重及未知发送结果。真实私聊送达和本人点击应分别验收。
 

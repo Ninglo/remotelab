@@ -143,6 +143,7 @@
             "chat/runs.mjs",
             "lib/run-state.mjs",
             "lib/connector-inbox.mjs",
+            "connectors/feishu/inbox-failure-alerts.mjs",
             "lib/byte-budget-cache.mjs",
             "chat/fs-utils.mjs",
             "chat-server.mjs",

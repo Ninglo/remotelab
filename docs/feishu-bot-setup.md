@@ -1515,6 +1515,15 @@ to the configured `monitoring.json` alert recipient use the existing durable
 outbox with stable IDs. Lost enqueue acknowledgements cannot duplicate delivery
 or re-execute the input. A paused/unconfigured alert destination stays paused and
 is recorded as suppressed in the receipt. No separate quarantine queue is used.
+For a shared submission timeout under investigation, an operator can call
+`setSubmissionTimeoutPause(storageDir + '/inbox-alerts', route, entry, { reason, requestId })`
+from `connectors/feishu/inbox-failure-alerts.mjs` with a retained exhausted input.
+This silences only the monitoring copy of matching prepared message timeouts
+on that route and tenant across chats and senders. Each matching failure extends
+the pause until three quiet hours have elapsed. Pass `null` for early resumption.
+The original conversation still receives its notice. Interruptions and other
+errors keep their existing alert policy. See `tests/test-feishu-inbox-failure-alerts.mjs`.
+
 After repairing the cause, an operator may replay the retained input with a new
 explicit event ID; do not remove the original receipt or reset its attempt count.
 
