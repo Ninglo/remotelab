@@ -1,3 +1,4 @@
+import { protectTriggerSessions } from '../lib/session-activity.mjs';
 import { createHash } from 'node:crypto';
 import { normalizeLifecycle } from '../lib/automation-lifecycle.mjs';
 import { automationParentDeadline, resolveAutomationParent, reserveAutomationChild, automationParentAllowsDelivery } from './automation-lineage.mjs';
@@ -227,6 +228,7 @@ async function saveTriggersUnlocked(triggers) {
     throw error;
   }
   triggersCache = triggers;
+  protectTriggerSessions(triggersCache.filter(task => [TRIGGER_STATUS_PENDING, TRIGGER_STATUS_DELIVERING].includes(task.status)));
   const stats = await statOrNull(CHAT_TRIGGERS_FILE);
   triggersCacheMtimeMs = stats?.mtimeMs || Date.now();
 }
@@ -242,6 +244,7 @@ async function loadTriggers() {
   if (!Array.isArray(parsed)) throw new Error('Invalid trigger registry');
   const normalized = normalizeStoredTriggers(parsed);
   triggersCache = normalized.list;
+  protectTriggerSessions(triggersCache.filter(task => [TRIGGER_STATUS_PENDING, TRIGGER_STATUS_DELIVERING].includes(task.status)));
   if (normalized.changed) {
     await saveTriggersUnlocked(triggersCache);
   } else {

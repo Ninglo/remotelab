@@ -4,7 +4,7 @@ import {
   loadInstanceSettings,
   normalizeSessionAutoArchiveSettings,
 } from './instance-settings.mjs';
-import { sameConversation } from '../lib/conversation-target.mjs';
+import { lastSessionActivity, sessionBusy, archiveProtection } from '../lib/session-activity.mjs';
 import { setSessionArchived } from './session-manager.mjs';
 import { loadSessionsMeta } from './session-meta-store.mjs';
 import { SESSION_WORKFLOW_STATE_DONE } from './session-workflow-state.mjs';
@@ -15,48 +15,15 @@ import { listRecurringSchedules } from './recurring-schedules.mjs';
 export { AUTO_ARCHIVE_RETENTION_HOURS, normalizeSessionAutoArchiveSettings };
 const AUTO_ARCHIVE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-function parseTimestamp(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value !== 'string' || !value.trim()) return NaN;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : NaN;
-}
-
-export function lastSessionActivity(session) {
-  const times = [session.created, session.updatedAt, session.lastReviewedAt, session.contextUpdatedAt,
-    session.lastUserMessageAt, session.lastAssistantMessageAt, session.lastEventAt]
-    .filter(value => value != null && value !== '').map(parseTimestamp);
-  return times.length ? Math.max(...times) : NaN;
-}
+export { lastSessionActivity, archiveProtection };
 
 export function shouldAutoArchiveSession(session, settings, { now = Date.now(), isProtected } = {}) {
   const normalized = normalizeSessionAutoArchiveSettings(settings);
   if (!normalized.enabled || session?.workflowState !== SESSION_WORKFLOW_STATE_DONE
       || session.archived || session.pinned || session.groupFeed || session.internalRole) return false;
-  const { run, queue, compact } = session.activity || {};
-  if (session.activeRunId || (run?.state && run.state !== 'idle') || run?.runId
-      || queue?.state === 'queued' || queue?.count > 0 || session.followUpQueue?.length
-      || compact?.state === 'pending' || isProtected?.(session)) return false;
+  if (sessionBusy(session) || isProtected?.(session)) return false;
   const activityAt = lastSessionActivity(session);
   return Number.isFinite(activityAt) && now - activityAt > normalized.inactiveAfterHours * 3600_000;
-}
-
-// Include both ends of each automation. A connector may reuse a bound
-// conversation before the trigger has an executionSessionId.
-export function archiveProtection(activeIds, pendingTasks) {
-  const ids = new Set(activeIds);
-  const tasks = new Set();
-  const conversations = [];
-  for (const task of pendingTasks) {
-    for (const id of [task.sourceSessionId, task.executionSessionId, task.sessionTemplate?.sessionId]) {
-      if (id) ids.add(id);
-    }
-    if (task.id) tasks.add(task.id);
-    if (task.scheduleId) tasks.add(task.scheduleId);
-    if (task.sessionTemplate?.conversation) conversations.push(task.sessionTemplate.conversation);
-  }
-  return session => ids.has(session.id) || tasks.has(session.automationTaskId) || tasks.has(session.externalTriggerId)
-    || Boolean(session.conversation && conversations.some(target => sameConversation(session.conversation, target)));
 }
 
 export async function runSessionAutoArchive({ now = Date.now() } = {}) {

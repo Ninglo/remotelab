@@ -5,6 +5,10 @@ link or reading history leaves the Session archived. Sending a new message
 from the browser or the original bound Feishu thread reopens that Session.
 Use Restore in Archive to bring it back without sending a message.
 
+The [15-day cache policy](session-catalog.md) runs independently. It keeps
+older conversations accessible, including unfinished work. It changes neither
+the archive flag nor the sidebar. Sending a new message restores hot reads.
+
 The instance setting is **Off** by default. Administrators can choose 12 or
 24 hours, or 3, 7, 30 or 90 days in Settings → Sessions → Auto archive.
 The choice applies to everyone on the instance.

@@ -3,13 +3,14 @@ import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+import { setIsolatedTestHome, seedNativeTestAccount } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'remotelab-routing-runtime-'));
 setIsolatedTestHome(home);
 process.env.REMOTELAB_MEMORY_WRITEBACK = 'off';
 const dir = join(home, '.config/remotelab');
 await mkdir(dir, { recursive: true });
 await mkdir(join(home, 'bin'));
+await seedNativeTestAccount(home, dir, join(home, 'bin'));
 const executable = join(home, 'bin/fake-route');
 await writeFile(executable, `#!/usr/bin/env node
 (async () => {

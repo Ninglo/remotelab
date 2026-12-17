@@ -1,3 +1,5 @@
+import { coldSession } from '../lib/session-activity.mjs';
+import { findSessionMeta } from './session-meta-store.mjs';
 import { ByteBudgetCache, cacheBudgetBytes } from '../lib/byte-budget-cache.mjs';
 import { readFile, stat } from 'fs/promises';
 import { withFileLock } from '../lib/file-lock.mjs';
@@ -627,8 +629,19 @@ export function sweepIdleHistoryCaches(maxIdleMs, now = Date.now()) {
     bodies: bodyCache.sweepIdle(maxIdleMs, now) };
 }
 
+// A read of an old transcript must not flush the event/body caches used by
+// current conversations. New messages change lastEventAt on the normal path.
+// Consult the catalog only for old histories (pins, recent edits, automations).
+async function admitHistory(sessionId, meta, options) {
+  if (options.cacheRead === false) return false;
+  if (!coldSession({ ...meta, id: sessionId })) return true;
+  const session = await findSessionMeta(sessionId);
+  return Boolean(session && !coldSession({ ...session, lastEventAt: meta.lastEventAt }));
+}
+
 export async function loadHistory(sessionId, options = {}) {
   const meta = await loadMeta(sessionId);
+  const cacheRead = await admitHistory(sessionId, meta, options);
   const includeBodies = options.includeBodies !== false;
   const fromSeq = Number.isInteger(options.fromSeq) && options.fromSeq > 0 ? options.fromSeq : 1;
   const toSeq = Number.isInteger(options.toSeq) && options.toSeq >= 0
@@ -636,25 +649,26 @@ export async function loadHistory(sessionId, options = {}) {
     : meta.latestSeq;
   const events = [];
   for (let seq = fromSeq; seq <= toSeq; seq += 1) {
-    const stored = await loadStoredEvent(sessionId, seq, options.cacheRead !== false);
+    const stored = await loadStoredEvent(sessionId, seq, cacheRead);
     if (!stored) continue;
     const requestedBody = (!options.bodyTypes || options.bodyTypes.includes(stored.type))
       && (!options.bodyRunId || stored.runId === options.bodyRunId
         || stored.source === 'result_file_assets' && stored.resultRunId === options.bodyRunId);
     events.push(includeBodies && requestedBody && !(options.deferFileDiffs && stored.type === 'file_change')
-      ? await hydrateEvent(sessionId, stored, options.cacheRead !== false) : stored);
+      ? await hydrateEvent(sessionId, stored, cacheRead) : stored);
   }
   return events;
 }
 
 export async function readLastTurnEvents(sessionId, options = {}) {
   const meta = await loadMeta(sessionId);
+  const cacheRead = await admitHistory(sessionId, meta, options);
   const includeBodies = options.includeBodies !== false;
   const events = [];
   for (let seq = meta.latestSeq; seq >= 1; seq -= 1) {
-    const stored = await loadStoredEvent(sessionId, seq);
+    const stored = await loadStoredEvent(sessionId, seq, cacheRead);
     if (!stored) continue;
-    events.unshift(includeBodies ? await hydrateEvent(sessionId, stored) : stored);
+    events.unshift(includeBodies ? await hydrateEvent(sessionId, stored, cacheRead) : stored);
     if (stored.type === 'message' && stored.role === 'user') {
       break;
     }
@@ -664,13 +678,14 @@ export async function readLastTurnEvents(sessionId, options = {}) {
 
 export async function findLatestAssistantMessage(sessionId, options = {}) {
   const meta = await loadMeta(sessionId);
+  const cacheRead = await admitHistory(sessionId, meta, options);
   const includeBodies = options.includeBodies !== false;
   const match = typeof options.match === 'function' ? options.match : null;
   for (let seq = meta.latestSeq; seq >= 1; seq -= 1) {
-    const stored = await loadStoredEvent(sessionId, seq);
+    const stored = await loadStoredEvent(sessionId, seq, cacheRead);
     if (!stored) continue;
     if (stored.type === 'message' && stored.role === 'assistant' && (!match || match(stored))) {
-      return includeBodies ? hydrateEvent(sessionId, stored) : stored;
+      return includeBodies ? hydrateEvent(sessionId, stored, cacheRead) : stored;
     }
   }
   return null;
@@ -678,11 +693,12 @@ export async function findLatestAssistantMessage(sessionId, options = {}) {
 
 export async function findLatestUserMessage(sessionId, options = {}) {
   const meta = await loadMeta(sessionId);
+  const cacheRead = await admitHistory(sessionId, meta, options);
   const match = typeof options.match === 'function' ? options.match : null;
   for (let seq = meta.latestSeq; seq >= 1; seq -= 1) {
-    const stored = await loadStoredEvent(sessionId, seq);
+    const stored = await loadStoredEvent(sessionId, seq, cacheRead);
     if (stored?.type === 'message' && stored.role === 'user' && (!match || match(stored))) {
-      return options.includeBodies === true ? hydrateEvent(sessionId, stored) : stored;
+      return options.includeBodies === true ? hydrateEvent(sessionId, stored, cacheRead) : stored;
     }
   }
   return null;
@@ -749,13 +765,14 @@ export async function appendEvents(sessionId, events, options = {}) {
 
 export async function readEventsAfter(sessionId, afterSeq = 0, options = {}) {
   const meta = await loadMeta(sessionId);
+  const cacheRead = await admitHistory(sessionId, meta, options);
   const includeBodies = options.includeBodies === true;
   const events = [];
   for (let seq = Math.max(1, afterSeq + 1); seq <= meta.latestSeq; seq += 1) {
-    const stored = await loadStoredEvent(sessionId, seq);
+    const stored = await loadStoredEvent(sessionId, seq, cacheRead);
     if (!stored) continue;
     if (includeBodies) {
-      events.push(await hydrateEvent(sessionId, stored));
+      events.push(await hydrateEvent(sessionId, stored, cacheRead));
     } else {
       events.push(serializeEventForIndex(stored, options));
     }
@@ -764,12 +781,15 @@ export async function readEventsAfter(sessionId, afterSeq = 0, options = {}) {
 }
 
 export async function readEventBody(sessionId, seq, options = {}) {
-  const stored = await loadStoredEvent(sessionId, seq, options.cacheRead !== false);
+  // This hint only controls admission. A stale stamp cannot change event data.
+  const cacheRead = options.cacheRead !== false && await admitHistory(sessionId,
+    metaCache.peek(sessionId)?.meta || await loadMeta(sessionId), options);
+  const stored = await loadStoredEvent(sessionId, seq, cacheRead);
   const bodyField = stored?.bodyField || eventBodyField(stored);
   if (!stored || !bodyField) return null;
   let body = '';
   if (stored.bodyRef) {
-    body = await readBody(sessionId, stored.bodyRef, options.cacheRead !== false);
+    body = await readBody(sessionId, stored.bodyRef, cacheRead);
   } else if (typeof stored[bodyField] === 'string') {
     body = stored[bodyField];
   }

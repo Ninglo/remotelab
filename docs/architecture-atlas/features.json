@@ -133,6 +133,7 @@
             "chat/router-session-main-routes.mjs",
             "chat/session-meta-store.mjs",
             "lib/session-catalog.mjs",
+            "lib/session-activity.mjs",
             "lib/file-lock.mjs",
             "lib/file-lock-broker.mjs",
             "scripts/session-catalog.mjs",

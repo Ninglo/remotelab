@@ -1,5 +1,5 @@
 import { normalizeConversation, sameConversation, sameConversationScope, conversationAfterReceipt } from '../lib/conversation-target.mjs';
-import { loadSessionsMeta, withSessionsMetaMutation } from './session-meta-store.mjs';
+import { findSessionMeta, loadSessionsMeta, withSessionsMetaMutation } from './session-meta-store.mjs';
 import { broadcastAll } from './ws-clients.mjs';
 
 export function requireConversation(value) {
@@ -15,20 +15,30 @@ export async function findSessionConversation(value) {
   return (await loadSessionsMeta()).find(session => sameConversation(session.conversation, conversation)) || null;
 }
 
+function refinedBinding(current, requested, receipt) {
+  const bound = normalizeConversation(current.conversation);
+  if (!bound || (!sameConversation(bound, requested)
+      && JSON.stringify(bound) !== JSON.stringify(requested))) return null;
+  return conversationAfterReceipt(bound, receipt);
+}
+
 export async function updateSessionConversation(sessionId, value, { receipt } = {}) {
   const requested = requireConversation(value);
+  if (receipt) {
+    // An unchanged binding needs no write, uniqueness scan or writer lock.
+    // If the address might change, revalidate it against the locked snapshot.
+    const meta = await findSessionMeta(sessionId);
+    if (!meta) throw new Error('Session not found');
+    const refined = refinedBinding(meta, requested, receipt);
+    if (!refined || JSON.stringify(meta.conversation) === JSON.stringify(refined)) return meta;
+  }
   const session = await withSessionsMetaMutation(async (metas, save) => {
     const index = metas.findIndex(meta => meta.id === sessionId);
     const current = index < 0 ? null : { ...metas[index] };
     if (!current) throw new Error('Session not found');
     let conversation = requested;
     if (receipt) {
-      const bound = normalizeConversation(current.conversation);
-      // Resolve against the current binding under the metadata mutation lock.
-      // A late receipt must not restore an unbound or transferred conversation.
-      if (!bound || (!sameConversation(bound, requested)
-          && JSON.stringify(bound) !== JSON.stringify(requested))) return current;
-      conversation = conversationAfterReceipt(bound, receipt);
+      conversation = refinedBinding(current, requested, receipt);
       if (!conversation) return current;
     }
     const other = conversation && metas.find(meta => meta.id !== sessionId && sameConversation(meta.conversation, conversation));

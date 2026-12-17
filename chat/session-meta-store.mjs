@@ -28,8 +28,6 @@ import {
   updateSessionPersonView,
 } from './session-person-view.mjs';
 
-let sessionsMetaCache = null;
-const sessionPointCache = new Map();
 const runSessionsMetaMutation = createSerialTaskQueue();
 
 
@@ -293,26 +291,15 @@ async function saveSessionsMetaUnlocked(list) {
   const dir = dirname(CHAT_SESSIONS_FILE);
   await ensureDir(dir);
   await writeJsonAtomic(CHAT_SESSIONS_FILE, list);
-  sessionsMetaCache = list;
   await catalog.adoptLegacy(list);
 }
 
 const catalog = createSessionCatalog(CHAT_SESSIONS_FILE, { normalize: value => normalizeStoredSessionMeta(value).meta });
 export async function loadSessionsMeta() {
-  const metas = await catalog.all();
-  // Only publish the most recent snapshot to synchronous readers.
-  const latest = await catalog.snapshot();
-  if (await latest.list === metas) { sessionsMetaCache = metas; sessionPointCache.clear(); }
-  return metas;
+  return catalog.all();
 }
 
 export async function pruneSessionCatalog() { return catalog.prune(); }
-
-export function findSessionMetaCached(sessionId) {
-  if (sessionPointCache.has(sessionId)) return sessionPointCache.get(sessionId);
-  if (!Array.isArray(sessionsMetaCache)) return null;
-  return sessionsMetaCache.find((meta) => meta.id === sessionId) || null;
-}
 
 // Detect writes made by another CLI/process without reprojection of every
 // Session. Serialize metadata only when its durable file actually changes.
@@ -329,10 +316,7 @@ export async function loadSessionMetaVersionIndex() {
 }
 
 export async function findSessionMeta(sessionId) {
-  const result = await catalog.get(sessionId);
-  sessionPointCache.set(sessionId, result);
-  if (sessionPointCache.size > 8192) sessionPointCache.delete(sessionPointCache.keys().next().value);
-  return result;
+  return catalog.get(sessionId);
 }
 
 export async function findSessionByExternalTriggerId(externalTriggerId) {
@@ -343,9 +327,7 @@ export async function findSessionByExternalTriggerId(externalTriggerId) {
 }
 
 export async function withSessionsMetaMutation(mutator) {
-  if (await catalog.enabled()) return catalog.mutateAll((metas, save) => mutator(metas, async list => {
-    await save(list); sessionsMetaCache = list; sessionPointCache.clear();
-  }));
+  if (await catalog.enabled()) return catalog.mutateAll(mutator);
   return runSessionsMetaMutation(async () => {
     const metas = await loadSessionsMeta();
     return mutator(metas.slice(), saveSessionsMetaUnlocked);
@@ -353,10 +335,7 @@ export async function withSessionsMetaMutation(mutator) {
 }
 
 export async function mutateSessionMeta(sessionId, mutator) {
-  if (await catalog.enabled()) {
-    const result = await catalog.mutateOne(sessionId, mutator);
-    sessionPointCache.set(sessionId, result.meta); return result;
-  }
+  if (await catalog.enabled()) return catalog.mutateOne(sessionId, mutator);
   return withSessionsMetaMutation(async (metas, saveSessionsMeta) => {
     const index = metas.findIndex((meta) => meta.id === sessionId);
     if (index === -1) return { meta: null, changed: false };

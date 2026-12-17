@@ -1,3 +1,4 @@
+import { protectScheduleSessions } from '../lib/session-activity.mjs';
 import { normalizeScheduledSessionTemplate as normalizeSessionTemplate } from '../lib/scheduled-session.mjs';
 import { scheduledRuntimeIntent, patchScheduledRuntime } from '../lib/scheduled-runtime-policy.mjs';
 import { createHash, randomBytes } from 'crypto';
@@ -382,6 +383,7 @@ async function saveSchedulesUnlocked(schedules) {
     throw error;
   }
   schedulesCache = schedules;
+  protectScheduleSessions(schedulesCache.filter(task => task.status === 'active'));
   const stat = await statOrNull(CHAT_RECURRING_SCHEDULES_FILE);
   schedulesCacheMtimeMs = stat?.mtimeMs || Date.now();
 }
@@ -408,6 +410,7 @@ async function loadSchedules() {
     }
   }
   schedulesCache = schedules;
+  protectScheduleSessions(schedulesCache.filter(task => task.status === 'active'));
   if (changed) await saveSchedulesUnlocked(schedules);
   else schedulesCacheMtimeMs = mtimeMs;
   return schedulesCache;

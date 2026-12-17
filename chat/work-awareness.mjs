@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { loadSessionsMeta, withSessionsMetaMutation } from './session-meta-store.mjs';
+import { loadSessionsMeta, mutateSessionMeta, withSessionsMetaMutation } from './session-meta-store.mjs';
 import { appendEvent } from './history.mjs';
 import { findIdentity, getCachedAuthDocument, SYSTEM_PERSON_ID } from '../lib/auth-config.mjs';
 import { loadProjectMemoryRuntime } from './project-memory-runtime.mjs';
@@ -66,6 +66,29 @@ async function mutate(sessionId, action, change) {
       broadcastAll({ type: 'session_invalidated', sessionId: changedId });
     }
   });
+  return auditWorkChange(sessionId, action, result);
+}
+
+// Intent text and Run outcomes are not work search entries. Only changes to
+// actual works/summaries need to invalidate related Sessions. Explicit work
+// links and decisions keep their multi-record transaction.
+async function mutateIntent(sessionId, action, change) {
+  let result;
+  const { meta, changed } = await mutateSessionMeta(sessionId, draft => {
+    const data = clone(state(draft));
+    result = change(data);
+    if (result.duplicate) return false;
+    data.revision += 1;
+    draft.workAwareness = data;
+    if (action === 'input-intent') draft.updatedAt = result.intent.updatedAt;
+    return true;
+  });
+  if (!meta) fail('Session not found', 404);
+  if (changed) broadcastAll({ type: 'session_invalidated', sessionId });
+  return auditWorkChange(sessionId, action, result);
+}
+
+async function auditWorkChange(sessionId, action, result) {
   if (!result?.duplicate) {
     // Session metadata is canonical. Audit append failure cannot roll it back
     // or justify replaying a publication; the result exposes that failure.
@@ -119,19 +142,19 @@ export async function recordWorkInput(session, record) {
   if (command) return decideWorkSuggestion({ sessionId: session.id, suggestionId: command[2],
     action: command[1] === '拒绝协作建议' ? 'reject' : command[3] === '发布' ? 'publish' : command[3] === '执行' ? 'approve' : 'invalid',
     actor, requestId: record.requestId });
-  return mutate(session.id, 'input-intent', (data, sessions) => {
+  return mutateIntent(session.id, 'input-intent', data => {
     if (data.intents.some(entry => entry.requestId === record.requestId)) return { duplicate: true };
     const intent = { id: id('intent_', record.requestId), requestId: record.requestId, runId: record.runId,
       goal: clean(record.text, 600), status: 'unclassified-input', projects, actor, updatedAt: now(),
       source: { requestId: record.requestId, messageId: record.options?.sourceContext?.messageId || '' } };
     data.intents = [...data.intents.slice(-7), intent];
-    return { intent, related: relatedWorkFromSessions(sessions, { sessionId: session.id, query: intent.goal }) };
+    return { intent };
   });
 }
 
 export async function recordWorkOutcome(sessionId, record, run) {
   if (!record || record.options?.workReference || record.options?.internalOperation) return {};
-  return mutate(sessionId, 'run-outcome', data => {
+  return mutateIntent(sessionId, 'run-outcome', data => {
     const intent = data.intents.find(entry => entry.requestId === record.requestId);
     if (!intent || intent.outcome?.runId === run.id) return { duplicate: true };
     intent.outcome = { runId: run.id, runState: run.state, responseId: record.responseId,

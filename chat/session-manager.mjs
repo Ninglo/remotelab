@@ -1,3 +1,4 @@
+import { setActiveSessionCheck } from '../lib/session-activity.mjs';
 import { checkDelegationRole, executionRole, roleInstructions } from './planned-execution.mjs';
 import { completeCodexExecution } from './codex-execution-return.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
@@ -3606,6 +3607,8 @@ const requestRuntime = createRequestRuntime({
   },
   onError: (error, sessionId) => console.error(`[requests] ${sessionId}: ${error.stack || error}`),
 });
+
+setActiveSessionCheck(id => requestRuntime.active(id).length > 0);
 
 export async function submitHttpMessage(sessionId, text, images, options = {}, { feishuAdmissionOnly = false } = {}) {
   // An explicitly requested reply route is part of admission's durable contract.
