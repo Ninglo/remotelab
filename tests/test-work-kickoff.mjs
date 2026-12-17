@@ -108,8 +108,8 @@ try {
   const obsolete = await propose('Old packet'); await propose('Changed packet');
   assert.equal(decide(await findSessionMeta('source'), pending(obsolete), [KICKOFF_CHOICES[0]]), null);
   const changing = await propose('Mode changed'); const changingAnswer = await answer(changing);
-  await mode.change(origin.target, 'listening', { controlId: 'listen' });
-  await assert.rejects(propose('Listening invitation cannot propose'), /active participation/);
+  await mode.change(origin.target, 'paused', { controlId: 'pause-before-answer' });
+  await assert.rejects(propose('Paused topic cannot propose'), /active participation/);
   await validateExecutionPlanRequest({ options: { workPlanReview: { sourceSessionId: 'source', planId: execution.id } } });
   await assert.rejects(validateExecutionPlanRequest(childInput), /mode changed/);
   await assert.rejects(accept(changingAnswer, api), /mode or target changed/);
@@ -147,7 +147,7 @@ try {
   const late = await propose('Mode change while provider sends'); await accept(await answer(late), api);
   const lateClaim = await claimSourceDelivery({ connector: 'feishu', sourceRouteId: 'bot' });
   const beforeLate = submissions;
-  await mode.change(origin.target, 'listening', { controlId: 'late-listen' });
+  await mode.change(origin.target, 'paused', { controlId: 'late-pause' });
   await assert.rejects(completeSourceDelivery(lateClaim.delivery.id, lateClaim.leaseId,
     { messageId: 'om_late', threadId: 'omt_late' }, api), /mode changed/);
   assert.equal((await getSourceDelivery(lateClaim.delivery.id)).state, 'delivered', 'retain real provider evidence even when execution is fenced');

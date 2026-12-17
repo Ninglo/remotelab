@@ -64,11 +64,18 @@ try {
   assert.doesNotMatch(JSON.stringify(durable), /never-persist-this-token/);
   const entered = deferred();
   const release = deferred();
+  const received = deferred();
+  patch = async ({ path, data }) => { received.resolve([path.message_id, JSON.parse(data.content)]); return { code: 0 }; };
   deps.request = async (_path, { body }) => { attempts.push(body); entered.resolve(); await release.promise; return { response: { ok: true } }; };
   const recovered = botInbox('native-inbox', { restart: true });
   recovered.start();
   await entered.promise;
   try {
+    const [id, card] = await received.promise;
+    assert.equal(id, original.messageId);
+    assert.equal(card.header.title.content, '已收到回答');
+    assert.doesNotMatch(JSON.stringify(card), /callback|已回答|提交答案/);
+    assert.equal(attempts[0].feishuAdmissionOnly, true);
     const before = performance.now();
     assert.equal((await accept(recovered, duplicate)).toast.type, 'info');
     assert.match((await accept(recovered, other)).toast.content, /本次未采用/);
@@ -82,6 +89,94 @@ try {
   assert.equal(attempts[0].requestId, 'feishu-question:event-a');
   assert.match(notices.pop(), /已有回答/);
 
+  // The Session and callback can both proceed while the temporary PATCH stalls.
+  // Its completion must never overwrite the final answer on that same card.
+  const openQuestion = async id => {
+    const delivery = { ...identity, id, nativeQuestion: { ...question, id }, target };
+    const card = await sendNativeQuestionCard(runtime, delivery);
+    return { delivery, click: raw(card.messageId, id, { ...value, questionId: id }) };
+  };
+  const ordered = await openQuestion('ordered');
+  const seen = [], writing = deferred(), resume = deferred(), posted = deferred();
+  patch = async ({ data }) => {
+    seen.push(JSON.parse(data.content).header.title.content);
+    if (seen.length === 1) { writing.resolve(); await resume.promise; }
+    return { code: 0 };
+  };
+  deps.request = async () => { posted.resolve(); return { response: { ok: true } }; };
+  const orderedInbox = botInbox('ordered');
+  await accept(orderedInbox, ordered.click);
+  const processing = idleWithin(orderedInbox);
+  await Promise.all([writing.promise, posted.promise]);
+  const answered = sendNativeQuestionCard(runtime, { ...ordered.delivery, nativeQuestion: {
+    ...ordered.delivery.nativeQuestion, state: 'answered', statusText: '已回答：A' } });
+  resume.resolve();
+  await Promise.all([processing, answered]);
+  assert.deepEqual(seen, ['已收到回答', '已回答']);
+  assert.equal((await accept(orderedInbox, ordered.click)).toast.type, 'success');
+
+  // A rejected request can be corrected. A late rejection after cancellation
+  // must not restore the buttons. A custom answer never enters the interim card.
+  for (const outcome of ['rejected', 'cancelled', 'expired']) {
+    const { delivery, click } = await openQuestion(outcome);
+    const pending = structuredClone(observedCard);
+    if (outcome === 'cancelled') {
+      delete click.event.action.value.option;
+      click.event.action.form_value = { answer: 'private answer' };
+    }
+    const started = deferred(), views = [];
+    patch = async ({ data }) => { views.push(JSON.parse(data.content)); started.resolve(); return { code: 0 }; };
+    deps.request = async () => {
+      await started.promise;
+      if (outcome === 'cancelled') await sendNativeQuestionCard(runtime, { ...delivery,
+        nativeQuestion: { ...delivery.nativeQuestion, state: 'cancelled', statusText: '已取消' } });
+      return { response: { ok: false, status: 409 }, json: { code: outcome === 'expired' ? 'QUESTION_EXPIRED' : 'SESSION_BUSY' } };
+    };
+    const inbox = botInbox(outcome);
+    await accept(inbox, click);
+    await idleWithin(inbox);
+    // A duplicate pending delivery drains earlier writes without reopening a closed card.
+    await sendNativeQuestionCard(runtime, delivery);
+    assert.equal(views.length, 2);
+    assert.doesNotMatch(JSON.stringify(views[0]), /private answer|callback/);
+    if (outcome === 'rejected') {
+      assert.equal(views[1].header.title.content, '回答未提交');
+      assert.deepEqual(views[1].body, pending.body);
+    }
+    else assert.equal(views[1].header.title.content, outcome === 'cancelled' ? '已取消' : '问题已结束');
+    assert.match(notices.pop(), /未获接纳/);
+  }
+
+  const uncertain = await openQuestion('uncertain');
+  const retries = [], updates = [], failures = [];
+  patch = async ({ data }) => { updates.push(JSON.parse(data.content).header.title.content); return { code: 0 }; };
+  deps.request = async (_, { body }) => {
+    retries.push(body);
+    if (retries.length === 1) throw new Error('lost response');
+    return { response: { ok: true }, json: { duplicate: true } };
+  };
+  const retryInbox = botInbox('uncertain', { onError: error => failures.push(error) });
+  retryInbox.start();
+  await accept(retryInbox, uncertain.click);
+  await retryInbox.idle(); retryInbox.stop();
+  await sendNativeQuestionCard(runtime, uncertain.delivery);
+  assert.equal(failures.length, 1);
+  assert.equal(retries.length, 2);
+  assert.deepEqual(retries[0], retries[1]);
+  assert.deepEqual(updates, ['已收到回答', '提交待确认', '已收到回答']);
+
+  const broken = await openQuestion('patch-error');
+  let submits = 0;
+  patch = async () => ({ code: 99991400 });
+  deps.request = async () => { submits++; return { response: { ok: true } }; };
+  const brokenInbox = botInbox('patch-error');
+  await accept(brokenInbox, broken.click);
+  await idleWithin(brokenInbox);
+  await sendNativeQuestionCard(runtime, broken.delivery);
+  assert.equal(submits, 1);
+  assert.equal((await accept(brokenInbox, broken.click)).toast.type, 'success');
+  assert.equal(notices.length, 0);
+
   const denied = await sendNativeQuestionCard(runtime, { ...identity, id: 'denied', nativeQuestion: { ...question, id: 'denied' }, target });
   const denyInbox = botInbox('deny-inbox');
   const queued = raw(denied.messageId, 'revoked', { ...value, questionId: 'denied' });
@@ -89,7 +184,7 @@ try {
   permit = false;
   await idleWithin(denyInbox);
   permit = true;
-  assert.equal(attempts.length, 1, 'permissions are enforced again after receipt');
+  assert.equal(submits, 1, 'permissions are enforced again after receipt');
   assert.equal(notices.length, 0);
   assert.equal((await acceptFeishuChoiceAction(runtime, queued, { authorize: () => true,
     inbox: { accept: async () => { throw Error('storage unavailable'); } } })).toast.type, 'error');

@@ -236,8 +236,13 @@ questions appear in order.
 The Feishu option callback authorizes the actual clicker from the authenticated
 operator, tenant and configured app, then keeps that identity on the submitted
 Request. Feishu needs a response within three seconds; the callback acknowledges
-only durable receipt, not a completed answer. The connector applies the answer
-in the background and updates the original question through source delivery.
+durable receipt. The background worker reserves the first valid answer and
+updates the original card to `已收到回答` in parallel with Session submission.
+This temporary view hides the controls and omits the submitted text. A failed
+visual update cannot replay the answer. If submission is uncertain the card
+can show `提交待确认` while retries retain the original request ID. Source delivery
+owns the confirmed result, including cancellation and timeout. Both updates use
+the same per-card queue so a delayed acknowledgement cannot replace that result.
 A denial on this card requires callback/receipt inspection before claiming
 that the person lacks a role or needs to repeat OAuth.
 

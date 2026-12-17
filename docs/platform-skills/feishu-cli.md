@@ -106,8 +106,12 @@ timeout reminder. Pending questions use an orange header labelled `请选择 · 
 single-choice buttons share rows of two; long labels use full rows, and each
 explanation stays with its option. Optional custom input stays collapsed and
 uses a full-width input and a primary `提交答案` button; multi-select has its own
-`提交选择` button. A user answer changes the original header to green `已回答`
-and shows the answer, with the original question behind an expander. Native sync
+`提交选择` button. After reserving an answer, the connector changes the original
+card to blue `已收到回答` and hides the controls while confirmation is pending.
+An uncertain submission shows `提交待确认`. A definite rejection restores the
+controls if the question is still open. Only a confirmed answer changes the
+header to green `已回答` and shows the answer, with the original question
+behind an expander. Native sync
 confirmation shows its readable processing outcome on that same card, without
 another success-status message. The raw choice and protocol ID remain in durable
 records, while button labels omit the ID. Review results return in a detail card

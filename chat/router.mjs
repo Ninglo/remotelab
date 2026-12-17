@@ -294,8 +294,8 @@ async function readSessionMessagePayload(req, pathname) {
       source: typeof payload?.source === 'string' ? payload.source.trim() : '',
       sourceContext: payload?.sourceContext && typeof payload.sourceContext === 'object' ? payload.sourceContext : null,
       sourceDelivery: payload?.sourceDelivery,
-      ...(payload?.feishuCompare ? { feishuCompare: payload.feishuCompare,
-        feishuAdmissionOnly: payload.feishuAdmissionOnly === true } : {}),
+      feishuAdmissionOnly: payload?.feishuAdmissionOnly === true,
+      ...(payload?.feishuCompare ? { feishuCompare: payload.feishuCompare } : {}),
       ...(payload?.recordUserMessage === false ? { recordUserMessage: false } : {}),
       attachments,
     };

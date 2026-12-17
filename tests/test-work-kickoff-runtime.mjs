@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setIsolatedTestHome } from './isolate-test-environment.mjs';
+import { seedNativeTestAccount, setIsolatedTestHome } from './isolate-test-environment.mjs';
 const home = await mkdtemp(join(tmpdir(), 'kickoff-native-'));
 setIsolatedTestHome(home);
 const dir = join(home, '.config/remotelab'), bin = join(home, 'bin'), connectorDir = join(dir, 'feishu-connectors/bot');
 await mkdir(connectorDir, { recursive: true }); await mkdir(bin);
+process.env.REMOTELAB_MACHINE_CODEX_HOME = await seedNativeTestAccount(home, dir, bin);
 const fixture = await readFile(new URL('./fixtures/native-codex-app-server.cjs', import.meta.url), 'utf8');
 await writeFile(join(bin, 'fake-kickoff'), fixture.replace("  } else if (method === 'turn/steer') {", "    if (!text.includes('ASK_NATIVE_QUESTION')) finish();\n  } else if (method === 'turn/steer') {").replace("question: '选择输出形式？', header: '形式', options: [{ label: '简短', description: '摘要' }, { label: '详细', description: '完整内容' }]",
   "...JSON.parse(fs.readFileSync(path.join(root, 'kickoff-question.json'), 'utf8'))"));

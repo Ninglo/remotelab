@@ -193,6 +193,12 @@ See [execution ownership](project-architecture.md#execution-ownership-and-asynch
 
 A protocol acknowledgement or optional “received” notice is not the final AI response. Failure of a decorative acknowledgement must not block admission.
 
+For a JSON message with a stable `requestId`, the authenticated Feishu connector
+can request `feishuAdmissionOnly: true` when both `sourceContext` and
+`sourceDelivery` identify Feishu. This skips building and returning Session
+details for ordinary messages and question answers. The receipt still includes
+the request, run and response IDs, queue status and duplicate flag.
+
 All connectors use this durable request/outbox contract. Feishu binds Sessions
 at intake and also snapshots each inbound message's reply anchor in
 `sourceDelivery`. WeChat and Email callers may supply the same request-scoped

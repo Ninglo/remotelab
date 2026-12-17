@@ -33,10 +33,12 @@ const optionRows = (options, button) => {
 function questionHeader(question, options) {
   if (question.state === 'pending') return {
     template: 'orange',
-    title: plain(options.length ? `请选择 · ${question.question.multiSelect ? '多选' : '单选'}` : '请填写答案'),
+    title: plain(question.rejected ? '回答未提交' : options.length ? `请选择 · ${question.question.multiSelect ? '多选' : '单选'}` : '请填写答案'),
     subtitle: plain(options.length ? question.question.multiSelect
       ? '可选多项，选好后提交' : '点击一个选项即可提交' : '填写后提交'),
   };
+  if (question.state === 'received') return { template: 'blue', title: plain('已收到回答') };
+  if (question.state === 'unconfirmed') return { template: 'orange', title: plain('提交待确认') };
   if (question.state === 'answered') return { template: 'green', title: plain('已回答') };
   if (question.state === 'superseded') return { template: 'grey', title: plain('已接续后续消息') };
   if (question.state === 'timeout') return { template: 'blue',
@@ -87,14 +89,47 @@ export function buildNativeQuestionCard(identity, question) {
 // One original message, with a durable creation fence and receipt. A state
 // update without an original card never creates a late attention message.
 export function sendNativeQuestionCard(runtime, delivery) {
-  runtime.nativeQuestionRenderQueue ||= createKeyedTaskQueue();
   const identity = { sessionId: delivery.sessionId, runId: delivery.runId, questionId: delivery.nativeQuestion.id };
-  // Only successive versions of the same card need ordered network writes.
-  return runtime.nativeQuestionRenderQueue(receiptPath(runtime, identity), () => renderNativeQuestionCard(runtime, delivery));
+  return withRender(runtime, identity, () => renderNativeQuestionCard(runtime, identity, delivery));
 }
 
-async function renderNativeQuestionCard(runtime, delivery) {
-  const identity = { sessionId: delivery.sessionId, runId: delivery.runId, questionId: delivery.nativeQuestion.id };
+function withRender(runtime, identity, operation) {
+  // Only successive versions of the same card need ordered network writes.
+  runtime.nativeQuestionRenderQueue ||= createKeyedTaskQueue();
+  return runtime.nativeQuestionRenderQueue(receiptPath(runtime, identity), operation);
+}
+
+async function patchQuestion(app, messageId, content) {
+  const response = await app.patch({ path: { message_id: messageId }, data: { content } });
+  if (response?.code !== 0) throw feishuResponseError(response, 'Failed to update native question card');
+}
+
+// A receipt is only a temporary view. Never advance the question state or its
+// delivery hash here. Re-read inside the same queue as final delivery so a
+// delayed receipt cannot overwrite an answer, cancellation or newer attempt.
+function showSubmission(runtime, { sessionId, runId, questionId }, submission, phase) {
+  const identity = { sessionId, runId, questionId };
+  return withRender(runtime, identity, async () => {
+    const card = await readRecord(receiptPath(runtime, identity));
+    if (!card?.messageId || card.state !== 'pending') return;
+    const restoring = phase === 'rejected' || phase === 'expired';
+    if (restoring ? card.submission : card.submission?.body.requestId !== submission.body.requestId) return;
+    const view = { question: card.question, deadline: card.deadline, state: 'pending', rejected: phase === 'rejected' };
+    if (phase === 'expired' || (restoring && nativeQuestionDeadlineExpired(card.deadline))) {
+      view.state = 'ended';
+      view.statusText = '问题已结束，这次回答未生效。';
+    } else if (!restoring) {
+      view.state = phase;
+      view.statusText = phase === 'received' ? '正在确认，无需重复提交。' : '暂时无法确认提交结果，请留意原话题的通知。';
+    }
+    await patchQuestion(runtime.appClient.im.v1.message, card.messageId, JSON.stringify(buildNativeQuestionCard(identity, view)));
+  }).catch(error => {
+    // A visual update must never fail or replay the underlying submission.
+    console.warn(`[feishu-native-question] ${phase} update failed: ${error?.code || error?.name || 'unknown'}`);
+  });
+}
+
+async function renderNativeQuestionCard(runtime, identity, delivery) {
   const path = receiptPath(runtime, identity);
   const prior = await readRecord(path);
   const question = delivery.nativeQuestion;
@@ -106,8 +141,7 @@ async function renderNativeQuestionCard(runtime, delivery) {
   const app = runtime.appClient.im.v1.message;
   let receipt = prior;
   if (prior?.messageId) {
-    const response = await app.patch({ path: { message_id: prior.messageId }, data: { content } });
-    if (response?.code !== 0) throw feishuResponseError(response, 'Failed to update native question card');
+    await patchQuestion(app, prior.messageId, content);
   } else {
     if (prior?.creating) throw Object.assign(new Error('Question card creation outcome is unknown; inspect before retrying'), { definiteFailure: true });
     const target = delivery.target;
@@ -200,7 +234,7 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
           if (card.state !== 'pending' || nativeQuestionDeadlineExpired(card.deadline)) return reply('问题已结束，未应用这次选择；需要修改时请直接说明。');
           const eventId = trim(raw?.header?.event_id || event.event_id) || hash(JSON.stringify([messageId, actor, text]));
           submission = { actor, text, body: {
-            requestId: `feishu-question:${eventId}`, nativeQuestionId: value.questionId, text,
+            requestId: `feishu-question:${eventId}`, nativeQuestionId: value.questionId, text, feishuAdmissionOnly: true,
             sourceContext: { connector: 'feishu', sourceRouteId: runtime.config.sourceRouteId || 'default',
               chatId, chatType: card.target.chatType, messageId, appId: summary.appId, tenantKey, sender: summary.sender,
               createTime: String(receivedAt), messageType: 'interactive',
@@ -214,7 +248,15 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
       if (!admitted.submission) return admitted;
       const { submission } = admitted;
       return await withSubmission(runtime, path + ':' + submission.body.requestId, async () => {
-        const result = await request(`/api/sessions/${encodeURIComponent(value.sessionId)}/messages`, { method: 'POST', body: submission.body });
+        const feedback = phase => { if (background) void showSubmission(runtime, value, submission, phase); };
+        feedback('received');
+        let result;
+        try {
+          result = await request(`/api/sessions/${encodeURIComponent(value.sessionId)}/messages`, { method: 'POST', body: submission.body });
+        } catch (error) {
+          feedback('unconfirmed');
+          throw error;
+        }
         if (result.response?.ok) {
           await withReceipt(runtime, value, async () => {
             const latest = await readRecord(path);
@@ -230,10 +272,12 @@ export async function handleNativeQuestionCardAction(runtime, raw, { request, au
             if (latest.submission?.body.requestId === submission.body.requestId && !latest.submission.accepted)
               await writeDurableJson(path, { ...latest, submission: null });
           });
+          feedback(result.json?.code === 'QUESTION_EXPIRED' ? 'expired' : 'rejected');
         }
         if (background && !result.response?.ok) {
           const status = result.response?.status;
           if (!status || status >= 500 || [408, 425, 429].includes(status)) {
+            feedback('unconfirmed');
             throw Object.assign(new Error('Native question admission is unconfirmed'), { httpStatus: status });
           }
           return reply('选择未获接纳。请核对原问题状态，或在原话题直接说明。');
@@ -258,7 +302,7 @@ function saveCard(runtime, identity, value) {
     const path = receiptPath(runtime, identity);
     const current = await readRecord(path);
     await writeDurableJson(path, { ...current, ...value,
-      ...(current?.submission ? { submission: current.submission } : {}),
+      ...(Object.hasOwn(current || {}, 'submission') ? { submission: current.submission } : {}),
     });
   });
 }

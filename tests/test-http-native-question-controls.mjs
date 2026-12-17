@@ -85,9 +85,13 @@ try {
     const payload = { text: '2', requestId: inputKind === 'feishu-control' ? `feishu-question:${caseId}` : `answer-${caseId}`,
       ...(inputKind !== 'typed' ? { nativeQuestionId: question.questionId } : {}),
       ...(inputKind === 'control' ? { nativeQuestionAnswerSource: 'control' } : {}),
+      ...(inputKind === 'feishu-control' ? { feishuAdmissionOnly: true,
+        sourceContext: { connector: 'feishu', messageType: 'interactive', messageId: 'om_question' },
+        sourceDelivery: conversation } : {}),
     };
     const answered = await request('POST', messages, payload, inputKind === 'feishu-control');
     assert.equal(answered.status, 202, JSON.stringify(answered.json));
+    if (inputKind === 'feishu-control') assert.equal(answered.json.session, undefined);
     await until(async () => (await request('GET', `/api/sessions/${sessionId}/events?filter=all`)).json.events
       ?.find(event => event.questionState === 'answered'));
     await until(async () => (await request('GET', `/api/sessions/${sessionId}?view=sidebar`)).json.session.activity.run.waiting === false);
@@ -104,7 +108,8 @@ try {
     assert.deepEqual(nativeAnswers[0].result.answers.format.answers, ['详细'], 'the native Harness received the actual selected option');
     const duplicate = await request('POST', messages, payload, inputKind === 'feishu-control');
     assert.equal(duplicate.status, 200); assert.equal(duplicate.json.duplicate, true);
-    const late = await request('POST', messages, { ...payload, nativeQuestionId: question.questionId, requestId: `late-${caseId}` });
+    const late = await request('POST', messages, { ...payload, nativeQuestionId: question.questionId, requestId: `late-${caseId}` },
+      inputKind === 'feishu-control');
     assert.equal(late.status, 409); assert.equal(late.json.code, 'QUESTION_EXPIRED');
   }
   for (const [protocol, answer] of [['blocking', 'web'], ['blocking', 'feishu'], ['async', 'web'], ['async', 'feishu']]) {
@@ -178,5 +183,5 @@ try {
   console.log('native question continuation: Web and Feishu ordinary replies release blocking/async questions, preserve audit, reject old cards and replay once');
 } finally {
   const exited = once(server, 'exit'); server.kill('SIGTERM'); await exited;
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
