@@ -87,3 +87,17 @@ and retire their shortcut aliases, so that an older server never exposes a
 scoped key through a saved tool or Feishu route. Do not rollback by marking a
 private or group source Public. Preserve account records, provider sessions,
 and audit metadata for reactivation.
+
+## Claude daily quotas
+
+Ask the instance operator to check the source membership and daily limits separately.
+A quota change never grants access. To enforce only a per-person token budget,
+set `perPersonDailyMessages` to `9007199254740991` (`Number.MAX_SAFE_INTEGER`)
+in the private version 1 `usage-quota.json`. This integer keeps the file readable
+by earlier servers. Zero blocks even the first request. Check the per-person
+`overrides` for both fields. An explicit message cap still applies to that person.
+
+Verify with an isolated ledger. A request below the token budget can start after
+the former message limit. At the budget, new requests are rejected until the next
+local day in the configured time zone. Existing usage, site limits and in-flight
+runs are unchanged. See the [Feishu quota display](feishu-web-topics.md).

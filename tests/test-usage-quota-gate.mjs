@@ -119,6 +119,26 @@ try {
     await ledger(root, Array.from({ length: 31 }, () => usage('many', 10)));
     await rejectQuota(root, /消息额度.*31 条 \/ 上限 30 条/);
   });
+  await run('token-only quota keeps daily boundaries and explicit message caps', async () => {
+    const root = await fixture({ ...defaults, perPersonDailyTokens: 1_000_000,
+      perPersonDailyMessages: Number.MAX_SAFE_INTEGER, overrides: {
+        [otherPerson]: { perPersonDailyMessages: 100 }, person_blocked: { perPersonDailyMessages: 0 },
+      } });
+    await record('normal', personId, root);
+    await record('limited', otherPerson, root);
+    const rows = Array.from({ length: 100 }, () => [usage('normal', 1), usage('limited', 1)]).flat();
+    await ledger(root, [...rows, usage('normal', 999899)]);
+    await check(root);
+    const view = await getPersonalUsageQuota(personId, [tool], { root, now });
+    assert.equal(view.tokens.remaining, 1);
+    assert.equal(view.messages.used, 101);
+    assert.equal(view.messages.limit, Number.MAX_SAFE_INTEGER);
+    await rejectQuota(root, /消息额度.*100 条/, { personId: otherPerson });
+    await rejectQuota(root, /消息额度.*上限 0 条/, { personId: 'person_blocked' });
+    await ledger(root, [...rows, usage('normal', 999900)]);
+    await rejectQuota(root, /已用 100 万 tokens.*上限 100 万/);
+    await check(root, {}, new Date(view.resetsAt));
+  });
   await run('at the token, message and site thresholds rejects (>=)', async () => {
     const root = await fixture();
     await record('equal', personId, root);

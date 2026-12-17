@@ -18,8 +18,11 @@
         const short = value => value >= 10000 ? `${Number((value / 10000).toFixed(2))} 万` : n(value);
         const {tokens, messages} = personal;
         const resetTime = new Intl.DateTimeFormat('zh-CN', { timeZone: personal.timeZone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(reset);
-        view.summary = `我的今日额度 · 剩 ${short(tokens.remaining)} / ${short(tokens.limit)} Token · ${n(messages.remaining)} / ${n(messages.limit)} 条`;
-        view.detail = `Claude 个人额度（${personal.timeZone === 'Asia/Shanghai' ? '北京时间' : personal.timeZone} ${resetTime}重置）：已用 ${n(tokens.used)} / ${n(tokens.limit)} Token，剩 ${n(tokens.remaining)}；已用 ${n(messages.used)} / ${n(messages.limit)} 条，剩 ${n(messages.remaining)} 条。只计已入账用量，不代表服务商账号余额。`;
+        const tokenOnly = messages.limit === Number.MAX_SAFE_INTEGER;
+        const messageBalance = tokenOnly ? '' : ` · ${n(messages.remaining)} / ${n(messages.limit)} 条`;
+        const messageDetail = tokenOnly ? '消息条数不限' : `已用 ${n(messages.used)} / ${n(messages.limit)} 条，剩 ${n(messages.remaining)} 条`;
+        view.summary = `我的今日额度 · 剩 ${short(tokens.remaining)} / ${short(tokens.limit)} Token${messageBalance}`;
+        view.detail = `Claude 个人额度（${personal.timeZone === 'Asia/Shanghai' ? '北京时间' : personal.timeZone} ${resetTime}重置）已用 ${n(tokens.used)} / ${n(tokens.limit)} Token，剩 ${n(tokens.remaining)}。${messageDetail}。只计已入账用量，服务商账号余额另计。`;
         view.deadlines = [sample + 10 * 60_000, reset];
       } else {
         view.summary = '我的 Claude 额度 · 暂不可用';
