@@ -634,10 +634,16 @@ handoff setting for eligible turns. Remove the new setting and reload to revert.
 
 The parent decides the plan, constraints and acceptance checks. Simple questions
 stay with the parent. Live robot operation stays with Claude. For other execution,
-the parent passes the full plan to an internal Codex child, which returns evidence
-and stops affected steps if the plan needs a decision. The child may not delegate
-again. Work division is guided by instructions, and use of an internal Codex
-Session activates the server-side executor role. Existing safety rules still apply.
+the parent passes the chosen approach, targets, evidence, scope and acceptance
+checks to an internal Codex child. The Core selects the product default Codex
+model at High for that executor only. Ordinary Codex conversations, visible
+delegation and direct Claude runs keep their existing runtime selections.
+
+The executor is instructed to inspect only what the assigned steps and checks
+require, fix implementation errors within the plan, then stop after verification.
+A change of strategy goes back to the planner with evidence. The Core blocks
+further Session delegation. Tool scope is guided by instructions and existing
+authorization and safety controls still apply.
 
 The parent normally waits for the child result in the CLI. If an accepted wait
 fails, the diagnostic identifies the existing run. Inspect it before retrying.

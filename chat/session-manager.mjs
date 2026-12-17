@@ -1,5 +1,5 @@
 import { setActiveSessionCheck } from '../lib/session-activity.mjs';
-import { checkDelegationRole, executionRole, roleInstructions } from './planned-execution.mjs';
+import { checkDelegationRole, executionRole, plannedCodexRuntime, roleInstructions } from './planned-execution.mjs';
 import { completeCodexExecution } from './codex-execution-return.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
@@ -4527,10 +4527,10 @@ export async function delegateSession(sessionId, payload = {}) {
   const invokingRun = invokingId ? await getRun(invokingId) : null;
   checkDelegationRole(invokingRun);
   if (activeRunId && invokingId !== activeRunId) checkDelegationRole(await getRun(activeRunId));
-  const selection = await resolveDelegationRuntime(source, payload, id => id === invokingId ? invokingRun : getRun(id));
+  const executorRuntime = plannedCodexRuntime(invokingRun, sessionId, payload);
+  const planned = Boolean(executorRuntime);
+  const selection = executorRuntime ?? await resolveDelegationRuntime(source, payload, id => id === invokingId ? invokingRun : getRun(id));
   const nextTool = selection.tool;
-  const planned = invokingRun?.sessionId === sessionId && invokingRun.executionRole === 'planner'
-    && runInternally && nextTool === 'codex';
   const parent = planned ? await requests.byRunId(invokingId) : null;
   if (planned && (!parent || parent.sessionId !== sessionId || parent.result || parent.cancelRequestedAt
       || parent.options?.viewPersonId !== viewPersonId

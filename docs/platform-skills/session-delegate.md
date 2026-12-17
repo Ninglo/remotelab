@@ -112,8 +112,10 @@ a task or requiring authentication.
   and `--internal --final-only`, but is separate from visible manual delegation.
 
 An instance can enable [plan-led execution](../feishu-bot-setup.md) for local
-Antigravity and Claude Code. This uses a private Codex executor and the original
-planner reviews the returned evidence. If the waiting command disconnects after
+Antigravity and Claude Code. The private Codex executor uses High reasoning.
+The planner supplies the chosen steps, targets, evidence and acceptance checks.
+The executor verifies those steps and returns any decision to the planner
+without exploring alternatives. If the waiting command disconnects after
 admission, use its run ID to inspect the original execution. Do not resubmit it
 on a timeout. A late result can trigger one review in an unchanged originating
 conversation. A direct Claude request such as /claude fast cannot delegate.

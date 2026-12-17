@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { executionRole, checkDelegationRole, roleInstructions } from '../chat/planned-execution.mjs';
+import { buildCodexArgs } from '../chat/adapters/codex.mjs';
+import { PRODUCT_DEFAULT_CODEX_EFFORT } from '../lib/legacy-micro-agent.mjs';
+import { executionRole, checkDelegationRole, plannedCodexRuntime, roleInstructions } from '../chat/planned-execution.mjs';
 import { completeCodexExecution } from '../chat/codex-execution-return.mjs';
 import { buildDelegationHandoff } from '../chat/session-context-compaction.mjs';
 import { canForwardNativeRequest } from '../chat/native-request-dispatch.mjs';
@@ -34,6 +36,34 @@ test('opt-in only for full local planners and explicit execution children',()=>{
   assert.match(roleInstructions.executor,/parent owns all strategy/);
   assert.match(roleInstructions.planner,/--internal --wait/);
   assert.match(roleInstructions.planner,/Do not hand physical/);
+});
+test('only internal Codex work from a matching planner uses High, even when the parent uses another tier', () => {
+  const payload = { tool: 'codex', internal: true, effort: 'medium' };
+  for (const tool of [claude, agy]) {
+    const run = { sessionId: 'here', tool: tool.id, effort: 'xhigh', executionRole: executionRole(tool, {}, {}, true) };
+    const child = plannedCodexRuntime(run, 'here', payload);
+    assert.deepEqual(child, { tool: 'codex', model: 'gpt-6.3-astra', effort: 'high', thinking: false });
+    const args = buildCodexArgs('task', { model: child.model, reasoningEffort: child.effort,
+      developerInstructions: roleInstructions.executor, codexConfigOverrides: [] });
+    assert.equal(args[args.indexOf('-m') + 1], child.model);
+    assert.deepEqual(args.filter(arg => arg.startsWith('model_reasoning_effort=')), ['model_reasoning_effort=high']);
+    assert.ok(args.some(arg => arg.startsWith('developer_instructions=') && arg.includes('Do not try a different strategy')));
+    assert.equal(run.effort, 'xhigh');
+    assert.equal(plannedCodexRuntime(run, 'other', payload), null);
+    assert.equal(plannedCodexRuntime(run, 'here', { ...payload, internal: false }), null);
+    assert.equal(plannedCodexRuntime(run, 'here', { ...payload, tool: 'claude' }), null);
+    for (const role of ['', 'direct', 'review', 'executor']) {
+      assert.equal(plannedCodexRuntime({ ...run, executionRole: role }, 'here', payload), null);
+    }
+  }
+  assert.equal(plannedCodexRuntime(null, 'here', payload), null);
+  assert.equal(PRODUCT_DEFAULT_CODEX_EFFORT, 'xhigh');
+});
+test('planner supplies a decision and executor checks it without exploring other approaches', () => {
+  assert.match(roleInstructions.planner, /Resolve strategy questions before dispatch/);
+  assert.match(roleInstructions.executor, /Do not repeat the parent's investigation/);
+  assert.match(roleInstructions.executor, /Run the required tests/);
+  assert.match(roleInstructions.executor, /Stop when the acceptance criteria are met/);
 });
 test('an accepted plan cannot lose constraints from the middle',()=>{
   const task = 'x'.repeat(3000)+'STOP CONDITION'+'y'.repeat(3100);
