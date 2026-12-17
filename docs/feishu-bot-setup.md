@@ -582,8 +582,12 @@ the task. Inbox retries reuse the saved runtime selection.
 
 Use `/agy-h <task>`, `/agy-c <task>`, or `/agy-n <task>` for standard Antigravity on
 SG. They select Gemini Hydrogen XHigh, Carbon High, or Neon XHigh respectively.
-A verified sender's personal binding takes priority over the
-[SG shared Feishu login](personal-antigravity.md#sg-shared-login-for-feishu).
+All three use the SG host CLI login for the task and follow-ups, including when a
+personal login is bound. The Gemini branch of `/compare` follows `/agy-c`.
+A paused, removed or missing host login stops the request. Use `/status` to check
+the selection. Use `/harness antigravity` to switch back to personal-first
+[account selection](personal-antigravity.md#sg-shared-login-for-feishu).
+A different login starts a new native conversation in the same topic.
 
 Use `/agy-us hello zhangyu! calculate 1+1` to send the text after the first
 separator directly to the separate US Antigravity CLI. The selected Standard

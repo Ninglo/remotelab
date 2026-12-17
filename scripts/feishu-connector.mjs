@@ -1233,6 +1233,7 @@ async function submitRemoteLabRequest(runtime, summary, {
     ...(groupFeed ? { groupFeed: true } : {}),
     sourceContext: buildSessionSourceContext(mainline),
     ...(isQuickCommand ? { executionProfile: 'quick' } : {}),
+    ...(runtimeSelection.feishuAntigravityHost ? { feishuAntigravityHost: true } : {}),
     ...(runtimeSelection.mode === 'ui' && !effectiveSummary.runtimeSelectionOverride ? { useSessionRuntimeDefault: true } : {}),
     ...(runtimeSelection.model ? { model: runtimeSelection.model } : {}),
     ...(runtimeSelection.effort ? { effort: runtimeSelection.effort } : {}),
@@ -1339,6 +1340,7 @@ async function submitRemoteLabRequest(runtime, summary, {
     runtimeSelectionScope: 'auto',
     sourceContext: {
       ...buildMessageSourceContext(messageSummary),
+      ...(effectiveSummary.runtimeSelectionOverride?.feishuAntigravityHost ? { feishuAntigravityHost: true } : {}),
       ...(effectiveSummary.commandBlock?.commands?.some(c => c.name === 'claude' && c.direct)
         ? { claudeDirect: true } : {}),
       ...(groupSettings.selfReview ? { groupSelfReview: { enabled: true,
@@ -2661,7 +2663,7 @@ async function notifyFeishuAdmissionFailure(runtime, entry) {
   const bindingFailure = ['FEISHU_OBSERVATION_BINDING_REQUIRED', 'FEISHU_OBSERVATION_SOURCE_MISMATCH']
     .includes(entry.admissionFailureCode);
   const notification = await queueFeishuReply(runtime, summary,
-    bindingFailure
+    entry.admissionFailureCode === 'AGY_HOST_UNAVAILABLE' ? entry.admissionFailure : bindingFailure
       ? '这条消息已保存，但话题与原会话的关联校验失败，尚未交给助手。需要先修复关联；重复发送同样的内容不能解决这个问题。'
       : '这条消息已保存，但交给助手时被系统拒绝，尚未开始处理。失败记录已保留，需要排查后恢复。',
     { responseId: `feishu-ingress-failure:${entry.id}` });

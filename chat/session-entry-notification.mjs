@@ -1,3 +1,4 @@
+import { antigravityAccountLabel } from './antigravity-public-accounts.mjs';
 import { appendSessionEntryFooter, buildSessionEntry } from '../lib/session-navigation.mjs';
 import { normalizeConversation as normalizeSourceDeliveryPlan } from '../lib/conversation-target.mjs';
 
@@ -22,6 +23,8 @@ export function buildSessionEntryDeliveries(session, snapshot, options = {}) {
   if (feishu && (session?.privateConversationStart || !usesFeishuChatEntry(session, plan, options))) return [];
   const entry = buildSessionEntry(session, { runtimeSelection: options });
   if (!entry) return [];
+  const account = feishu && options.tool === 'antigravity' && antigravityAccountLabel(options.antigravityBindingRevision);
+  if (account) entry.runtimeDescription += ` · 账号：${account}`;
   const text = feishu ? '会话已创建。' : [
     '会话已创建。',
     `模型：${options.model || '默认（由 Harness 决定）'}`,

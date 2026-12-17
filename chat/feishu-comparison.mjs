@@ -39,7 +39,8 @@ export function comparisonInputs(profiles, options) {
     const { tool, model, effort, thinking } = profiles[i] || {};
     if (!(tool === harness || (id === 'claude' && tool === 'claude-topic-pilot'))
         || !model || typeof model !== 'string' || typeof effort !== 'string') fail('无法确认 ' + name + ' 的模型配置。');
-    return { id, name, runtimeSelection: { tool, model, effort, thinking: thinking === true },
+    return { id, name, runtimeSelection: { tool, model, effort, thinking: thinking === true,
+      ...(id === 'gemini' && profiles[i].feishuAntigravityHost === true ? { feishuAntigravityHost: true } : {}) },
       state: 'pending', dependsOn: [], writeScope: '独立回答', task: '独立回答原题', updates: [] };
   });
   // Do not project the source thread's history, sibling IDs or mutable group

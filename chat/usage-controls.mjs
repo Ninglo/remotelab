@@ -23,6 +23,6 @@ export function observeIntervention(sessionId, operation, auth, runId = '') {
 }
 
 export function runtimeUsageChanged(before, after) {
-  return JSON.stringify(['tool', 'model', 'effort', 'thinking', 'runtimeTier', 'feishuRuntimeSelection'].map(key => before?.[key] ?? null))
-    !== JSON.stringify(['tool', 'model', 'effort', 'thinking', 'runtimeTier', 'feishuRuntimeSelection'].map(key => after?.[key] ?? null));
+  const keys = ['tool', 'model', 'effort', 'thinking', 'runtimeTier', 'feishuRuntimeSelection', 'feishuAntigravityHost'];
+  return JSON.stringify(keys.map(key => before?.[key] ?? null)) !== JSON.stringify(keys.map(key => after?.[key] ?? null));
 }

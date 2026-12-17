@@ -80,6 +80,8 @@ try {
         if (Object.prototype.hasOwnProperty.call(options.body, 'model')) session.model = options.body.model;
         if (Object.prototype.hasOwnProperty.call(options.body, 'effort')) session.effort = options.body.effort;
         if (Object.prototype.hasOwnProperty.call(options.body, 'thinking')) session.thinking = options.body.thinking;
+        if (options.body.feishuAntigravityHost === true) session.feishuAntigravityHost = true;
+        else delete session.feishuAntigravityHost;
         session.feishuRuntimeSelection = {
           tool: session.tool,
           model: session.model,
@@ -198,6 +200,9 @@ try {
     assert.equal(admitted[0].messageText, '同一个问题\n/claude 也保留这行');
     assert.deepEqual(admitted[0].feishuCompare.profiles.map(p => [p.tool, p.model]),
       [['codex', 'frontier'], ['claude', 'claude-opus-5-5'], ['antigravity', 'gemini-4-carbon-high']]);
+    const { comparisonInputs } = await import('../chat/feishu-comparison.mjs');
+    const { branches } = comparisonInputs(admitted[0].feishuCompare.profiles, { sourceContext: {} });
+    assert.deepEqual(branches.map(b => b.runtimeSelection.feishuAntigravityHost), [undefined, undefined, true]);
     await control('/summary', { messageId: 'follow', rootId: 'm1' });
     assert.deepEqual(admitted[1]?.feishuCompare, { action: 'summary' });
     await control('/compare 新任务', { messageId: 'follow', rootId: 'm1' });
@@ -360,13 +365,26 @@ try {
   assert.equal(session.feishuRuntimeSelection.tool, 'agy-us');
   assert.equal(session.feishuRuntimeSelection.model, 'gemini-4-hydrogen-xhigh');
   assert.equal(sotaSummary.messageText, 'hello');
+  assert.equal(sotaSummary.runtimeSelectionOverride.feishuAntigravityHost, undefined);
   // /agy-h, /agy-c and /agy-n run on the SG Antigravity harness; only /agy-us crosses to the US machine.
   for (const [shortcut, model] of [['agy-c', 'gemini-4-carbon-high'], ['agy-n', 'gemini-4-neon-xhigh'], ['agy-h', 'gemini-4-hydrogen-xhigh']]) {
     await handleMessage(runtime, { ...summary, messageId: `sg-${shortcut}`, messageText: `/${shortcut} --model x\n第二行` }, 'test', sotaHelpers);
     assert.deepEqual([session.feishuRuntimeSelection.tool, session.feishuRuntimeSelection.model], ['antigravity', model]);
+    assert.equal(session.feishuAntigravityHost, true);
+    assert.equal(sotaPlan.selection.feishuAntigravityHost, true);
     assert.equal(sotaSummary.messageText, '--model x\n第二行');
   }
   assert.equal(sotaSummary.threadId, 'thread');
+  await handleMessage(runtime, { ...summary, messageId: 'sg-status', messageText: '/status' }, 'test', sotaHelpers);
+  assert.match(replies.at(-1), /SG 主机账号/);
+  await handleMessage(runtime, { ...summary, messageId: 'sg-model', messageText: '/model gemini-4-carbon-high' }, 'test', sotaHelpers);
+  assert.equal(session.feishuAntigravityHost, true);
+  await handleMessage(runtime, { ...summary, messageId: 'sg-default', messageText: '/harness antigravity' }, 'test', sotaHelpers);
+  assert.equal(session.feishuAntigravityHost, undefined);
+  assert.match(replies.at(-1), /个人绑定优先/);
+  await handleMessage(runtime, { ...summary, threadId: '', rootId: '', messageId: 'sg-new', messageText: '/agy-c hello' }, 'test', sotaHelpers);
+  assert.equal(sotaSummary.runtimeSelectionOverride.feishuAntigravityHost, true);
+  assert.equal(sotaPlan.operations.length, 0);
   const claudeSelection = { tool: 'claude', model: 'claude-opus-5-5', effort: 'high', thinking: false };
   await handleMessage(runtime, { ...summary, threadId: '', rootId: '', messageId: 'claude-new',
     messageText: '/claude 处理任务' }, 'test', sotaHelpers);

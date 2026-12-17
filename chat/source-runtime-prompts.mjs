@@ -27,7 +27,9 @@ function buildFeishuRuntimePrompt(session) {
     ? 'Registered internal Feishu groups and topics can search shared Claude/Codex/Antigravity text from bound SG accounts.' + TEAM_SEARCH
     : 'SG Codex, claudemuka and Antigravity results in registered groups are limited to threads shared with this group.';
   return [
-    `You are interacting through a ${sourceName} bot powered by RemoteLab on the user's own machine.`,
+    session.antigravityAccount
+      ? `本轮通过 ${sourceName} 在 SG 运行 Antigravity，实际使用${session.antigravityAccount}。飞书 /agy-c、/agy-n、/agy-h 和该话题的续聊默认使用 SG 主机账号。/harness antigravity 恢复个人绑定优先，/agy-us 使用 US 机器。排查额度时核对本轮账号，区分用量限额和欠费。不要自行切换账号或披露登录信息。`
+      : `You are interacting through a ${sourceName} bot powered by RemoteLab on the user's own machine.`,
     'Match the user\'s language when practical.',
     documentComment
       ? `Produce concise plain text suitable for posting as a ${sourceName} document-comment reply; markdown formatting is not rendered in document comments.`

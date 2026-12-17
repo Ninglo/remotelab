@@ -255,7 +255,11 @@ test('SG browser binding uses agy login --no-browser and isolates account select
   const publicHome = await routing.requireHome(a, publicRev);
   assert.equal(await readFile(join(publicHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'utf8'), 'fixture-token-a');
   assert.notEqual(dirname(publicHome), dirname(homeA));
-  assert.equal(await routing.revisionFor(b, feishu), revB, 'personal binding wins for the same Feishu commands');
+  const shortcut = { feishuAntigravityHost: true, previousRevision: secondRev };
+  assert.equal(await routing.revisionFor(b, feishu), revB, 'ordinary Feishu selection prefers personal');
+  await assert.rejects(routing.revisionFor(b, feishu, shortcut), /SG 主机登录不可用/,
+    'a missing host cannot silently spend personal quota or select another public login');
+  await assert.rejects(routing.revisionFor('', feishu, shortcut), /无法核验/);
   assert.equal(await routing.revisionFor(a, { ...feishu, internalOperation: 'review' }), '');
   assert.equal(await routing.revisionFor(a, { sourceContext: feishu.sourceContext }), '');
   assert.equal(await routing.revisionFor(a, {}), '');
@@ -317,17 +321,29 @@ test('SG browser binding uses agy login --no-browser and isolates account select
   const hostRev = `public:${PUBLIC_ANTIGRAVITY_HOST_SLOT}:${hostAdminView.accounts[0].revision}`;
   assert.equal(await routing.revisionFor(a, feishu), hostRev);
   assert.equal(await routing.requireHome(a, hostRev), home);
+  assert.equal(await routing.revisionFor(b, feishu, shortcut), hostRev);
+  assert.equal(await routing.revisionFor(b, { ...feishu, recordUserMessage: false },
+    { ...shortcut, previousRevision: revB }), hostRev);
+  assert.equal(await routing.revisionFor(b, {}, shortcut), revB, 'Web still uses its personal login');
+  assert.equal(await routing.revisionFor(b, { ...feishu, scheduleId: 'test' }, shortcut), '');
+  assert.equal(await routing.revisionFor(b, { ...feishu, feishuConnectorAuthenticated: false }, shortcut), revB);
   await writeFile(hostTokenFile, JSON.stringify({ token: 'fixture-token-b', id_token_email: 'host-pool@example.test' }));
   assert.equal(await routing.revisionFor(a, feishu, { previousRevision: hostRev }), hostRev,
     'access-token refresh for the same Google account keeps the public pool revision stable');
   const hostBody = { accountId: PUBLIC_ANTIGRAVITY_HOST_SLOT, revision: hostAdminView.accounts[0].revision };
   assert.equal((await setRouting(hostBody, { label: '酒嘉年 SG 公用号', priority: 2, maxConcurrent: 2 })).data.accounts[0].label, '酒嘉年 SG 公用号');
+  assert.equal((await call(b, 'public/start', hostBody, admin)).code, 409, 'browser login cannot shadow the host CLI');
+  await setRouting(hostBody, { enabled: false });
+  await assert.rejects(routing.revisionFor(b, feishu, shortcut), /主机账号已暂停/);
+  assert.equal(await routing.revisionFor(b, feishu), revB);
+  await setRouting(hostBody, { enabled: true });
   const hostLease = await routing.acquirePublicSlot(hostRev, { runId: 'fixture-host-slot', waitMs: 0 });
   await hostLease.release();
   assert.equal((await call(b, 'public/disconnect', hostBody, admin)).data.bound, false);
   assert.ok((await readFile(hostTokenFile, 'utf8')).includes('host-pool@example.test'),
     'removing the host slot from the public pool preserves the host CLI token file');
   await assert.rejects(routing.requireHome(a, hostRev), /已变化/);
+  await assert.rejects(routing.revisionFor(b, feishu, shortcut), /主机登录不可用/);
   assert.equal(await routing.revisionFor(a, feishu), '');
   await writeFile(join(home, '.gemini/antigravity-unified-session'), '');
   await writeFile(hostTokenFile + '-unified', JSON.stringify({ token: 'fixture-token-b', id_token_email: 'unified-host@example.test' }));

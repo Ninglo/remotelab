@@ -4,7 +4,7 @@ import { completeCodexExecution } from './codex-execution-return.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity, personalAntigravityEnabled } from './personal-antigravity.mjs';
-import { serverAntigravityRouting } from './antigravity-public-accounts.mjs';
+import { antigravityAccountLabel, serverAntigravityRouting } from './antigravity-public-accounts.mjs';
 import { FEISHU_REPLY_UNASSIGNED, observeRecentError } from '../lib/recent-errors.mjs';
 import { captureCodexAccountPolicy, usesCodexAccountPool } from './codex-account-context.mjs';
 import { publishPersonalCodexFallbackNotice } from './personal-codex-notice.mjs';
@@ -1435,6 +1435,7 @@ async function buildManagerTurnContextSlots(session, options = {}, partTimings =
     }
   }
   const sourceRuntimePrompt = buildSourceRuntimePrompt({ ...session,
+    antigravityAccount: antigravityAccountLabel(options.antigravityBindingRevision),
     sourceContext: normalizeSourceContext(options.sourceContext, Infinity) || session.sourceContext,
   });
   if (sourceRuntimePrompt) {
@@ -1714,6 +1715,13 @@ function normalizeRunEvents(run, events) {
   }));
 }
 
+function failureDeliveryText(record, error) {
+  const account = record.options.feishuConnectorAuthenticated
+    ? antigravityAccountLabel(record.options.antigravityBindingRevision) : '';
+  const task = record.options.triggerId ? '定时任务' : '任务';
+  return account ? `Antigravity（${account}）执行失败：${error}` : `${task}执行失败：${error}`;
+}
+
 async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
   let record = await requests.byRunId(run.id);
   if (!record || record.result) return;
@@ -1777,7 +1785,7 @@ async function commitRequestResult(sessionId, run, manifest, normalizedEvents) {
   const deliveryPayload = decisionFailure ? { text: responseError, attachments: [] }
     : run.state === 'completed' ? pendingPayload : {
     text: run.state === 'cancelled' ? '任务已取消。'
-      : `${record.options.triggerId ? '定时任务' : '任务'}执行失败：${run.failureReason || run.state}`,
+      : failureDeliveryText(record, run.failureReason || run.state),
     attachments: [],
   };
   const missingPlacement = !pilotPassive && !deliveryPlan && plan && !record.options?.suppressSourceDelivery && !record.routingHandoff
@@ -1840,7 +1848,7 @@ async function settleNativeRequest(record, run) {
     ? await appendFeatureReviewStatus(clearFeatureReviewStatus(root.result.payload), record) : root.result.payload;
   if (ownPlan && !sharedConversation && ownDestination !== destination(rootPlan)) {
     const payload = root.result.state === 'completed' ? ownPayload
-      : { text: root.result.state === 'cancelled' ? '任务已取消。' : `任务执行失败：${root.result.error || root.result.state}`, attachments: [] };
+      : { text: root.result.state === 'cancelled' ? '任务已取消。' : failureDeliveryText(root, root.result.error || root.result.state), attachments: [] };
     // The model selected a reaction for the root input only. A native turn may
     // fan the same text out to another destination, but must not react to a
     // different inbound message on that model decision.
@@ -2641,6 +2649,9 @@ export async function createSession(folder, tool, name, extra = {}) {
       creatorIdentityId: requestedInitiatedByIdentityId,
     };
     if (requestedExecutionProfile) session.executionProfile = requestedExecutionProfile;
+    if (extra.feishuAntigravityHost === true && session.tool === 'antigravity' && requestedSourceId === 'feishu') {
+      session.feishuAntigravityHost = true;
+    }
     if (!initialNaming.autoRenamePending) session.titleLocked = true;
 
     if (requestedSpace || requestedGroup) {
@@ -3264,6 +3275,7 @@ async function updateSessionTool(id, tool) {
   const result = await mutateSessionMeta(id, (session) => {
     let changed = false;
     if (session.tool !== nextTool) {
+      delete session.feishuAntigravityHost;
       session.tool = nextTool;
       changed = true;
     }
@@ -3402,6 +3414,14 @@ export async function updateSessionRuntimePreferences(id, patch = {}, { expected
         session.thinking = nextThinking;
         changed = true;
       }
+    }
+
+    const useHost = session.tool === 'antigravity'
+      && (patch.feishuAntigravityHost ?? session.feishuAntigravityHost) === true;
+    if (useHost !== (session.feishuAntigravityHost === true)) {
+      if (useHost) session.feishuAntigravityHost = true;
+      else delete session.feishuAntigravityHost;
+      changed = true;
     }
 
     if ((hasToolPatch || hasModelPatch || hasEffortPatch || hasThinkingPatch) && session.feishuRuntimeSelection) {
@@ -3742,6 +3762,14 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
         ? `${text?.trim() || ''}\n[This message has ${savedImages.length} attachment(s).]`
         : text?.trim(),
     }, activeNative ? activeRequest.runtimeSelection : null);
+  // A busy Session can still be running its earlier Harness. A shortcut
+  // must never steer that run or silently take a concurrent account change.
+  if (!priorRequest && options.feishuConnectorAuthenticated && options.sourceContext?.feishuAntigravityHost === true
+      && (!session.feishuAntigravityHost || runtimeSelection.tool !== 'antigravity'
+        || runtimeSelection.model !== options.model || (runtimeSelection.effort || '') !== (options.effort || ''))) {
+    throw Object.assign(new Error('当前话题的账号或模型与命令不一致，本次任务未提交。请在当前任务结束后重发命令。'),
+      { code: 'AGY_HOST_UNAVAILABLE' });
+  }
   const selectedDefinition = await getToolDefinitionAsync(runtimeSelection.tool);
   const sourcePersonId = verifiedSourcePerson(priorRequest?.options || options);
   await enforceModelSourceAccess(runtimeSelection.tool, sourcePersonId,
@@ -3756,6 +3784,7 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
   if (runtimeSelection.tool === 'antigravity') {
     const revision = priorRequest ? priorRequest.options.antigravityBindingRevision
       : await serverAntigravityRouting.revisionFor(sourcePersonId, options, { sessionId,
+        feishuAntigravityHost: session.feishuAntigravityHost,
         previousRevision: activeRequest?.options?.antigravityBindingRevision || session.antigravityBindingRevision });
     if (revision) options.antigravityBindingRevision = revision;
     if (!priorRequest && options.nativeQuestionId && (revision || '') !== (activeRequest?.options?.antigravityBindingRevision || '')) {

@@ -1,5 +1,12 @@
 # Shared User Feedback Log
 
+### 2026-12-17 — Distinguish the SG host login from a personal login
+
+Two Carbon turns hit a personal five-hour limit while the SG host still had
+92% remaining. The shortcut had kept the model and lost the account choice.
+Check a bound sender, a plain follow-up and an explicit change back to personal
+routing. Keep the account type visible without disclosing a Google address.
+
 ### 2026-12-16 — Compare independently and keep all four conversations reachable
 
 A user manually posted one question three times to compare both phrasing and

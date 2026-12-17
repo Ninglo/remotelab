@@ -1399,6 +1399,11 @@ export async function handleControlRoutes({
       writeJson(res, 400, { error: 'pinned must be a boolean' });
       return true;
     }
+    if (Object.hasOwn(patch || {}, 'feishuAntigravityHost') && (authSession?.authKind !== 'service'
+        || patch.tool !== 'antigravity' || typeof patch.feishuAntigravityHost !== 'boolean')) {
+      writeJson(res, 400, { error: 'Feishu Antigravity account selection requires a connector runtime change' });
+      return true;
+    }
     if (hasToolPatch && typeof patch.tool !== 'string') {
       writeJson(res, 400, { error: 'tool must be a string' });
       return true;
@@ -1582,6 +1587,8 @@ export async function handleControlRoutes({
           thinking: runtimeTierPreset.thinking,
         } : {}),
         ...(hasFeishuRuntimePatch ? { feishuRuntimeSelection: patch.feishuRuntimeSelection } : {}),
+        ...(hasToolPatch && typeof patch.feishuAntigravityHost === 'boolean'
+          ? { feishuAntigravityHost: patch.feishuAntigravityHost } : {}),
         ...(hasToolPatch ? { tool: patch.tool } : {}),
         ...(hasModelPatch ? { model: patch.model } : {}),
         ...(hasEffortPatch ? { effort: patch.effort } : {}),

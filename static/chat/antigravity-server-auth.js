@@ -34,7 +34,7 @@
       const focused = list.contains(document.activeElement) ? document.activeElement : null;
       const drafts = new Map([...list.querySelectorAll('[data-agy-account]')].flatMap(input =>
         input.value !== input.defaultValue ? [[`${input.dataset.agyAccount}:${input.name}`, input.value]] : []));
-      const nodes = rows.map(({ id: accountId, revision, label: name, email = '', usage, enabled = true, activeExecutions = 0,
+      const nodes = rows.map(({ id: accountId, revision, hostLogin, label: name, email = '', usage, enabled = true, activeExecutions = 0,
         priority = 10, maxConcurrent = null }) => {
         const row = document.createElement('section');
         row.className = 'settings-app-card';
@@ -45,7 +45,7 @@
         const state = text('span', usage.checkedAt != null ? usageText[usage.state] : '尚未检查');
         state.className = `settings-connector-pill ${usage.state === 'available' ? 'ready' : 'pending'}`;
         header.append(title, state);
-        const detail = text('div', [usage.checkedAt != null ? `检查于 ${clock(usage.checkedAt)}` : '',
+        const detail = text('div', [hostLogin ? 'SG 主机登录 · /agy-c、/agy-n、/agy-h' : '', usage.checkedAt != null ? `检查于 ${clock(usage.checkedAt)}` : '',
           usage.refreshing ? '正在检查' : ''].filter(Boolean).join(' · '));
         detail.className = 'settings-app-description';
         const full = maxConcurrent !== null && activeExecutions >= maxConcurrent;
@@ -103,7 +103,7 @@
           el.setAttribute('aria-label', `${action} · ${name}`);
           actions.append(el);
         }
-        if (data.canManage && actionsAvailable) button('重新授权', () => {
+        if (!hostLogin && data.canManage && actionsAvailable) button('重新授权', () => {
           if (window.confirm(`为「${name}」重新授权？请在 Google 选择同一个账号。要绑定另一个账号，请用「新增公用账号」。`)) void update('start', body);
         });
         if (data.canDisconnect) {
@@ -130,7 +130,7 @@
       const actionsAvailable = !login && !data.occupied;
       const fallback = isPublic
         ? data.bound ? `已绑定 ${data.accounts.length} 个公用账号 · 页面打开时每分钟检查` : '尚未绑定公用号 · 飞书继续沿用原有 SG 登录'
-        : data.bound ? '已绑定 · 选择 Antigravity 即可使用' : '未绑定';
+        : data.bound ? '已绑定 · 网页 Antigravity 或飞书 /harness antigravity' : '未绑定';
       status.textContent = (data.occupied ? '另一位有绑定权限的人员正在授权' : '') || data.error || phaseText[login?.phase] || fallback;
       if (isPublic) {
         lastData = data;

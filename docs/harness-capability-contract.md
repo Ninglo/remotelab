@@ -34,6 +34,8 @@ RemoteLab 连接飞书、网页和可替换的 Harness。平台保存工作所�
 
 子 Agent 的文字、工具和结果不能进入 opening、progress、reply 或 final。主线程的工具调用和结果继续沿原事件路径投影。投影状态是可持久化的，新增字段必须允许旧状态恢复。
 
+飞书 `/agy-c`、`/agy-n`、`/agy-h` 选择 SG 主机登录，同话题延续。切回 `/harness antigravity` 后优先使用个人绑定。每条请求接收时确定账号，提示词和回执只说明账号类型。切换账号时保留话题记录，另起原生对话。
+
 飞书 `/agy-us` 使用 US 客户端的 `result.response` 作为原话题的纯文本终答。运行详情保留公开的中间输出、输入摘要和原生会话 ID。配置与续聊范围见[飞书接入说明](feishu-bot-setup.md#configure-us-antigravity)。
 
 ## Harness 支持矩阵

@@ -24,7 +24,7 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const errors = [], calls = [];
-    const accounts = [row('原有公用号', '1'), row('团队账号 2', '2', .25)];
+    const accounts = [row('原有公用号', '1'), { ...row('团队账号 2', '2', .25), hostLogin: true }];
     let login, pending;
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://settings.fixture/**', async route => {
@@ -68,6 +68,8 @@ try {
     assert.equal(await page.locator('#agyPublicLabel').isVisible(), false);
     assert.ok((await add.boundingBox()).y < (await page.locator('#agyPublicAccounts').boundingBox()).y);
     assert.ok(await page.getByText(/剩余 25%/).isVisible());
+    assert.ok(await page.getByText(/SG 主机登录 · \/agy-c/).isVisible());
+    assert.equal(await page.getByRole('button', { name: '重新授权 · 团队账号 2' }).count(), 0);
     const check = page.waitForResponse(r => new URL(r.url()).searchParams.get('refresh') === '1');
     await page.getByRole('button', { name: '检查状态' }).click();
     await (await check).finished();

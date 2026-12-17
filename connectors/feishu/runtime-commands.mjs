@@ -37,8 +37,9 @@ const HELP = [
   '/thread [修饰参数] 正文 — 从主线新建 Thread Session 并在线程中回复',
   '/quick 正文 — 在当前新主线或新话题创建 Quick Session；回复位置遵循聊天拓扑',
   '/sota 正文 — 使用 SOTA 档位执行任务；已有 Standard Session 切换为 SOTA，回复位置遵循聊天拓扑',
-  '/agy-h 正文 — 使用 Antigravity、Gemini 4 Hydrogen、XHigh 处理文字、图片和文件，同一话题可继续对话',
+  '/agy-h 正文 — 使用 SG 主机账号和 Gemini 4 Hydrogen XHigh 处理文字、图片和文件',
   '/agy-c 正文 — 同上，使用 Gemini 4 Carbon、High；/agy-n 使用 Gemini 4 Neon、XHigh',
+  '这三个命令和同话题续聊都用 SG 主机账号。发送 /harness antigravity 可恢复个人绑定优先，未绑定时使用公用池。',
   '/agy-us 正文 — 使用 US 机器上的 Antigravity、Gemini 4 Hydrogen、XHigh',
   '/claude fast 正文 — 本轮由 Claude 直接执行和验证，禁止交给子会话。也可用 /claude-fast 正文。',
   '/claude 正文 — 使用 Claude Code、Opus 5.5、high 执行任务；当前 Standard Session 后续继续使用此配置，回复位置遵循聊天拓扑',
@@ -84,6 +85,8 @@ function describe(selection) {
   return [
     '作用范围：当前 Session',
     `Harness：${selection.tool}`,
+    ...(selection.tool === 'antigravity' ? [selection.feishuAntigravityHost
+      ? '飞书账号策略：SG 主机账号' : '飞书账号策略：个人绑定优先，未绑定时使用公用池'] : []),
     `Model：${selection.model || 'Harness 默认'}`,
     `Effort：${selection.effort || '不适用'}`,
   ].join('\n');
@@ -232,7 +235,7 @@ export async function prepareFeishuRuntimeCommandPlan(runtime, summary, rawComma
       }
       catalog = catalog || await catalogFor(selection.tool);
       selection = completeSelection(selection, catalog);
-      notes.push(`${describe(selection)}\n${describeSessionProgressPolicy(session)}\n${await describeFeishuMuteSetting(runtime, summary)}${describeFeishuWorkboards(runtime)}`);
+      notes.push(`${describe({ ...selection, feishuAntigravityHost: session?.feishuAntigravityHost })}\n${describeSessionProgressPolicy(session)}\n${await describeFeishuMuteSetting(runtime, summary)}${describeFeishuWorkboards(runtime)}`);
       continue;
     }
     if (!CONFIG_COMMANDS.has(command.name)) continue;
@@ -309,6 +312,12 @@ export async function prepareFeishuRuntimeCommandPlan(runtime, summary, rawComma
     }
   }
 
+  // Preserve the account choice separately from the model. An explicit
+  // /harness antigravity restores ordinary routing, /model and /effort keep it.
+  if (selection.tool === 'antigravity') {
+    selection.feishuAntigravityHost = inputCommands.some(c => AGY_SHORTCUT_HARNESSES[c.name] === 'antigravity')
+      || (!inputCommands.some(c => c.name === 'harness' && c.value) && session?.feishuAntigravityHost === true);
+  }
   if (session && commands.some(command => (
     ['harness', 'model', 'effort', 'tier'].includes(command.name) && command.value
   ))) {
@@ -348,10 +357,17 @@ export async function applyFeishuRuntimeCommandPlan(plan, { request, authorizeSe
       body: operation.runtimeTier
         ? { runtimeTier: operation.runtimeTier }
         : {
+          ...(typeof operation.selection.feishuAntigravityHost === 'boolean'
+            ? { feishuAntigravityHost: operation.selection.feishuAntigravityHost } : {}),
           tool: operation.selection.tool, model: operation.selection.model || '', effort: operation.selection.effort || '', thinking: operation.selection.thinking === true,
         },
     });
     const persisted = session?.feishuRuntimeSelection || session;
+    if (typeof operation.selection.feishuAntigravityHost === 'boolean'
+        && (session?.feishuAntigravityHost === true) !== operation.selection.feishuAntigravityHost) {
+      throw Object.assign(new Error('未能保存飞书 Antigravity 账号选择，本次任务未提交。'),
+        { code: 'AGY_HOST_UNAVAILABLE', retryable: false });
+    }
     if (operation.runtimeTier && session?.runtimeTier !== operation.runtimeTier) throw new Error('RemoteLab did not persist the requested Session tier');
     if (persisted?.tool !== operation.selection.tool || (persisted?.model || '') !== (operation.selection.model || '')
       || (persisted?.effort || '') !== (operation.selection.effort || '')) throw new Error('RemoteLab did not persist the requested Session runtime selection');

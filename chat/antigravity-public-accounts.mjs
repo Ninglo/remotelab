@@ -18,6 +18,7 @@ const slotId = id => id === PUBLIC_ANTIGRAVITY_SLOT || id === PUBLIC_ANTIGRAVITY
   || (typeof id === 'string' && id.startsWith(PUBLIC_ANTIGRAVITY_SLOT + '_')
     && antigravityRevisionPattern.test(id.slice(PUBLIC_ANTIGRAVITY_SLOT.length + 1)));
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
+const hostUnavailable = message => Object.assign(fail(message), { code: 'AGY_HOST_UNAVAILABLE' });
 const REFRESH_MS = 60_000;
 const MANUAL_REFRESH_MS = 10_000;
 const settingsDefaults = { enabled: true, priority: 10, maxConcurrent: null };
@@ -102,7 +103,7 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
       if (!host) return null;
       const { label, disconnectedRevision, ...routing } = await readSettings(id);
       if (disconnectedRevision === host.revision) return null;
-      return { id, revision: host.revision, label: label || 'SG 主机公用号', ...routing };
+      return { id, revision: host.revision, hostLogin: true, label: label || 'SG 主机公用号', ...routing };
     }
     return null;
   }
@@ -248,8 +249,11 @@ export function createPublicAntigravityAccounts({ root = join(CONFIG_DIR, 'serve
         if (action === 'start') {
           if (state.login) throw fail('请先完成或取消当前授权。');
           let id, label;
-          if (Object.hasOwn(body, 'accountId')) id = (await requireSlot(body.accountId, body.revision)).id;
-          else {
+          if (Object.hasOwn(body, 'accountId')) {
+            const account = await requireSlot(body.accountId, body.revision);
+            if (account.hostLogin) throw fail('请在 SG 主机上使用 agy login 续签主机账号。');
+            id = account.id;
+          } else {
             label = typeof body.label === 'string' ? body.label.trim() : '';
             if (!validLabel(label)) throw fail('请输入 1–40 字的团队名称，不要填写 Google 邮箱。', 400);
             if ((await accounts()).some(row => row.label.toLowerCase() === label.toLowerCase())) throw fail('这个备注已存在；如需续签，请从对应账号操作。');
@@ -308,14 +312,31 @@ function referenceFor({ id, revision }) {
   return prefix + (id === PUBLIC_ANTIGRAVITY_SLOT ? '' : id + ':') + revision;
 }
 
+// Only expose the account class. Revisions, email and profile paths stay server-side.
+export function antigravityAccountLabel(revision) {
+  const ref = publicReference(revision);
+  if (ref) return ref.id === PUBLIC_ANTIGRAVITY_HOST_SLOT ? 'SG 主机账号' : 'SG 公用池账号';
+  return antigravityRevisionPattern.test(revision || '') ? '个人绑定账号' : '';
+}
+
 export function createServerAntigravityRouting({ personal = antigravityServerAuth, shared = publicAntigravityAccounts } = {}) {
   return {
-    async revisionFor(personId, options, { sessionId, previousRevision } = {}) {
+    async revisionFor(personId, options, { sessionId, previousRevision, feishuAntigravityHost } = {}) {
       const humanFeishu = options.feishuConnectorAuthenticated === true && options.sourceContext?.connector === 'feishu'
         && options.sourceContext.sender?.senderType === 'user';
-      if (!serverAntigravityEnabled(personId) || options.internalOperation || options.scheduleId || options.triggerId
+      if (options.internalOperation || options.scheduleId || options.triggerId
           || (options.recordUserMessage === false && !humanFeishu)
           || options.automationAttribution || options.workReference || options.confirmedHandoff) return '';
+      if (humanFeishu && feishuAntigravityHost === true) {
+        // Keep the host's revision, pause and concurrency checks. Never fall
+        // through to a personal binding or another account from the pool.
+        if (!serverAntigravityEnabled(personId)) throw hostUnavailable('无法核验本次 SG Antigravity 请求的发起人。');
+        const host = await shared.readSlot(PUBLIC_ANTIGRAVITY_HOST_SLOT);
+        if (!host?.hostLogin) throw hostUnavailable('SG 主机登录不可用，请检查主机登录和飞书公用账号设置。');
+        if (!host.enabled) throw hostUnavailable('SG 主机账号已暂停，请在飞书公用账号设置中启用。');
+        return referenceFor(host);
+      }
+      if (!serverAntigravityEnabled(personId)) return '';
       const own = await personal.getRevision(personId);
       if (own) return own;
       if (!humanFeishu) return '';

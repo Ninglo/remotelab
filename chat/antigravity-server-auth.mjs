@@ -53,7 +53,11 @@ function officialLink(value) {
   } catch { return false; }
 }
 
-export function antigravityProfileEnv(home) {
+export function antigravityProfileEnv(home, hostHome = '') {
+  if (home && home === hostHome) {
+    return { HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
+      XDG_DATA_HOME: join(home, '.local', 'share'), XDG_STATE_HOME: join(home, '.local', 'state') };
+  }
   // Keep managed logins, quota checks and runs on agy's per-profile SSH file store.
   return { HOME: home, SSH_CONNECTION: '127.0.0.1 1 127.0.0.1 22',
     XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'),
@@ -77,10 +81,7 @@ export async function antigravityCredentialFile(home, host = false) {
 }
 
 export const runAntigravityUsage = (command, home, hostHome = '') => runFile(command, ['usage', '--json'], {
-  cwd: home, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8',
-    ...(hostHome && home === hostHome ? { HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
-      XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local', 'share'),
-      XDG_STATE_HOME: join(home, '.local', 'state') } : antigravityProfileEnv(home)) },
+  cwd: home, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home, hostHome) },
   timeout: 20_000, maxBuffer: 131_072,
 });
 

@@ -467,7 +467,7 @@
                   <h4 data-i18n="settings.accounts.personal">Personal</h4>
             <section class="settings-group" id="settings-server-antigravity" hidden>
               <h3>Antigravity · 服务器登录</h3>
-              <p>用浏览器绑定自己的 Google 账号。之后在网页或飞书选标准 Antigravity；不需要本地安装或保持设备连接。</p>
+              <p>网页选择 Antigravity 或在飞书发送 /harness antigravity 后，优先使用你绑定的 Google 账号。飞书 /agy-c、/agy-n、/agy-h 使用 SG 主机账号。</p>
               <p id="agyServerStatus" role="status"></p>
               <button id="agyServerStart" type="button" class="settings-app-btn">绑定 Google 账号</button>
               <button id="agyServerDisconnect" type="button" class="settings-app-btn" hidden>解除绑定</button>
@@ -517,7 +517,7 @@
                   <section class="settings-group" id="settings-public-antigravity" hidden>
                     <div class="settings-group-header">
                       <h3>SG Antigravity · 飞书公用账号</h3>
-                      <p>飞书优先使用个人绑定；新话题按可用并发和优先级分配公用账号。暂时禁用不影响正在运行的任务。与 /agy-us 无关。</p>
+                      <p>飞书 /agy-c、/agy-n、/agy-h 和同话题续聊使用 SG 主机账号。/harness antigravity 优先使用个人绑定，未绑定时按并发和优先级分配公用账号。暂停账号不影响已启动的任务。/agy-us 使用美国机器。</p>
                     </div>
                     <p id="agyPublicStatus" class="settings-section-note" role="status">正在读取公用账号…</p>
                     <div class="settings-app-actions">

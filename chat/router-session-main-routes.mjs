@@ -811,6 +811,7 @@ export async function handleSessionMainRoutes({
           : (starterDefinition?.welcomeMessage || ''));
       const feishuAdmissionOnly = authSession?.authKind === 'service' && payload.feishuAdmissionOnly === true
         && sourceId === 'feishu' && payload.conversation?.connector === 'feishu' && !initialWelcomeMessage;
+      if (feishuAdmissionOnly && payload.feishuAntigravityHost === true) createOptions.feishuAntigravityHost = true;
       let session = await createSession(effectiveFolder, effectiveTool, name || '', { ...createOptions, feishuAdmissionOnly });
       if (feishuAdmissionOnly) {
         writeJson(res, 201, { session: feishuAdmissionSession(session) });
