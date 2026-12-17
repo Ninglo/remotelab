@@ -21,7 +21,7 @@ try {
     { delegatedFromSessionId: '' },
   ];
   const rows = [
-    { ...base, id: 'active' },
+    { ...base, id: 'active', initiatedByIdentityId:'identity_web_default' },
     { ...base, id: 'archived', archived: true, archivedAt: base.updatedAt },
     { ...base, id: 'email-child', sourceId: 'email', sourceName: 'Email' },
     ...protectedFields.map((fields, index) => ({ ...base, id: `protected-${index}`, ...fields })),
@@ -35,7 +35,8 @@ try {
       ...original,
       sourceId: 'chat',
       sourceName: 'Chat',
-      initiatedByIdentityId: 'identity_web_default',
+      creatorIdentityId: original.initiatedByIdentityId || 'identity_system',
+      initiatedByIdentityId: original.initiatedByIdentityId || 'identity_system',
     },
       'repair only the inherited origin; keep history identity, lineage, timestamps and archive state');
   }

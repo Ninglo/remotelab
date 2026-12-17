@@ -22,7 +22,7 @@ const COMMANDS = Object.freeze({
   'agy-h': { args: 'none', task: true },
   'agy-c': { args: 'none', task: true },
   'agy-n': { args: 'none', task: true },
-  claude: { args: 'none', task: true },
+  claude: { args: 'none', task: true, aliases: ['claude-fast', 'claudefast'] },
   'claude-x': { args: 'none', task: true },
 });
 
@@ -161,7 +161,11 @@ export function parseFeishuCommandBlock(input) {
       return { commands: [{ name, value: [match[2] || '', ...lines.slice(index + 1)].join('\n') }], body: '' };
     }
     if (commandDefinition(name)?.task) {
-      const parsed = parseTaskArguments(name, match[2], index + 1);
+      // Only a standalone leading token is a modifier. '/claude -- fast ...' stays literal.
+      const fast = name === 'claude' && (enteredName !== 'claude' || /^fast(?:[ \t]|$)/i.test(match[2] || ''));
+      const args = fast && enteredName === 'claude' ? match[2].slice(4) : match[2];
+      const parsed = parseTaskArguments(name, args, index + 1);
+      if (fast && !parsed.error) parsed.commands[0].direct = true;
       if (parsed.error) return { commands: [], body: '', error: parsed.error };
       commands.push(...parsed.commands);
       index += 1;

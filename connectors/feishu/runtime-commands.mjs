@@ -40,6 +40,7 @@ const HELP = [
   '/agy-h 正文 — 使用 Antigravity、Gemini 4 Hydrogen、XHigh 处理文字、图片和文件，同一话题可继续对话',
   '/agy-c 正文 — 同上，使用 Gemini 4 Carbon、High；/agy-n 使用 Gemini 4 Neon、XHigh',
   '/agy-us 正文 — 使用 US 机器上的 Antigravity、Gemini 4 Hydrogen、XHigh',
+  '/claude fast 正文 — 本轮由 Claude 直接执行和验证，禁止交给子会话。也可用 /claude-fast 正文。',
   '/claude 正文 — 使用 Claude Code、Opus 5.5、high 执行任务；当前 Standard Session 后续继续使用此配置，回复位置遵循聊天拓扑',
   '/help — 查看命令',
 ].join('\n');

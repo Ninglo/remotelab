@@ -1986,8 +1986,11 @@ try {
   }, {
     chatType: 'group', chatId: 'chat_claude_scope', messageId: 'msg_claude_scope',
     messageText: '处理这个任务。', sender: { openId: 'ou_scope_test_claude' },
+    commandBlock:{commands:[{name:'claude',direct:true}], body:'处理这个任务。'},
     runtimeSelectionOverride: claudeRuntime,
   });
+  assert.equal(planningSubmittedPayload.sourceContext.claudeDirect,true);
+  assert.equal(planningCreatedPayload.sourceContext.claudeDirect,undefined);
   for (const payload of [planningCreatedPayload, planningSubmittedPayload]) {
     assert.equal(payload.tool, 'claude', 'Claude selection survives Session creation and first-task admission');
     assert.equal(payload.model, 'claude-opus-5-5');

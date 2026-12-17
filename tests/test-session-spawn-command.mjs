@@ -18,6 +18,11 @@ const server = createServer(async (req, res) => {
     res.end();
     return;
   }
+  if (req.url === '/api/runs/run-1') {
+    res.writeHead(503, { 'Content-Type':'application/json' });
+    res.end(JSON.stringify({error:'transport unavailable'}));
+    return;
+  }
   let body = '';
   for await (const chunk of req) body += chunk;
   requests.push({ path: req.url, method: req.method, body: body ? JSON.parse(body) : null });
@@ -57,6 +62,11 @@ try {
   assert.equal(requests.at(-1).body.sourceRunId, 'other-run');
   await assert.rejects(runSessionSpawnCommand(['--task', 'one', '--task-file', taskFile], io), /only one/);
   await assert.rejects(runSessionSpawnCommand(['--task', 'one', '--context', 'inline', '--context-file', contextFile], io), /only one/);
+  output = '';
+  await assert.rejects(runSessionSpawnCommand(['--task','Execute','--wait','--json','--base-url',base], io),
+    /already admitted: child-1 \/ run-1/);
+  assert.equal(JSON.parse(output).waitError, 'transport unavailable');
+  assert.equal(JSON.parse(output).runId, 'run-1');
   const count = requests.length;
   output = '';
   await runSessionSpawnCommand(['--guide'], io);

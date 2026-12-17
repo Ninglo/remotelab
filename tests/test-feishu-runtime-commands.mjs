@@ -424,6 +424,12 @@ try {
     { ...summary, chatId: 'private', chatType: 'p2p', threadId: '', rootId: '' },
     summary,
   ];
+  for (const [i, cmd] of ['/Claude fast', '/claude-fast','/claudefast'].entries()) {
+    await handleMessage(runtime, { ...summary, messageId:'direct-'+i, messageText:cmd+' 查看状态' }, 'test', sotaHelpers);
+    assert.equal(sotaSummary.commandBlock.commands[0].direct,true);
+    assert.equal(sotaSummary.messageText,'查看状态');
+    assert.deepEqual(sotaSummary.runtimeSelectionOverride,externalSelection('claude-opus-5-5'));
+  }
   for (const [index, target] of targets.entries()) {
     for (const [shortcut, model] of [['claude', 'claude-opus-5-5'], ['claude-x', 'claude-fable-5-2']]) {
       await handleMessage(runtime, { ...target, messageId: `provider-${index}-${shortcut}`, messageText: `/${shortcut} 测试` }, 'test', sotaHelpers);

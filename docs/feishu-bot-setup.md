@@ -615,7 +615,40 @@ credentials and native sessions remain separate from the built-in Claude Code
 login. Without `claudeShortcutHarness`, `/claude` uses the built-in tool and
 `/claude-x` reports that no provider is configured.
 
-To make Claude-to-Codex handoff the default for an instance, ask its operator to
+Use `/claude fast <task>` to ask Claude to execute and check the work directly
+for this request. The equivalent spellings `/claude-fast` and `/claudefast`
+accept the same task body. This keeps the normal Claude model, effort and access
+checks. It sets a request flag, never a permanent direct-mode preference.
+Use `/claude -- fast ...` for literal text beginning with the word fast.
+The Core rejects Session delegation from direct Runs. Instructions also tell
+Claude to avoid native subagents and external worker CLIs. This does not sandbox
+the shell. Device procedures, existing safeguards and authorization still apply.
+
+To enable plan-led execution, ask the operator to set
+`REMOTELAB_PLANNED_CODEX_EXECUTION=1` on the selected Core, reload the Core
+and Feishu connector, and check the next new Run's `executionRole`. The rule
+applies to normal conversations with Claude Code or local Antigravity, including
+resumed conversations. It excludes the separate US text transport, maintenance,
+automations and existing work plans. It takes precedence over the older Claude
+handoff setting for eligible turns. Remove the new setting and reload to revert.
+
+The parent decides the plan, constraints and acceptance checks. Simple questions
+stay with the parent. Live robot operation stays with Claude. For other execution,
+the parent passes the full plan to an internal Codex child, which returns evidence
+and stops affected steps if the plan needs a decision. The child may not delegate
+again. Work division is guided by instructions, and use of an internal Codex
+Session activates the server-side executor role. Existing safety rules still apply.
+
+The parent normally waits for the child result in the CLI. If an accepted wait
+fails, the diagnostic identifies the existing run. Inspect it before retrying.
+If the parent already ended successfully and a child finished later, the Core
+can schedule one review after all linked children finish. It uses the original
+initiator and delivery target. Cancellation, a changed conversation, an archived
+Session or a newer user turn prevents an automatic return. The review only checks
+results and reports unresolved decisions. It cannot create new child Sessions.
+Inspect parent and child request records for the linkage and review receipt.
+
+To make the older Claude-to-Codex handoff the default for an instance, ask its operator to
 set `REMOTELAB_CLAUDE_CODEX_TASK_HANDOFF=1` in the Core service environment and
 reload the Core through its registered service manager. On each new Run launch,
 including a resumed Session, this appends developer instructions for all

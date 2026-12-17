@@ -33,9 +33,11 @@ export function buildDelegationHandoff({
   task,
   context,
   languageHint,
+  completePlan = false,
 }) {
-  const normalizedTask = clipCompactionSection(task, 4000);
-  const normalizedContext = clipCompactionSection(context, 6000);
+  // The HTTP body is already bounded. Never drop a constraint in the middle of a plan.
+  const normalizedTask = completePlan ? task.trim() : clipCompactionSection(task, 4000);
+  const normalizedContext = completePlan ? (context || '').trim() : clipCompactionSection(context, 6000);
   const sourceId = typeof source?.id === 'string' ? source.id.trim() : '';
   const language = resolveDelegationHandoffLanguage({ languageHint, sourceText, task: normalizedTask });
   const lines = language === 'zh-CN'

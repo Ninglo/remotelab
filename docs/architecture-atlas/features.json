@@ -230,10 +230,15 @@
           "name": "复制会话与分出独立工作",
           "purpose": "从已有上下文探索另一条路线，或把范围明确的工作交给独立会话。",
           "entry": "会话的 Fork 菜单；要求 Agent 新建一个独立工作会话。",
-          "condition": "新会话有自己的执行和交付记录。创建成功不等于分出的工作完成；不同分支后续输入不会自动合并。",
+          "condition": "新会话有自己的执行和交付记录。不同分支后续输入不会自动合并。开启计划分工后，Claude 或本机反重力定方案和验收，内部 Codex 按方案执行。若主轮提前结束，子任务完成后可回原会话验收一次。已取消、已归档或有新任务时不自动恢复。",
           "example": "保留当前方案，另开一个会话比较第二种实现。",
           "sources": [
             "lib/session-spawn-command.mjs",
+            "chat/planned-execution.mjs",
+            "chat/codex-execution-return.mjs",
+            "chat/session-context-compaction.mjs",
+            "chat/native-request-dispatch.mjs",
+            "docs/feishu-bot-setup.md",
             "docs/platform-skills/session-delegate.md",
             "chat/session-manager.mjs"
           ],
@@ -763,7 +768,7 @@
           "id": "feishu-chat",
           "name": "飞书群、话题与会话控制",
           "purpose": "从飞书发起工作。新会话单独发送会话链接、执行工具、模型和思考强度，关闭开场白也能收到。回答、问题、附件和进度留在原话题，超长回复以完整 Markdown 文件交付。",
-          "entry": "已接入的飞书 Bot；按该群规则发消息；/status、/model 等命令；/claude 正文使用 Claude Code（Opus 5.5 high）执行并在当前 Session 保持该配置。",
+          "entry": "已接入的飞书 Bot；按该群规则发消息；/status、/model 等命令；/claude 正文选择 Claude Code（Opus 5.5 high），当前会话保留模型选择。/claude fast 正文让 Claude 本轮直接执行和验证，禁止派发子会话。",
           "condition": "在原生话题群新发 /compare 问题，默认模型在原帖汇总，GPT、Claude、Gemini 各自在新话题独立回答。发起人回原帖发 /summary 更新总结。该命令仅用于同题比较。新输入撤回主动分流，通用并行分工由独立 parallelWork 个人开关及已登记群范围启用。旧开关只读兼容为并行选择，已接受请求保留原快照。明确交接仍须核对人类指令、目标与真实回执。群接入、参与规则、来源权限和命令范围按 Bot 配置核对。个人执行试用只在登记的人与群生效：明确要求多项并行时创建独立子 Session；Agent 额外建议拆分则异步征询，原任务继续。混入其他话题的内容先辨归属。不能把试用行为推广到所有群。 误发内容先查询已登记群的少量候选，跨群任务须本人确认完整转交预览后才发送；原作者、附件、接收回执和结果回传一并保留。讨论转开工独立使用已登记 projectLinks 和 active 参与状态，由本人原生问题卡确认后在对应干活群建话题，实际送达绑定后才启动；不依赖个人分流试点，也不启用通用自动分流。普通群及其回复话题支持主动参与、旁听、暂停；原生话题群默认按人类输入直接续接。普通群和原生话题群均可单独设为 mention_required，每条消息都须直接 @ 当前机器人，未点名的讨论不会触发模型或自动带入后续对话。主动模式允许有依据的人对人问答补充。已有话题沿实际投递来源承接执行中及结束后的追加，不混入其他话题。表情从配置候选中自选，可不选或撤销，迟到的快速反馈不覆盖撤销。 Session 创建与续接按统一契约：主线、私聊和话题先查绑定，完成或重启不换会话，使用工具本身不要求拆分。正常输入只提交一次，快速反馈读取已接收的 Request；反馈失败不阻断执行，重试保留原会话、正文和回复位置。",
           "example": "在当前话题继续刚才的工作，把结果也回到这里。",
           "sources": [

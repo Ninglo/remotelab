@@ -1314,6 +1314,8 @@ async function submitRemoteLabRequest(runtime, summary, {
     runtimeSelectionScope: 'auto',
     sourceContext: {
       ...buildMessageSourceContext(messageSummary),
+      ...(effectiveSummary.commandBlock?.commands?.some(c => c.name === 'claude' && c.direct)
+        ? { claudeDirect: true } : {}),
       ...(groupSettings.selfReview ? { groupSelfReview: { enabled: true,
         revision: groupSettings.selfReviewRevision } } : {}),
       ...(!['p2p', 'private'].includes(messageSummary.chatType) && !isFeishuBotSender(messageSummary)
@@ -2025,7 +2027,7 @@ function extractLocalCommand(summary, config) {
   let commandText = stripLeadingMentionTokens(rawText);
   if (summary.messageType === 'post' && commandText.trimStart().startsWith('[image]')) {
     const caption = stripLeadingMentionTokens(extractPostMessageText(parseMessageContent(summary.rawContent), { skipLeadingImages: true }));
-    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:compare|claude(?:-x)?|agy-(?:us|h|c|n))(?=\s|$)/i.test(caption)) commandText = caption;
+    if (/^\s*(?:@[^/\r\n]+?[ \t]+)?\/(?:compare|claude(?:-x|-?fast)?|agy-(?:us|h|c|n))(?=\s|$)/i.test(caption)) commandText = caption;
   }
   const privateChat = ['p2p', 'private'].includes(summary.chatType);
   const normalized = privateChat && ['开启新对话', '新对话', 'New conversation'].includes(commandText.trim()) ? '/new'

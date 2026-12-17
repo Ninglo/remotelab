@@ -1,3 +1,5 @@
+import { checkDelegationRole, executionRole, roleInstructions } from './planned-execution.mjs';
+import { completeCodexExecution } from './codex-execution-return.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity, personalAntigravityEnabled } from './personal-antigravity.mjs';
@@ -71,7 +73,7 @@ import { join as joinRequestPath } from 'node:path';
 import { randomBytes } from 'crypto';
 import { watch } from 'fs';
 import { writeFile } from 'fs/promises';
-import { CLAUDE_CODEX_TASK_HANDOFF_ENABLED, IS_GUEST_INSTANCE, CONFIG_DIR } from '../lib/config.mjs';
+import { PLANNED_CODEX_EXECUTION, CLAUDE_CODEX_TASK_HANDOFF_ENABLED, IS_GUEST_INSTANCE, CONFIG_DIR } from '../lib/config.mjs';
 import { DEFAULT_PERSON_ID, SYSTEM_IDENTITY_ID, SYSTEM_PERSON_ID } from '../lib/auth-config.mjs';
 import { buildSessionNavigationHref } from '../lib/session-navigation.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
@@ -1628,7 +1630,7 @@ async function buildPromptPackage(sessionId, session, text, previousTool, effect
       const isDelegatedChild = typeof session.delegationDepth === 'number' && session.delegationDepth > 0;
       const systemContext = await buildSystemContext({
         sessionId,
-        ...(isDelegatedChild ? { includeSessionSpawn: false } : {}),
+        ...(isDelegatedChild || options.directExecution ? { includeSessionSpawn: false } : {}),
       });
       modelContextSlots.push(createModelContextSlot(
         'remotelab_startup',
@@ -2077,6 +2079,11 @@ function requestCooperationEffects(record, run) {
     groupSync: () => completeGroupSync(record, run),
     deliveryReview: () => completeDeliveryReview(record),
     executionPlan: () => completeExecutionPlan(record, run),
+    ...(record.options?.codexExecution || record.codexExecutions?.length
+      ? { codexExecution: () => completeCodexExecution(record, {
+        store: requests, runFor: getRun, sessionFor: findSessionMeta, submit: submitHttpMessage,
+        active: id => requestRuntime.active(id), lastTurn: id => readLastTurnEvents(id, { includeBodies:false }),
+      }) } : {}),
     ...(record.options?.contextRetrieval || record.contextRetrievals?.length
       ? { contextRetrieval: () => completeAsyncContextRetrieval(record) } : {}),
   };
@@ -4106,7 +4113,12 @@ async function prepareRequestRunOnce(record) {
     requestId, personId: options.viewPersonId, identityId: options.initiatedByIdentityId,
     sourceContext: options.sourceContext,
   });
-  const managerTurnContext = renderModelContextSlots(ruleProjection.slots);
+  const role = executionRole(effectiveToolDefinition, session, options, PLANNED_CODEX_EXECUTION);
+  // Antigravity receives only its assembled prompt. Include the role even on a resumed, delta-only turn.
+  const promptRole = role && effectiveRuntimeFamily === 'antigravity-stream-json';
+  const deliveredSlots = promptRole ? [...ruleProjection.slots, createModelContextSlot(
+    'planned_execution', 'Execution role for this request', roleInstructions[role])] : ruleProjection.slots;
+  const managerTurnContext = renderModelContextSlots(deliveredSlots);
   markPreparedStage('ruleProjection');
   const autoQuick = options.autoRoutingReceipt?.decision?.tier === 'quick'
     || (session.runtimeTier === 'quick'
@@ -4117,20 +4129,15 @@ async function prepareRequestRunOnce(record) {
   const quickPrompt = options.executionProfile === QUICK_SESSION_PROFILE || autoQuick
     ? getQuickSessionDeveloperInstructions((await getJevRoutingSettings()).quickPrompt)
     : '';
-  const claudeCodexWorkflow = usesClaudeCodexWorkflow(effectiveToolDefinition, session, options, CLAUDE_CODEX_TASK_HANDOFF_ENABLED);
-  const requestedDeveloperInstructions = [
-    quickPrompt,
-    typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : '',
-    claudeCodexWorkflow ? CLAUDE_CODEX_INSTRUCTIONS : '',
-  ].filter(Boolean).join('\n\n');
-  const developerInstructions = effectiveRuntimeFamily === 'codex-json'
-    ? resolveCodexDeveloperInstructions(
-      quickPrompt
-        || Object.prototype.hasOwnProperty.call(options, 'developerInstructions')
-        ? { developerInstructions: requestedDeveloperInstructions }
-        : {},
-    )
-    : requestedDeveloperInstructions;
+  const claudeCodexWorkflow = role
+    ? role === 'planner' && effectiveRuntimeFamily === 'claude-stream-json'
+    : usesClaudeCodexWorkflow(effectiveToolDefinition, session, options, CLAUDE_CODEX_TASK_HANDOFF_ENABLED);
+  const userInstructions = typeof options.developerInstructions === 'string' ? options.developerInstructions.trim() : '';
+  const legacyPrompt = !role && claudeCodexWorkflow ? CLAUDE_CODEX_INSTRUCTIONS : '';
+  const rolePrompt = role && !promptRole ? roleInstructions[role] : legacyPrompt;
+  const baseInstructions = effectiveRuntimeFamily === 'codex-json' && !quickPrompt
+    ? resolveCodexDeveloperInstructions(options) : userInstructions;
+  const developerInstructions = [quickPrompt, baseInstructions, rolePrompt].filter(Boolean).join('\n\n');
   const systemPrefix = effectiveRuntimeFamily === 'codex-json'
     ? resolveCodexSystemPrefix(options)
     : '';
@@ -4141,8 +4148,9 @@ async function prepareRequestRunOnce(record) {
     previousTool,
     effectiveTool,
     snapshot,
-    { ...contextOptions, requestId, developerInstructions, systemPrefix },
-    ruleProjection.slots,
+    { ...contextOptions, requestId, developerInstructions, systemPrefix,
+      directExecution: role === 'direct' || role === 'review' },
+    deliveredSlots,
   );
   markPreparedStage('promptAssembly');
   if (options.sourceContext?.feishuProactivity) await requests.mutate(record.key, current => ({
@@ -4160,6 +4168,7 @@ async function prepareRequestRunOnce(record) {
       model: options.model || null,
       effort: options.effort || null,
       thinking: options.thinking === true,
+      ...(role ? { executionRole: role } : {}),
       ...(claudeCodexWorkflow ? { claudeCodexWorkflow: CLAUDE_CODEX_WORKFLOW } : {}),
       claudeSessionId: persistedClaudeSessionId,
       codexThreadId: persistedCodexThreadId,
@@ -4510,8 +4519,21 @@ export async function delegateSession(sessionId, payload = {}) {
 
   const requestedName = typeof payload?.name === 'string' ? payload.name.trim() : '';
   const runInternally = payload?.internal === true;
-  const selection = await resolveDelegationRuntime(source, payload, getRun);
+  const activeRunId = source.activity?.run?.runId || source.activeRunId;
+  const invokingId = payload.sourceRunId?.trim() || activeRunId;
+  const invokingRun = invokingId ? await getRun(invokingId) : null;
+  checkDelegationRole(invokingRun);
+  if (activeRunId && invokingId !== activeRunId) checkDelegationRole(await getRun(activeRunId));
+  const selection = await resolveDelegationRuntime(source, payload, id => id === invokingId ? invokingRun : getRun(id));
   const nextTool = selection.tool;
+  const planned = invokingRun?.sessionId === sessionId && invokingRun.executionRole === 'planner'
+    && runInternally && nextTool === 'codex';
+  const parent = planned ? await requests.byRunId(invokingId) : null;
+  if (planned && (!parent || parent.sessionId !== sessionId || parent.result || parent.cancelRequestedAt
+      || parent.options?.viewPersonId !== viewPersonId
+      || parent.options.initiatedByIdentityId !== payload.initiatedByIdentityId)) {
+    throw new Error('Codex execution requires the active planning request and its original initiator');
+  }
   const sourceTurn = await readLastTurnEvents(sessionId, { includeBodies: true });
   const sourceUserMessage = [...sourceTurn]
     .reverse()
@@ -4537,6 +4559,7 @@ export async function delegateSession(sessionId, payload = {}) {
   if (!child) return null;
 
   const handoffText = buildDelegationHandoff({
+    completePlan: planned,
     source,
     sourceText,
     task,
@@ -4544,13 +4567,20 @@ export async function delegateSession(sessionId, payload = {}) {
   });
   const outcome = await submitHttpMessage(child.id, handoffText, [], {
     requestId: createInternalRequestId('delegate'),
+    ...(planned ? { codexExecution: { parentRunId: invokingId, parentSessionId: sessionId } } : {}),
     initiatedByIdentityId: typeof payload.initiatedByIdentityId === 'string' ? payload.initiatedByIdentityId.trim() : '',
     viewPersonId,
     ...selection,
   });
 
+  if (planned && outcome.run?.id) {
+    await requests.mutate(parent.key, current => ({
+      ...current, codexExecutions: [...(current.codexExecutions || []), {sessionId:child.id, runId:outcome.run.id}],
+    }));
+  }
+
   observeUsage({ eventId: usageKey(`delegate:${source.id}:${child.id}`), event: 'session_linked',
-    sessionId: child.id, parentSessionId: source.id, parentRunId: payload.sourceRunId, runId: outcome.run?.id,
+    sessionId: child.id, parentSessionId: source.id, parentRunId: invokingId, runId: outcome.run?.id,
     actorKind: 'agent', surface: 'agent', operation: 'delegate' });
 
   let noticeDelivery = null;

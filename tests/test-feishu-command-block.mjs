@@ -5,7 +5,7 @@ import {
   resolveFeishuCommandName,
 } from '../connectors/feishu/command-parser.mjs';
 
-assert.deepEqual(feishuCommandAliases, { m: 'model', q: 'quick' });
+assert.deepEqual(feishuCommandAliases, { m: 'model', q: 'quick', 'claude-fast':'claude', claudefast:'claude' });
 for (const text of ['/log Auto Research 数据接入', '@Index /log Auto Research 数据接入']) {
   assert.deepEqual(parseFeishuCommandBlock(text), { commands: [{ name: 'log', value: 'Auto Research 数据接入' }], body: '' });
 }
@@ -76,6 +76,12 @@ for (const text of ['/sota 深入分析这个问题', '/sota\n深入分析这个
 assert.deepEqual(parseFeishuCommandBlock('/sota'), { commands: [{ name: 'sota' }], body: '' });
 for (const text of ['/claude 处理任务', '/claude\n处理任务', '@Task Bot /CLAUDE\n\n处理任务']) {
   assert.deepEqual(parseFeishuCommandBlock(text), { commands: [{ name: 'claude' }], body: '处理任务' });
+}
+for (const cmd of ['/Claude FAST 检查', '/claude-fast 检查', '@Bot /claudefast\n检查', '/claude fast\n检查']) {
+  assert.deepEqual(parseFeishuCommandBlock(cmd), { commands:[{name:'claude',direct:true}],body:'检查' });
+}
+for (const [input,body] of [['/claude -- fast test','fast test'],['/claude FastAPI','FastAPI']]) {
+  assert.deepEqual(parseFeishuCommandBlock(input), { commands:[{name:'claude'}],body });
 }
 assert.deepEqual(parseFeishuCommandBlock('/claude'), { commands: [{ name: 'claude' }], body: '' });
 assert.deepEqual(parseFeishuCommandBlock('/claude/results.json'), { commands: [], body: '/claude/results.json' });

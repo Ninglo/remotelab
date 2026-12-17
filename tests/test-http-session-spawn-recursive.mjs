@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import http from 'http';
+import { seedNativeTestAccount } from './isolate-test-environment.mjs';
 import { spawn } from 'child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -180,6 +181,9 @@ function setupTempHome() {
             realm: 'remotelab',
             subjectId: 'person_second',
             displayName: 'Second',
+          }, {
+            id:'identity_feishu_second', kind:'feishu', realm:'test-bot', subjectId:'ou_second',
+            displayName:'Second',
           }],
         },
       ],
@@ -230,6 +234,7 @@ async function startServer({ home, port, delayMs = 120 }) {
     env: {
       ...process.env,
       HOME: home,
+      PATH:join(home,'.local','bin')+':'+process.env.PATH,
       XDG_CONFIG_HOME: join(home, '.config'),
       CHAT_PORT: String(port),
       REMOTELAB_CHAT_BASE_URL: `http://127.0.0.1:${port}`,
@@ -276,8 +281,9 @@ async function createSession(port, name) {
     description: 'Recursive spawn integration',
     sourceId: 'feishu',
     sourceName: 'Feishu',
-    sourceContext: { connector: 'feishu', chatId: 'test-parent-chat', topicId: 'test-parent-topic' },
-  });
+    sourceContext: { connector: 'feishu', chatId: 'test-parent-chat', topicId: 'test-parent-topic',
+      sourceRouteId:'test-bot', sender:{openId:'ou_second'} },
+  }, { Cookie:'', Authorization:'Bearer '+serviceToken });
   assert.equal(res.status, 201, 'session creation should succeed');
   return res.json.session;
 }
@@ -341,7 +347,8 @@ function findLatestAssistantReply(events, runId) {
 }
 
 try {
-  const { home } = setupTempHome();
+  const { home, configDir, localBin } = setupTempHome();
+  await seedNativeTestAccount(home, configDir, localBin);
   const port = randomPort();
   const server = await startServer({ home, port, delayMs: 1500 });
   let manager = null;
@@ -349,7 +356,7 @@ try {
 
   try {
     manager = await createSession(port, 'Recursive spawn manager');
-    assert.equal(manager.initiatedByIdentityId, 'identity_web_second', 'the parent belongs to the signed-in second Person');
+    assert.equal(manager.initiatedByIdentityId, 'identity_feishu_second', 'the connector creates the parent for the second Person');
     for (const sourceRunId of [42, 'missing-run']) {
       const invalid = await request(port, 'POST', `/api/sessions/${manager.id}/delegate`, { task: 'Invalid source', sourceRunId });
       assert.equal(invalid.status, 400, 'invalid source run must fail before child admission');
@@ -475,7 +482,7 @@ try {
     assert.equal(serviceFork.status, 201, serviceFork.text);
     assert.equal(
       serviceFork.json.session?.initiatedByIdentityId,
-      'identity_web_second',
+      'identity_feishu_second',
       'service-auth fork inherits the source Session identity instead of the primary Person',
     );
     assert.equal(

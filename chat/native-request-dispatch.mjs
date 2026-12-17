@@ -27,6 +27,9 @@ export function canForwardNativeRequest(record, head) {
       || record.options?.freshThread || head.cancelRequestedAt
       || record.options?.internalOperation || record.options?.routingRethink
       || head.options?.routingRethink || record.options?.reviewFeedback || record.options?.workPlanReview || head.options?.workPlanReview) return false;
+  // A fresh direct command must never steer a planner that may already have delegated.
+  if (record.options?.codexReview || head.options?.codexReview
+      || (record.options?.sourceContext?.claudeDirect && !head.options?.sourceContext?.claudeDirect)) return false;
   if (!record.options?.nativeQuestionId && (record.options?.confirmedHandoff || head.options?.confirmedHandoff || head.options?.reviewFeedback)) return false;
   // A shared final uses the head's response ID. Web-only work has no Feishu
   // reply grant, and its result must not be included in a private reply.

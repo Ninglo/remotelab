@@ -111,6 +111,13 @@ a task or requiring authentication.
 - Explicit synchronous/internal orchestration remains available via `--wait`
   and `--internal --final-only`, but is separate from visible manual delegation.
 
+An instance can enable [plan-led execution](../feishu-bot-setup.md) for local
+Antigravity and Claude Code. This uses a private Codex executor and the original
+planner reviews the returned evidence. If the waiting command disconnects after
+admission, use its run ID to inspect the original execution. Do not resubmit it
+on a timeout. A late result can trigger one review in an unchanged originating
+conversation. A direct Claude request such as /claude fast cannot delegate.
+
 ## Trial feedback
 
 Use real work. Observe how often delegation helps, difficulty finding/reopening
