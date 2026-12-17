@@ -522,7 +522,9 @@ export function buildFeishuApiUuid(value, summary) {
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_+|_+$/g, '');
-  if (normalized && normalized.length <= 64) {
+  // Use the stricter reply limit for all message keys. Hash the entire
+  // seed above it so retries are stable and different parts stay distinct.
+  if (normalized && normalized.length <= 50) {
     return normalized;
   }
   const digest = createHash('sha1').update(seed || `${Date.now()}`).digest('hex').slice(0, 32);

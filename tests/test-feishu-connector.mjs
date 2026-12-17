@@ -82,6 +82,21 @@ await enrichSummaryWithSenderProfile(userProfileRuntime, {
   sender: { senderType: 'user', openId: 'ou_profile_1' },
 });
 assert.equal(userProfileLookups, 1, 'Feishu user profiles should be cached by openId');
+for (const [status, code, reason, retryable] of [
+  [400, 41050, 'not_visible_or_name_empty', false],
+  [400, 99991672, 'missing_scope', false],
+  [503, 0, 'directory_lookup_failed', true],
+]) {
+  const user = { get: async () => { throw Object.assign(new Error('private error'), {
+    response: { status, data: { code } },
+  }); } };
+  const failed = await enrichSummaryWithSenderProfile({ config: {}, appClient: { contact: { v3: { user } } } },
+    { sender: { senderType: 'user', openId: 'fixture-unavailable' } });
+  assert.equal(failed.sender.name, '');
+  assert.equal(failed.sender.nameResolution.status, 'failed');
+  assert.equal(failed.sender.nameResolution.reason, reason);
+  assert.equal(failed.sender.nameResolution.retryable, retryable);
+}
 
 const connectorLauncherSource = await readFile(join(repoRoot, 'scripts', 'feishu-connector.mjs'), 'utf8');
 assert.ok(
@@ -763,9 +778,22 @@ await sendFeishuText(
 );
 assert.match(feishuReplyPayload?.data?.uuid || '', /^rl_[a-f0-9]{32}$/);
 assert.ok(
-  (feishuReplyPayload?.data?.uuid || '').length <= 64,
+  (feishuReplyPayload?.data?.uuid || '').length <= 50,
   'long connector idempotency keys should be compressed before calling Feishu',
 );
+const replyKey = async key => {
+  await sendFeishuText(fakeSendRuntime, topicSummary, 'reply', key);
+  return feishuReplyPayload.data.uuid;
+};
+const boundary = 'a'.repeat(50);
+assert.equal(await replyKey(boundary), boundary);
+for (const length of [51, 54, 64]) {
+  const key = 'a'.repeat(length);
+  const first = await replyKey(key);
+  assert.match(first, /^rl_[a-f0-9]{32}$/);
+  assert.equal(first, await replyKey(key));
+  assert.notEqual(first, await replyKey(key.slice(0, -1) + 'b'));
+}
 
 feishuCreatePayload = null;
 feishuReplyPayload = null;

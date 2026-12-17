@@ -1593,6 +1593,13 @@ The explicitly enrolled `reviewCardPersonIds` trial in `learning-policy.json` us
 
 普通消息 inbox 的归档保留 90 天，由现有归档路径运行中清理；会议 inbox 不启用该删除策略。会议材料、投递回执与已读回执永久保留原存储位置，启动仅恢复 active 未完成工作，不扫描历史归档。会议历史按 ID 的恢复仍沿现有会议 retry 入口。保留期限和各目录责任见 [工程原则](engineering-principles.md#c-保留期限与启动开销原则-4)。
 
+### Reply keys and directory lookups
+
+The connector keeps message keys within 50 characters. Longer keys use a
+stable digest of the whole input. A directory visibility denial (41050) or a
+missing scope leaves the sender profile unverified. Neither error proves
+message delivery failed. A new lookup can still verify updated access.
+
 ### Attachment timeouts
 
 Each reply part has its own delivery receipt. A local timeout during attachment
