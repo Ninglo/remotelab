@@ -9,7 +9,10 @@ export function feishuResponseError(response, fallback) {
 
 export function classifyFeishuDeliveryError(error) {
   const status = Number(error?.httpStatus ?? error?.response?.status) || 0;
-  const code = Number(error?.feishuCode ?? error?.response?.data?.code ?? error?.code) || 0;
+  // AbortSignal.timeout() rejects with DOMException.code 23 (abort: 20).
+  // These are local browser/Node constants, never provider rejections.
+  const localAbort = error instanceof DOMException || ['AbortError', 'TimeoutError'].includes(error?.name);
+  const code = Number(error?.feishuCode ?? error?.response?.data?.code ?? (localAbort ? 0 : error?.code)) || 0;
   const detail = error?.response?.data?.msg || error?.message || String(error);
   // A structured Feishu 4xx/business rejection proves no message was accepted.
   // Gateway failures, timeouts and missing success receipts do not prove that.

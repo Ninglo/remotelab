@@ -9,6 +9,8 @@ The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-d
 
 [Feishu reply latency](monitoring.md) explains slow admission and late or missing receipts. Use `remotelab response-time --request-id ID --session ID --json` for one message. The [temporary Demo check-in](feishu-bot-setup.md#temporary-franka-demo-check-in) covers scoped topic registration using an opening greeting or `/demo` and optional ordinary Agent continuation with a durable project round and topic-scoped native selection cards without device dispatch. A known Prompt waiting for scene confirmation retains the task and offers a recheck card in the same topic. The [Feishu action guide](platform-skills/feishu-cli.md) distinguishes receipt of selection-card clicks from their background processing and original-card updates.
 
+[Feishu attachment timeouts](feishu-bot-setup.md#attachment-timeouts) explains when a single file can retry safely and when the operator must check the actual conversation.
+
 [Recent error digests](monitoring.md#近期报错) document the read-only preview, daily delivery, immediate-mode rollback, and the bounded signal and timeout evidence visible in the digest.
 
 [Short-term disk growth warnings](monitoring.md#short-term-disk-growth) use the existing minute observer and delivery ledger, independently of capacity thresholds. The [SG syslog maintenance notes](monitoring.md) cover size-based rotation, log retention, and the verified `scripts/archive-rotated-syslog.sh` recovery tool.

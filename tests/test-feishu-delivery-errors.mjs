@@ -24,6 +24,8 @@ try {
     ['type-rejection', () => { throw apiError(400, { code: 230055, msg: 'The type of file upload does not match the type of message being sent.' }); }, 'delivery_failed'],
     ['resolved-rejection', () => ({ code: 230002, msg: 'The bot is not in the group.' }), 'delivery_failed'],
     ['timeout', () => { throw Object.assign(new Error('socket timed out'), { code: 'ETIMEDOUT' }); }, 'unknown'],
+    ['send-timeout', () => { throw new DOMException('timed out', 'TimeoutError'); }, 'unknown'],
+    ['send-abort', () => { throw new DOMException('aborted', 'AbortError'); }, 'unknown'],
     ['gateway', () => { throw apiError(502, { error: 'gateway error' }); }, 'unknown'],
     ['rate-limit', () => { throw apiError(429, { code: 99991400, msg: 'rate limited' }); }, 'pending'],
     ['monthly-quota', () => { throw apiError(429, { code: 99991403, msg: "This month's API call quota has been exceeded" }); }, 'delivery_failed'],
@@ -64,6 +66,63 @@ try {
   assert.equal((await outbox.getSourceDelivery(first.id)).state, 'pending');
   assert.equal(uploads, 1);
   assert.equal(sends, 0);
+
+  // The controller drops a failure acknowledgement during shutdown. Only
+  // the second file, still in preparation, may be attempted after restart.
+  {
+    const route = 'partial-batch';
+    const config = { sourceRouteId: route, storageDir: join(home, route) };
+    const published = [];
+    const controller = async (path, opts) => {
+      if (path.endsWith('/fail')) opts.body.retryDelayMs = 0;
+      return requestRemoteLab(path, opts);
+    };
+    const appClient = { im: { v1: {
+      file: { create: async ({ data }) => ({ file_key: data.file_name }) },
+      message: { reply: async ({ data }) => {
+        published.push(JSON.parse(data.content).file_key);
+        return { data: { message_id: 'file-' + published.length } };
+      } },
+    } } };
+    const batch = await outbox.enqueueSourceDelivery({ sessionId: route, responseId: route, text: 'body',
+      sourceDelivery: { ...plan, sourceRouteId: route },
+      attachments: [{ originalName: 'one.txt', data: 'YQ==' }, { originalName: 'two.txt', assetId: 'two' }] });
+    const helpers = { requestRemoteLab: controller, sendFeishuText: async (_r, _s, text) => {
+      published.push(text); return { message_id: 'body' };
+    } };
+    config.chatBaseUrl = 'https://fixture.invalid';
+    const before = { config, appClient };
+    await processSourceDeliveryOnce(before, helpers);
+    await processSourceDeliveryOnce(before, helpers);
+    const original = globalThis.fetch;
+    let reads = 0;
+    let failed;
+    try {
+      globalThis.fetch = async () => {
+        if (++reads === 1) throw new DOMException('read timed out', 'TimeoutError');
+        return new Response('second');
+      };
+      helpers.sendFeishuAttachment = (...args) => sendFeishuAttachment(...args, { ensureAuthCookie: async () => 'fixture' });
+      await assert.rejects(processSourceDeliveryOnce(before, { ...helpers, requestRemoteLab: async (path, opts) => {
+        if (path.endsWith('/fail')) {
+          failed = path.split('/').at(-2);
+          return { response: { ok: false, status: 503 } };
+        }
+        return controller(path, opts);
+      } }), /read timed out/);
+      assert.equal((await outbox.getSourceDelivery(failed)).state, 'sending');
+      assert.deepEqual(published, ['body', 'one.txt']);
+      const restarted = { config, appClient };
+      await processSourceDeliveryOnce(restarted, { ...helpers, receiptReplayOptions: { now: Date.now() + 60000 } });
+      assert.equal((await outbox.getSourceDelivery(batch.id)).attempts, 1);
+      const recovered = await outbox.getSourceDelivery(failed);
+      assert.equal(recovered.state, 'delivered');
+      assert.equal(recovered.attempts, 2);
+      assert.equal(reads, 2);
+      assert.deepEqual(published, ['body', 'one.txt', 'two.txt']);
+      assert.equal(await processSourceDeliveryOnce(restarted, helpers), null);
+    } finally { globalThis.fetch = original; }
+  }
 
   // A known rejection must survive a lost controller acknowledgement and a
   // restarted connector, including a lease expiring before evidence is replayed.
