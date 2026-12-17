@@ -70,6 +70,27 @@ try {
       assert.equal(s.chatId,'oc_hr');assert.equal(text,'verified saved receipt');return {message_id:'om_hr_workflow_reply'};
     }});
   assert.equal((await getSourceDelivery(hrWorkflowReply.id)).state,'delivered');
+  const failedWorkflow = { ...hrWorkflow, messageId: 'workflow-uncertain' };
+  await recordRoleDeliveryContext(runtime(), failedWorkflow, { responseId: 'workflow-uncertain' });
+  const uncertain = await enqueueSourceDelivery({ responseId: 'workflow-uncertain', text: 'stale',
+    sourceDelivery: sourceDelivery(failedWorkflow) });
+  const published = [];
+  let rechecks = 0;
+  const noticeHelpers = { ...helpers,
+    queryHrRecruiting: async () => { rechecks++; return 'business result'; },
+    sendFeishuText: async (_runtime, _summary, text) => {
+      published.push(text);
+      if (published.length === 1) throw new DOMException('timeout', 'TimeoutError');
+      return { message_id: 'status-receipt' };
+    } };
+  await assert.rejects(processSourceDeliveryOnce(runtime(), noticeHelpers), /timeout/);
+  await processSourceDeliveryOnce(runtime(), noticeHelpers);
+  assert.equal((await getSourceDelivery(uncertain.id)).state, 'unknown');
+  assert.equal(rechecks, 1);
+  assert.equal(published.length, 2);
+  assert.equal(published[0], 'business result');
+  assert.match(published[1], /无法确认是否送达/);
+  assert.doesNotMatch(published[1], /business result|stale/);
   await recordRoleDeliveryContext(runtime(), hr, { responseId: 'feishu:om_hr', sessionId: 'hr-session' });
   const hrReply = await enqueueSourceDelivery({ responseId: 'feishu:om_hr', sessionId: 'hr-session',
     text: 'HR authorized answer', sourceDelivery: sourceDelivery(hr) });

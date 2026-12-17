@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createGroupProactivity, isProactiveInput, refreshGroupProactivity } from '../connectors/feishu/group-proactivity.mjs';
 import { acceptInterviewScorecard, processInterviewScorecard } from '../connectors/feishu/interview-scorecard.mjs';
-import { refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
+import { HrPolicyReadUnavailable, refreshRuntimeHrPolicy } from '../lib/hr-policy.mjs';
 import { normalizeRoleAccess, feishuAccessRole, requireFullFeishuAccess, queryRestrictedInterview, queryHrRecruiting,
   restrictedInterviewOptions, INTERVIEW_QUERY_UNAVAILABLE, summarizeFeishuCardAction } from '../connectors/feishu/restricted-access.mjs';
 import { recordRoleDeliveryContext, authorizeRoleDelivery } from '../connectors/feishu/delivery-access.mjs';
@@ -1742,6 +1742,11 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
     let rejection = 'Role policy rejects unauthorized delivery';
     try { authorization = await authorizeRoleDelivery(runtime, delivery); }
     catch (error) {
+      // No message API call has started. Persist the failed attempt so a
+      // later lease rechecks access instead of expiring into an unknown send.
+      if (error instanceof HrPolicyReadUnavailable) {
+        return recordFailure({ error: 'HR policy read unavailable before send', definiteFailure: true, safeToRetry: true });
+      }
       if (!scheduledReport) throw error;
       rejection = 'Scheduled delivery authorization unavailable';
     }
@@ -1760,7 +1765,9 @@ async function deliverFeishuClaim(runtime, helpers, claim, {
         if (!resolved.response.ok) throw new Error('Unable to suppress unauthorized delivery');
         return resolved.json?.delivery;
     }
-    if (['interviewer', 'recruiting_intern'].includes(authorization.role) || authorization.summary.hrRecruitingWorkflow) {
+    // A notice must not turn into a second copy of a possibly delivered answer.
+    if (delivery.kind !== 'delivery_notice' && (['interviewer', 'recruiting_intern'].includes(authorization.role)
+        || authorization.summary.hrRecruitingWorkflow)) {
       // Requery immediately before publication: a queued answer cannot retain a
       // revoked assignment or an expired resume URL. No old Session output is used.
       try { delivery.text = await (authorization.summary.hrRecruitingWorkflow

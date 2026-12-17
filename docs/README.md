@@ -11,6 +11,8 @@ The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-d
 
 The Feishu guide covers [reply keys and directory lookups](feishu-bot-setup.md#reply-keys-and-directory-lookups) and [attachment timeouts](feishu-bot-setup.md#attachment-timeouts), including when a single file can retry safely and when the operator must check the actual conversation.
 
+[HR access](platform-skills/hr-access.md) covers bounded live policy reads, revocation checks and the single-attempt rule for feedback and policy changes.
+
 [Recent error digests](monitoring.md#近期报错) document the read-only preview, daily delivery, immediate-mode rollback, and the bounded signal and timeout evidence visible in the digest.
 
 [Short-term disk growth warnings](monitoring.md#short-term-disk-growth) use the existing minute observer and delivery ledger, independently of capacity thresholds. The [SG syslog maintenance notes](monitoring.md) cover size-based rotation, log retention, and the verified `scripts/archive-rotated-syslog.sh` recovery tool.

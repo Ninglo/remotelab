@@ -32,7 +32,7 @@ try {
   };
   const hrPolicy = await import('../lib/hr-policy.mjs');
   refreshRuntimeHrPolicy = hrPolicy.refreshRuntimeHrPolicy;
-  const { initializeInbox, recordInboundEvent, handleMessage } = await import('../scripts/feishu-connector.mjs');
+  const { initializeInbox, recordInboundEvent, handleMessage, processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
   assert.equal(hrPolicy.runtimeHrPolicy().unavailable, true);
   let admitted = 0;
   const runtime = { config: { storageDir: root, sourceRouteId: 'muka-hr',
@@ -83,8 +83,47 @@ try {
   await inbox.idle();
   assert.deepEqual((await inbox.store.get(revoked.key)).receipt, { blocked: true });
   assert.equal(admitted, 2);
-  assert.equal(reads, 5);
+  assert.equal(reads, 7, 'only the two transient registry failures receive a second read');
   assert.equal((await readdir(join(root, 'inbox/archive'))).length, 3);
+  // Exhaust both transient reads before a send. A new lease must recheck
+  // current access, including revocation while the first attempt was pending.
+  const { recordRoleDeliveryContext } = await import('../connectors/feishu/delivery-access.mjs');
+  const outbox = await import('../chat/source-deliveries.mjs');
+  const requestRemoteLab = async (path, { body }) => {
+    if (path.endsWith('/claim')) return { response: { ok: true }, json: { claim: await outbox.claimSourceDelivery(body) } };
+    const id = path.split('/').at(-2);
+    const delivery = path.endsWith('/fail') ? await outbox.failSourceDelivery(id, body.leaseId, body.error,
+      { ...body, retryDelayMs: 0 }) : path.endsWith('/resolve') ? await outbox.resolveSourceDelivery(id, body)
+        : await outbox.completeSourceDelivery(id, body.leaseId, body);
+    return { response: { ok: true }, json: { delivery } };
+  };
+  for (const revoke of [false, true]) {
+    policy.subjects[0].active = true;
+    await refreshRuntimeHrPolicy();
+    const responseId = 'transient-' + revoke;
+    const summary = { messageId: responseId, messageType: 'text', eventType: 'im.message.receive_v1',
+      chatId: 'chat', chatType: 'p2p', appId: 'fixture-app', tenantKey: 'fixture-tenant',
+      sender: { senderType: 'user', openId: 'ou_fixture', tenantKey: 'fixture-tenant' } };
+    const sender = { config: { ...runtime.config, appId: 'fixture-app' } };
+    await recordRoleDeliveryContext(sender, summary, { responseId });
+    const item = await outbox.enqueueSourceDelivery({ responseId, text: 'protected',
+      sourceDelivery: { connector: 'feishu', sourceRouteId: 'muka-hr', target: summary } });
+    let sent = 0;
+    const send = () => processSourceDeliveryOnce(sender, { requestRemoteLab,
+      enrichSummaryWithChatMetadata: async (_r, s) => s,
+      sendFeishuText: async () => { sent++; return { message_id: 'confirmed' }; } });
+    available = false;
+    await send();
+    const queued = await outbox.getSourceDelivery(item.id);
+    assert.equal(queued.state, 'pending');
+    assert.equal(queued.attempts, 1);
+    assert.equal(sent, 0);
+    policy.subjects[0].active = !revoke;
+    available = true;
+    await send();
+    assert.equal((await outbox.getSourceDelivery(item.id)).state, revoke ? 'cancelled' : 'delivered');
+    assert.equal(sent, revoke ? 0 : 1);
+  }
   // Hold both optional I/O calls open, to prove the receipt starts before a
   // slow profile resolves and neither business path waits for the receipt.
   runtime.config.accessPolicy.roles.hrRecruitingWorkflow = true;

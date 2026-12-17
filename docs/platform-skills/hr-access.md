@@ -24,7 +24,9 @@ For an already registered person whose Touma account has just become available, 
 
 `remotelab hr-access feedback --file <json>` takes `candidateId`, `interviewId`, `text`, optional `score` and `append`. The service verifies the actual confirmed, uncancelled interview assignment and start time. It stores the person's review separately from the hiring outcome, preserves others' reviews, and deduplicates delivery by source message. UI and notification schedules are separate work; this command does not enable them.
 
-Policy reads refresh during authentication, protected-source reads and connector delivery. A registry failure denies protected work. On a general-purpose instance, unrelated technical requests can continue without HR rights. Restricted HR browser instances fail closed for unavailable policy checks. WebSocket delivery applies the same session visibility checks as HTTP.
+Policy reads refresh during authentication, protected-source reads and connector delivery. A transient network failure or HTTP 408/502/503/504 allows one new signed policy read. Each read has a 3.5-second limit with 250 ms between attempts. Concurrent refreshes share this pair. Denials and malformed responses do not trigger another read. No old grant is reused. Changes and feedback remain single attempts.
+
+An unavailable registry denies protected work. On a general-purpose instance, unrelated technical requests can continue without HR rights. Restricted HR browser instances fail closed for unavailable policy checks. WebSocket delivery applies the same session visibility checks as HTTP.
 
 In the personal Feishu recruiting chat, supplying the requested application type or position continues through the fixed recruiting workflow, with its existing candidate ownership checks. Job and SOP inquiries use the scoped read-only service. The shared browser identity remains limited to its collaboration scope.
 

@@ -1727,6 +1727,12 @@ bounded retry policy. A successful read applies current revocations immediately.
 Recovery from a failed read therefore happens before an authorization rejection
 can complete and archive the input.
 
+When a transient [policy read](platform-skills/hr-access.md) still fails before
+publication, the delivery queue records that attempt and checks access again on
+the next attempt (five delivery attempts maximum). A denial still blocks sending.
+The delivery notice for a recruiting reply contains only status information.
+It never repeats the business answer when the original outcome is uncertain.
+
 ### Fixed interview scorecard callbacks
 
 A role-governed HR connector can register `accessPolicy.roles.scorecardWorkflowCommand`

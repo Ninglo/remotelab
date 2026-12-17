@@ -69,6 +69,36 @@ try {
     assert.equal((await loadConfiguredHrPolicy(config)).version,'fixture-v1');
     await writeFile(guard,JSON.stringify({...config,hrRestrictedRuntime:true,hrInstance:'hr'}));
     await refreshRuntimeHrPolicy();
+    const reads = [];
+    globalThis.fetch = async (_url, {body}) => {
+      const request = JSON.parse(body);
+      assert.equal(request.query.action, 'policy_read');
+      reads.push(request.messageId);
+      if (reads.length === 1) throw new DOMException('timed out', 'TimeoutError');
+      return Response.json({policyVersion:1, policy:{...policy, version:'revoked', subjects:[]}});
+    };
+    const [next, concurrent] = await Promise.all([refreshRuntimeHrPolicy(), refreshRuntimeHrPolicy()]);
+    assert.equal(next, concurrent);
+    assert.equal(reads.length, 2);
+    assert.notEqual(reads[0], reads[1]);
+    assert.equal(next.policy.version, 'revoked');
+    assert.deepEqual(next.policy.subjects, []);
+    for (const [status, count] of [[403,1], [429,1], [503,2], [200,1]]) {
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return new Response('{}', {status}); };
+      await assert.rejects(refreshRuntimeHrPolicy());
+      assert.equal(calls, count);
+      assert.equal(runtimeHrPolicy().unavailable, true);
+      assert.equal(runtimeHrPolicy().policy, null);
+    }
+    const { queryHrService } = await import('../lib/hr-policy-client.mjs');
+    for (const action of ['policy_change', 'feedback']) {
+      let writes = 0;
+      await assert.rejects(queryHrService(config.hrPolicyRegistry, {action}, actor('owner'), {
+        fetchImpl: async () => { writes++; return new Response(null, {status:503}); },
+      }), /503/);
+      assert.equal(writes, 1);
+    }
     globalThis.fetch=async()=>{throw new Error('network failed');};
     await assert.rejects(refreshRuntimeHrPolicy());assert.equal(runtimeHrPolicy().policy,null);
     assert.equal(hrBrowserRestricted({authKind:'password',personId:'owner',identityId:'owner-web'}),true);
