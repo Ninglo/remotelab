@@ -6,6 +6,8 @@ On Linux RemoteLab servers with the standard Antigravity CLI installed, open **S
 
 Click **绑定 Google 账号**, open **在 Google 授权**, and paste the Google authorization code back into the private settings form. The server uses `agy login --no-browser` for personal and public accounts. It waits up to ten seconds for a valid link. Once the link appears, you have five minutes to complete authorization. If the link times out, retry from Settings. If the problem persists, have the operator check that `agy help login` lists `--no-browser` on the server. Never send the link or code in chat. The server checks `agy usage` before saving a binding.
 
+Choose **Antigravity** in a web chat to list the models available to your bound Google account. If you just signed in or changed accounts, reselect Antigravity to reload the list. Each RemoteLab instance stores its own bindings. Signing in on the owner instance leaves trial instances unbound. An unbound web user gets the local host CLI catalog if that CLI is signed in. A failed personal lookup never switches to the host account.
+
 Choose the existing **Antigravity** harness. In Feishu, send `/harness antigravity` in the existing topic, then send the task normally. The verified sender's binding is used only for interactive requests; failures do not silently switch that request to the shared login. As with Codex, browser binding selects an account profile, not a new execution environment: the existing server runner, workspace and tools remain in use. Rebinding and disconnecting prevent new turns from reusing the old authorization. Runs that have already started may finish.
 
 ## SG shared login for Feishu

@@ -2,7 +2,8 @@ import { open, readFile, readdir, stat } from 'fs/promises';
 import { SESSION_HOT_MS } from '../lib/session-activity.mjs';
 import { join } from 'path';
 import { resolveCodexHomeDir } from '../lib/codex-home.mjs';
-import { getToolDefinitionAsync } from '../lib/tools.mjs';
+import { getToolDefinitionAsync, resolveToolCommandPathAsync } from '../lib/tools.mjs';
+import { antigravityProfileEnv, antigravityServerAuth } from './antigravity-server-auth.mjs';
 import { discoverPiModels } from './pi-models.mjs';
 import { discoverAntigravityModels } from './antigravity-models.mjs';
 import { PERSONAL_ANTIGRAVITY_TOOL, personalAntigravity } from './personal-antigravity.mjs';
@@ -387,7 +388,24 @@ async function getUnrestrictedModelsForTool(toolId, options = {}) {
     return discoverPiModels({ refresh: options.refresh === true });
   }
   if (toolId === 'antigravity') {
-    return discoverAntigravityModels();
+    // A browser binding belongs to the authenticated Person on this instance.
+    // Only an unbound user or a service request uses the host CLI.
+    const id = options.personId;
+    try {
+      const revision = id && await antigravityServerAuth.getRevision(id);
+      if (!revision) return discoverAntigravityModels();
+      const home = await antigravityServerAuth.requireHome(id, revision);
+      const command = await resolveToolCommandPathAsync('agy');
+      if (command) {
+        const catalog = await discoverAntigravityModels({ command, cwd: home,
+          env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', ...antigravityProfileEnv(home) } });
+        if (await antigravityServerAuth.getRevision(id) === revision) return catalog;
+      }
+    } catch {
+      // Do not disclose credential paths or fall back to another account.
+    }
+    return { models: [], effortLevels: null, defaultModel: null, reasoning: { kind: 'none', label: 'Thinking' },
+      discoveryError: 'Antigravity model lookup failed. Check your Google binding in Settings.' };
   }
   if (toolId === PERSONAL_ANTIGRAVITY_TOOL) {
     return {

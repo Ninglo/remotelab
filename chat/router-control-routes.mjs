@@ -1868,7 +1868,7 @@ export async function handleControlRoutes({
   if (pathname === '/api/models' && req.method === 'GET') {
     const toolId = parsedUrl.query ? parsedUrl.query.tool || '' : '';
     const refresh = ['1', 'true'].includes(String(parsedUrl.query?.refresh || '').toLowerCase());
-    if (toolId === PERSONAL_ANTIGRAVITY_TOOL) {
+    if (toolId === 'antigravity' || toolId === PERSONAL_ANTIGRAVITY_TOOL) {
       const personId = authSession?.authKind === 'service' ? undefined : authSession?.personId;
       const result = await getModelsForTool(toolId, { personId });
       res.setHeader('Cache-Control', 'private, no-store');

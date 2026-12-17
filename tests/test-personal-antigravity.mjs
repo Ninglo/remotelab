@@ -18,15 +18,24 @@ process.env.REMOTELAB_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
 const config = join(home, '.config/remotelab');
 const bin = join(home, 'bin');
 await mkdir(bin);
-await writeFile(join(bin, 'agy'), "#!/bin/sh\nprintf 'gemini-fixture-high\\tGemini Fixture (High)\\n'\n", { mode: 0o700 });
+await writeFile(join(bin, 'agy'), `#!/bin/sh
+if [ -n "$SSH_CONNECTION" ] && [ "$PWD" = "$HOME" ] && [ "$XDG_CONFIG_HOME" = "$HOME/config" ]; then
+  printf 'gemini-bound-high\\tBound (High)\\n'
+else
+  printf 'gemini-fixture-high\\tGemini Fixture (High)\\n'
+fi
+`, { mode: 0o700 });
 process.env.PATH = [bin, join(process.execPath, '..'), '/usr/bin', '/bin'].join(':');
 const people = ['a', 'b'].map((id, index) => ({
   id, name: id, handle: id, identities: [{ id: 'web-' + id, kind: 'web', realm: 'remotelab', subjectId: id }],
   credentials: [{ id: 'token-' + id, type: 'token', token: String(index + 1).repeat(64) }],
 }));
+const bound = { id: 'person_web', name: 'web', handle: 'web',
+  identities: [{ id: 'web-bound', kind: 'web', realm: 'remotelab', subjectId: 'web' }],
+  credentials: [{ id: 'token-web', type: 'token', token: '3'.repeat(64) }] };
 await mkdir(config, { recursive: true });
 await writeFile(join(config, 'auth.json'), JSON.stringify({
-  version: 2, primaryPersonId: 'a', administratorPersonIds: ['a'], people, serviceToken: 'f'.repeat(64),
+  version: 2, primaryPersonId: 'a', administratorPersonIds: ['a'], people: [...people, bound], serviceToken: 'f'.repeat(64),
 }));
 
 const server = http.createServer((req, res) => void handleRequest(req, res).catch(error => {
@@ -81,7 +90,7 @@ async function completed(who, runId, { finalized = false } = {}) {
 }
 
 try {
-  for (const person of people) {
+  for (const person of [...people, bound]) {
     const res = await fetch(base + '/login', {
       method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ type: 'token', token: person.credentials[0].token }),
@@ -94,7 +103,29 @@ try {
   assert.equal((await call('a', route + 'worker')).status, 200);
   const modelRoute = '/api/models?tool=' + tool;
   assert.deepEqual((await call('a', modelRoute)).data.models, []);
-  assert.match(JSON.stringify((await call('a', '/api/models?tool=antigravity')).data), /gemini-fixture-high/);
+  const agyRoute = '/api/models?tool=antigravity';
+  assert.match(JSON.stringify((await call('a', agyRoute)).data), /gemini-fixture-high/);
+  if (process.platform === 'linux') {
+    const dir = join(config, 'server-antigravity', bound.id);
+    const revision = '12345678-1234-1234-1234-123456789012';
+    const profile = join(dir, 'profile-' + revision, '.gemini', 'antigravity-cli');
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, 'antigravity-oauth-token'), 'fixture');
+    await writeFile(join(dir, 'binding.json'), JSON.stringify({ revision }));
+    const res = await fetch(base + agyRoute, { headers: { cookie: cookies.get(bound.id) } });
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual((await res.json()).models.map(m => m.id), ['gemini-bound-high']);
+    const other = await call('b', agyRoute + '&personId=' + bound.id);
+    assert.deepEqual(other.data.models.map(m => m.id), ['gemini-fixture-high']);
+    const service = await request(agyRoute, 'GET', null, { Authorization: 'Bearer ' + 'f'.repeat(64) });
+    assert.deepEqual(service.data.models.map(m => m.id), ['gemini-fixture-high']);
+    await rm(join(profile, 'antigravity-oauth-token'));
+    const missing = await call(bound.id, agyRoute);
+    assert.deepEqual(missing.data.models, [], 'missing credentials must not select the host');
+    assert.doesNotMatch(missing.data.discoveryError, /fixture|profile-|server-antigravity/);
+    await rm(join(dir, 'binding.json'));
+    assert.deepEqual((await call(bound.id, agyRoute)).data.models.map(m => m.id), ['gemini-fixture-high']);
+  }
   assert.equal((await request(route + 'pair', 'POST', {}, { Authorization: 'Bearer ' + 'f'.repeat(64) })).status, 403);
   const [a, b] = await Promise.all(people.map(async person => {
     const { status, data } = await call(person.id, '/api/sessions', 'POST', { tool, folder: home, name: 'Personal' });

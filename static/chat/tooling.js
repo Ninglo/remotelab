@@ -755,8 +755,8 @@ async function fetchModelResponse(toolId, { refresh = false } = {}) {
     };
   }
 
-  if (toolId === "antigravity-personal") {
-    return fetchJsonOrRedirect("/api/models?tool=antigravity-personal", { revalidate: false, cache: "no-store" });
+  if (toolId === "antigravity" || toolId === "antigravity-personal") {
+    return fetchJsonOrRedirect(`/api/models?tool=${toolId}`, { revalidate: false, cache: "no-store" });
   }
 
   if (!refresh && modelResponseCache.has(toolId)) {

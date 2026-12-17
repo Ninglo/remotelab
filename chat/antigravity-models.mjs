@@ -62,10 +62,10 @@ export function parseAntigravityModels(output) {
   });
 }
 
-export async function discoverAntigravityModels({ command = 'agy', env = process.env } = {}) {
+export async function discoverAntigravityModels({ command = 'agy', env = process.env, cwd } = {}) {
   try {
     const { stdout } = await execFileAsync(command, ['models'], {
-      env,
+      env, cwd,
       encoding: 'utf8',
       timeout: 15_000,
       maxBuffer: 1024 * 1024,
@@ -77,13 +77,13 @@ export async function discoverAntigravityModels({ command = 'agy', env = process
       defaultModel: null,
       reasoning: NO_REASONING_CONTROL,
     };
-  } catch (error) {
+  } catch {
     return {
       models: [],
       effortLevels: null,
       defaultModel: null,
       reasoning: NO_REASONING_CONTROL,
-      discoveryError: error?.message || String(error),
+      discoveryError: 'Antigravity could not list models. Check your Google login.',
     };
   }
 }
