@@ -1,4 +1,5 @@
-import { readFile, readdir, stat } from 'fs/promises';
+import { open, readFile, readdir, stat } from 'fs/promises';
+import { SESSION_HOT_MS } from '../lib/session-activity.mjs';
 import { join } from 'path';
 import { resolveCodexHomeDir } from '../lib/codex-home.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
@@ -60,7 +61,8 @@ const JEV_AUTO_CODEX_MODEL = Object.freeze({
 const HARDCODED_CODEX_MODEL_IDS = HARDCODED_CODEX_MODELS.map((model) => model.id);
 const MAX_CODEX_RECENT_SESSION_FILES = 24;
 const MAX_CODEX_RECENT_MODELS = 8;
-let codexModelsCache = null;
+const CODEX_MODEL_TAIL_BYTES = 512 * 1024;
+let codexModelsCache = null, codexModelsLoading = null;
 
 function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -274,48 +276,73 @@ async function readCodexConfiguredSettings(codexHomeDir) {
   }
 }
 
-async function collectRecentCodexSessionFiles(dirPath, files = []) {
-  let entries;
-  try {
-    entries = await readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return files;
+// Native logs are optional hints for the model picker. Only visit recent
+// YYYY/MM/DD partitions, newest first. The native model cache and explicit
+// configuration below remain authoritative regardless of the age of a log.
+async function collectRecentCodexSessionFiles(root) {
+  const cutoff = Date.now() - SESSION_HOT_MS;
+  const partitions = new Set();
+  for (const date = new Date(); date.getTime() >= cutoff - 86400_000; date.setDate(date.getDate() - 1)) {
+    const year = String(date.getFullYear());
+    const month = join(year, String(date.getMonth() + 1).padStart(2, '0'));
+    partitions.add(year);
+    partitions.add(month);
+    partitions.add(join(month, String(date.getDate()).padStart(2, '0')));
   }
-
-  for (const entry of entries) {
-    const entryPath = join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      await collectRecentCodexSessionFiles(entryPath, files);
-      continue;
+  const files = [];
+  async function visit(relative, depth) {
+    let entries;
+    const dir = join(root, relative);
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
+    if (depth < 3) {
+      const children = entries.filter(entry => entry.isDirectory()).map(entry => join(relative, entry.name));
+      for (const child of children.sort().reverse()) {
+        if (partitions.has(child)) await visit(child, depth + 1);
+        if (files.length >= MAX_CODEX_RECENT_SESSION_FILES) break;
+      }
+      return;
     }
-    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-    try {
-      const info = await stat(entryPath);
-      files.push({ path: entryPath, mtimeMs: info.mtimeMs || 0 });
-    } catch {
-      // Ignore session files that disappear mid-scan.
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      const path = join(dir, entry.name);
+      try {
+        const { mtimeMs } = await stat(path);
+        if (mtimeMs >= cutoff) files.push({ path, mtimeMs });
+      } catch { /* A rollout may move during discovery. */ }
     }
   }
-  return files;
+  await visit('', 0);
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_CODEX_RECENT_SESSION_FILES);
 }
 
 async function readCodexRecentModels(codexHomeDir) {
   const sessionFiles = await collectRecentCodexSessionFiles(join(codexHomeDir, 'sessions'));
-  sessionFiles.sort((left, right) => right.mtimeMs - left.mtimeMs);
-
   const models = [];
   const seen = new Set();
-  for (const sessionFile of sessionFiles.slice(0, MAX_CODEX_RECENT_SESSION_FILES)) {
-    let raw;
+  const buffer = Buffer.allocUnsafe(CODEX_MODEL_TAIL_BYTES);
+  for (const sessionFile of sessionFiles) {
+    let raw, handle;
     try {
-      raw = await readFile(sessionFile.path, 'utf-8');
+      handle = await open(sessionFile.path, 'r');
+      const { size } = await handle.stat();
+      const offset = Math.max(0, size - buffer.length);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      raw = buffer.toString('utf8', 0, bytesRead);
+      // Never interpret a suffix of a large event as a complete record.
+      if (offset) {
+        const newline = raw.indexOf('\n');
+        if (newline === -1) continue;
+        raw = raw.slice(newline + 1);
+      }
     } catch {
       continue;
+    } finally {
+      await handle?.close();
     }
     const lines = raw.split(/\r?\n/);
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const line = lines[index].trim();
-      if (!line) continue;
+      if (!line.includes('turn_context')) continue;
       let record;
       try {
         record = JSON.parse(line);
@@ -398,6 +425,14 @@ async function getCodexModels(options = {}) {
   if (codexModelsCache && options.refresh !== true) {
     return codexModelsCache;
   }
+  // During startup many Feishu card and session requests arrive together.
+  if (!codexModelsLoading) {
+    codexModelsLoading = loadCodexModels().finally(() => { codexModelsLoading = null; });
+  }
+  return codexModelsLoading;
+}
+
+async function loadCodexModels() {
   const codexHomeDir = resolveCodexHomeDir();
   const configuredSettings = await readCodexConfiguredSettings(codexHomeDir);
   const configuredModel = configuredSettings.model;

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import assert from 'assert/strict';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
@@ -126,6 +128,39 @@ try {
   const withoutKey = await unconfigured.getModelsForTool('codex');
   assert.equal(withoutKey.defaultModel, 'auto', 'new Sessions start from Auto even when Jev must fall back');
   assert.equal(withoutKey.models.some(model => model.id === 'auto'), true);
+
+  const logDir = date => join(codexDir, 'sessions', String(date.getFullYear()),
+    String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0'));
+  const roll = model => JSON.stringify({ type: 'turn_context', payload: { model } }) + '\n';
+  const today = logDir(new Date()), cold = logDir(new Date(Date.now() - 40 * 86400_000));
+  mkdirSync(cold, { recursive: true });
+  mkdirSync(today, { recursive: true });
+  writeFileSync(join(cold, 'cold.jsonl'), roll('cold-only'));
+  writeFileSync(join(today, 'large.jsonl'), roll('outside-tail') + 'x'.repeat(1024 * 1024) + '\n' + roll('recent-only'));
+  const stale = join(today, 'old-mtime.jsonl');
+  writeFileSync(stale, roll('stale-mtime'));
+  utimesSync(stale, new Date(0), new Date(0));
+  const original = fs.readdir, visited = [];
+  try {
+    fs.readdir = async (dir, ...args) => {
+      visited.push(dir);
+      return original(dir, ...args);
+    };
+    syncBuiltinESMExports();
+    const instance = await import(pathToFileURL(join(repoRoot, 'chat', 'models.mjs')).href + '?concurrent');
+    const catalogs = await Promise.all(Array.from({ length: 16 }, () => instance.getModelsForTool('codex')));
+    assert.equal(visited.filter(dir => dir === today).length, 1, 'cold start discovery runs once');
+    assert(!visited.includes(cold), 'never list the old partition');
+    for (const catalog of catalogs) {
+      const ids = catalog.models.map(model => model.id);
+      assert(ids.includes('recent-only'));
+      assert(ids.includes('gpt-future-refresh'));
+      assert(!ids.some(id => ['outside-tail', 'cold-only', 'stale-mtime'].includes(id)));
+    }
+  } finally {
+    fs.readdir = original;
+    syncBuiltinESMExports();
+  }
 } finally {
   delete process.env.REMOTELAB_MACHINE_CODEX_HOME;
   delete process.env.TYPESAFE_API_KEY;
