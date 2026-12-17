@@ -1542,12 +1542,24 @@ attempt after restart counts as a process interruption; two interruptions stop
 automatic replay. Ordinary retryable errors use the shared Feishu backoff and
 five-attempt budget. Permanent admission failures keep their existing notice path.
 
+When a local message POST times out, the connector reads the durable Request by
+Session and request ID, and checks again before retrying a timed-out submission.
+For ordinary messages without attachments, an authenticated
+match on the original source context, text and delivery plan confirms admission.
+The connector records `admissionRecovered` and continues normal receipt handling.
+Execution and reply delivery still have independent outcomes. Remote destinations,
+comparisons, unmatched or absent records retain the existing retry policy.
+See `tests/test-feishu-admission-timeout.mjs`.
+
 Exhausted inputs retain the original envelope and `retryExhausted` receipt in
-`storageDir/inbox/archive`. One notice to the original conversation and one alert
-to the configured `monitoring.json` alert recipient use the existing durable
-outbox with stable IDs. Lost enqueue acknowledgements cannot duplicate delivery
-or re-execute the input. A paused/unconfigured alert destination stays paused and
-is recorded as suppressed in the receipt. No separate quarantine queue is used.
+`storageDir/inbox/archive`. Each original conversation gets its own notice.
+For prepared message submission timeouts the monitoring destination receives
+one alert per route and tenant across chats and senders. A new incident can alert
+after three quiet hours. Further occurrences extend that interval across restarts.
+A lost enqueue acknowledgement reuses the original delivery key and sample message ID.
+Other failures retain their own notification scopes. Suppressed alerts are recorded
+in each input receipt. The existing durable outbox handles both kinds of notice.
+
 For a shared submission timeout under investigation, an operator can call
 `setSubmissionTimeoutPause(storageDir + '/inbox-alerts', route, entry, { reason, requestId })`
 from `connectors/feishu/inbox-failure-alerts.mjs` with a retained exhausted input.

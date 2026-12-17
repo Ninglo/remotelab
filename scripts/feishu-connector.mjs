@@ -41,8 +41,9 @@ import { cleanupAtomicTemps, createKeyedTaskQueue, readJson, writeJsonAtomic } f
 import { createConnectorInbox } from '../lib/connector-inbox.mjs';
 import { watchFeishuAdmission } from '../connectors/feishu/admission-watch.mjs';
 import { feishuReadRetryPolicy } from '../lib/feishu-retry-policy.mjs';
-import { createInboxFailureAlerts } from '../connectors/feishu/inbox-failure-alerts.mjs';
-import { readRecord } from '../lib/durable-records.mjs';
+import { createInboxFailureAlerts, submissionTimeoutKey } from '../connectors/feishu/inbox-failure-alerts.mjs';
+import { canonicalJson, readRecord } from '../lib/durable-records.mjs';
+import { requests } from '../chat/requests.mjs';
 import { createFeishuDisplayEventWriter } from '../lib/feishu-display-events.mjs';
 import {
   handleFeishuRuntimeCommands,
@@ -1110,8 +1111,28 @@ async function resolveFeishuRuntimeSelection(runtime, summary = {}) {
   });
 }
 
+// A timed-out local POST may already own a durable Request. Only the original
+// authenticated message and destination can prove admission, never execution.
+async function readTimedOutFeishuAdmission(config, prepared) {
+  const { sessionId, payload } = prepared;
+  const source = payload.sourceContext;
+  if (config.chatBaseUrl !== DEFAULT_CHAT_BASE_URL || prepared.mode !== 'execute'
+      || !sessionId || !payload.requestId || payload.feishuCompare || payload.attachments?.length
+      || source?.connector !== 'feishu' || !source.messageId || !source.tenantKey || !source.chatId
+      || source.sourceRouteId !== (config.sourceRouteId || 'default')
+      || payload.sourceDelivery?.connector !== 'feishu' || payload.sourceDelivery.sourceRouteId !== source.sourceRouteId) return null;
+  const record = await requests.byRequest(sessionId, payload.requestId);
+  if (!record?.acceptedAt || record.sessionId !== sessionId || record.requestId !== payload.requestId
+      || !record.runId || !record.responseId || record.options?.feishuConnectorAuthenticated !== true
+      || record.options.deliveryOnly || record.images?.length || record.text !== payload.text?.trim()
+      || canonicalJson(record.options.sourceContext) !== canonicalJson(source)
+      || canonicalJson(record.deliveryPlan) !== canonicalJson(payload.sourceDelivery)) return null;
+  return { runId: record.runId, responseId: record.responseId, requestId: record.requestId,
+    admissionRecovered: true };
+}
+
 async function submitRemoteLabRequest(runtime, summary, {
-  prepared = null, saveSubmission = async () => {}, observeOnly = false, skipUserMessage = false,
+  prepared = null, retryAfterTimeout = false, saveSubmission = async () => {}, observeOnly = false, skipUserMessage = false,
   observedSessionId = null,
   observedAttachments = null,
 } = {}) {
@@ -1130,9 +1151,10 @@ async function submitRemoteLabRequest(runtime, summary, {
   if (prepared) {
     await recordRoleDeliveryContext(runtime, summary, { responseId: prepared.payload.requestId,
       sessionId: prepared.sessionId, target: prepared.payload.sourceDelivery?.target || summary });
-    let submission;
+    // Admission may finish during backoff, after the initial timeout check.
+    let submission = retryAfterTimeout ? await readTimedOutFeishuAdmission(runtime.config, prepared) : null;
     try {
-      submission = await submitConnectorMessage(requester, prepared.sessionId, {
+      submission ??= await submitConnectorMessage(requester, prepared.sessionId, {
       ...prepared.payload,
       feishuAdmissionOnly: true,
       // A pre-upgrade prepared worker submission owns its original topology.
@@ -1145,9 +1167,12 @@ async function submitRemoteLabRequest(runtime, summary, {
       // legacy run-only packet has no proven new owner: retain its preparation
       // for repair instead of silently creating a different Session.
       if (error.code === 'THREAD_CONTINUATION_EXPIRED') error.retryable = false;
-      throw error;
+      if (error.name !== 'TimeoutError') throw error;
+      submission = await readTimedOutFeishuAdmission(runtime.config, prepared);
+      if (!submission) throw error;
     }
     return { ...prepared.receipt, sessionId: prepared.sessionId, runId: submission.runId,
+      ...(submission.admissionRecovered ? { admissionRecovered: true } : {}),
       requestId: submission.requestId, responseId: submission.responseId,
       duplicate: submission.duplicate, queued: submission.queued };
   }
@@ -2679,16 +2704,21 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
         return { ignored: true, reason: 'pilot_retries_exhausted' };
       }
       const summary = applyFeishuReplyRouting(runtime.config, entry.summary);
+      const route = runtime.config.sourceRouteId || 'default';
       const notice = await queueFeishuReply(runtime, summary,
-        '这条输入处理失败，已停止自动重试。原始输入已保留，修复后可人工恢复。',
+        submissionTimeoutKey(route, entry)
+          ? '这条消息的接收确认超时，已停止自动重试。原消息已保留，请先核对处理结果，避免重复提交。'
+          : '这条输入处理失败，已停止自动重试。原始输入已保留，修复后可人工恢复。',
         { responseId: `feishu-inbox-exhausted:${entry.id}` });
       const config = (await readRecord(join(CONFIG_DIR, 'monitoring.json')))?.alertDelivery;
       let alert = { suppressed: true, reason: 'monitoring_alert_delivery_disabled' };
       if (config?.enabled && config.chatId && config.profile) {
-        alert = await notifyFailure(runtime.config.sourceRouteId || 'default', entry, responseId =>
+        alert = await notifyFailure(route, entry, (responseId, firstMessageId) =>
           queueFeishuReply({ ...runtime, config: { ...runtime.config, sourceRouteId: config.profile } },
           { chatId: config.chatId, chatType: 'group', conversationKind: 'main' },
-          `飞书输入已停止自动重试：${runtime.config.sourceRouteId || 'default'} / ${entry.id}；尝试 ${entry.attempts} 次，进程中断 ${entry.crashAttempts || 0} 次。原始输入保留在 inbox 归档中。`,
+          firstMessageId
+            ? `飞书消息接收确认超时（${route}），自动重试已停止。首条消息 ${firstMessageId}。同一故障的后续超时将合并记录，请先核对后台接收情况。`
+            : `飞书输入已停止自动重试：${route} / ${entry.id}；尝试 ${entry.attempts} 次，进程中断 ${entry.crashAttempts || 0} 次。原始输入保留在 inbox 归档中。`,
           { responseId }));
       }
       return { notificationDeliveryId: notice.deliveryId, alert };
@@ -2743,6 +2773,7 @@ function initializeInbox(runtime, { runGuestQaModel } = {}) {
           submitRemoteLabRequest: (runtime, summary, options = {}) => {
             const submit = () => submitRemoteLabRequest(runtime, summary, {
               ...options, prepared: entry.submission, saveSubmission: submission => update({ submission }),
+              retryAfterTimeout: !!submissionTimeoutKey(runtime.config.sourceRouteId || 'default', entry),
             });
             if (entry.sourceLabel !== 'im.message.receive_v1' || summary.sender?.senderType !== 'user') return submit();
             return watchFeishuAdmission([runtime.config.sourceRouteId, entry.key], submit, {
@@ -2789,6 +2820,7 @@ export {
   createQuickParticipationReaction,
   handleFeishuReactionMute,
   submitFeishuFeedback,
+  readTimedOutFeishuAdmission,
   submitRemoteLabRequest,
   handleMessage,
   recordInboundEvent,

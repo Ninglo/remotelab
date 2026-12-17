@@ -63,7 +63,33 @@ try {
   assert.ok((await notify('bot', timedOut, send)).deliveryId, 'a new outage alerts after a quiet interval');
   await setSubmissionTimeoutPause(root, 'bot', timedOut, { requestId: 'second' }, clock);
   await setSubmissionTimeoutPause(root, 'bot', timedOut, null, clock);
-  assert.ok((await notify('bot', another, send)).deliveryId, 'manual resume works without waiting');
+  assert.equal((await notify('bot', another, send)).reason, 'same_incident_within_three_hours',
+    'manual resume removes the pause but preserves the previous alert');
+  const alerts = [];
+  const capture = async (id, first) => { alerts.push({ id, first }); return { deliveryId: id }; };
+  await Promise.all(Array.from({ length: 7 }, (_, i) => notify('new-route', { ...timedOut, id: 'event-' + i,
+    summary: { ...timedOut.summary, chatId: 'group-' + i % 5, sender: { openId: 'user-' + i % 5 } } }, capture)));
+  assert.equal(alerts.length, 1, 'seven events across five chats produce one group alert');
+  assert.equal(alerts[0].first, 'event-0');
+  notify = createInboxFailureAlerts(root, { now: () => clock });
+  for (let i = 0; i < 3; i++) {
+    clock += INBOX_FAILURE_ALERT_INTERVAL_MS - 1;
+    assert.equal((await notify('new-route', another, capture)).suppressed, true,
+      'continuous failure stays quiet even over multiple intervals');
+  }
+  clock += INBOX_FAILURE_ALERT_INTERVAL_MS;
+  await notify('new-route', another, capture);
+  assert.equal(alerts.length, 2, 'three quiet hours rearm the next incident');
+  let lost;
+  await assert.rejects(notify('lost', timedOut, async (...args) => { lost = args; throw Error('ack lost'); }));
+  notify = createInboxFailureAlerts(root, { now: () => clock });
+  await notify('lost', another, async (...args) => {
+    assert.deepEqual(args, lost, 'different chat keeps both the original alert ID and sample');
+    return { deliveryId: 'reconciled' };
+  });
+  await setInboxFailureAlertPause(root, 'isolated', timedOut, { requestId: 'pause-one-chat' });
+  assert.equal((await notify('isolated', timedOut, send)).reason, 'incident_paused');
+  assert.ok((await notify('isolated', another, send)).deliveryId, 'existing per-chat pauses stay scoped');
   console.log('Feishu inbox alert grouping, three-hour persistence and uncertain delivery recovery: passed');
 } finally {
   await rm(root, { recursive: true, force: true });

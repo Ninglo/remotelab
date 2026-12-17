@@ -23,7 +23,7 @@ export async function setInboxFailureAlertPause(root, route, entry, pause) {
 
 // An outage can affect unrelated chats. Only a prepared message submission
 // with the same timeout qualifies; never group process interruptions or card actions.
-function submissionTimeoutKey(route, entry) {
+export function submissionTimeoutKey(route, entry) {
   const source = entry.summary;
   const tenant = source?.tenantKey || source?.sender?.tenantKey;
   if (!route || !tenant || (source.sourceKind || source.eventType) !== 'im.message.receive_v1'
@@ -49,29 +49,38 @@ export function createInboxFailureAlerts(root, { now = Date.now } = {}) {
   const store = createRecordStore(root);
   const serial = serialQueue();
   return (route, entry, enqueue) => serial(async () => {
-    const scope = submissionTimeoutKey(route, entry);
-    if (scope) {
-      const at = now();
-      const state = await store.mutate(scope, current => {
-        if (!(current?.pause?.until > at)) return current;
-        return { ...current, pause: { ...current.pause, until: at + INBOX_FAILURE_ALERT_INTERVAL_MS } };
-      });
-      if (state?.pause?.until > at) return { suppressed: true, reason: 'submission_timeout_paused',
-        incidentKey: scope, until: state.pause.until };
-    }
-    const key = inboxFailureAlertKey(route, entry);
-    let record = await store.get(key);
-    if (record?.pause) return { suppressed: true, reason: 'incident_paused', incidentKey: key };
     const timestamp = now();
-    if (record?.lastAlertAt != null && timestamp - record.lastAlertAt < INBOX_FAILURE_ALERT_INTERVAL_MS) {
+    const scope = submissionTimeoutKey(route, entry);
+    const localKey = inboxFailureAlertKey(route, entry);
+    const local = await store.get(localKey);
+    const shared = scope && await store.get(scope);
+    if (shared?.pause?.until > timestamp) {
+      const until = timestamp + INBOX_FAILURE_ALERT_INTERVAL_MS;
+      await store.mutate(scope, current => current?.pause?.until > timestamp
+        ? { ...current, pause: { ...current.pause, until } } : current);
+      return { suppressed: true, reason: 'submission_timeout_paused', incidentKey: scope, until };
+    }
+    if (local?.pause) return { suppressed: true, reason: 'incident_paused', incidentKey: localKey };
+
+    // Preserve a pre-upgrade enqueue's identity. Future submission timeouts share
+    // the route and tenant, including when a different chat reports the next one.
+    const key = scope && !local?.pending ? scope : localKey;
+    const grouped = key === scope;
+    let record = grouped ? shared : local;
+    const last = record?.lastSeenAt ?? record?.lastAlertAt ?? local?.lastAlertAt;
+    if (!record?.pending && last != null && timestamp - last < INBOX_FAILURE_ALERT_INTERVAL_MS) {
+      if (grouped) await store.mutate(key, current => ({ ...current, lastSeenAt: timestamp }));
       return { suppressed: true, reason: 'same_incident_within_three_hours', incidentKey: key };
     }
     if (!record?.pending) record = await store.mutate(key, current => ({
-      ...current, pending: { startedAt: timestamp, responseId: `feishu-inbox-incident:${key}:${timestamp}` },
+      ...current, pending: { startedAt: timestamp, responseId: `feishu-inbox-incident:${key}:${timestamp}`,
+        ...(grouped ? { firstMessageId: entry.id } : {}) },
     }));
-    const result = await enqueue(record.pending.responseId);
+    // A lost enqueue acknowledgement must replay both the same ID and the same
+    // message body, even if the next event belongs to a different conversation.
+    const result = await enqueue(record.pending.responseId, record.pending.firstMessageId);
     await store.mutate(key, current => ({ ...current, lastAlertAt: record.pending.startedAt,
-      pending: null, deliveryId: result.deliveryId || '' }));
+      ...(grouped ? { lastSeenAt: timestamp } : {}), pending: null, deliveryId: result.deliveryId || '' }));
     return result;
   });
 }
