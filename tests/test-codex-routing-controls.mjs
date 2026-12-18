@@ -48,13 +48,19 @@ async function call(who, path, body) {
   return { status: response.status, data: await response.json() };
 }
 try {
+  const policy = '/api/codex-auth/accounts/policy';
   for (const who of ['member', null]) {
     const expected = who ? 403 : 401;
     assert.equal((await call(who, '/api/codex-auth/accounts')).status, expected);
+    assert.equal((await call(who, policy, { skipFreePlan: true })).status, expected);
     assert.equal((await call(who, route, { accountId: 'default', enabled: false })).status, expected);
     assert.equal((await call(who, route, { accountId: 'default', maxConcurrent: 3, priority: 1 })).status, expected);
     assert.equal((await call(who, '/api/codex-auth/accounts/remove', { accountId: 'default' })).status, expected);
   }
+  assert.equal((await call('admin', policy, { skipFreePlan: 'false' })).status, 400);
+  assert.equal((await call('admin', policy, { skipFreePlan: true })).data.accountList.skipFreePlan, true);
+  assert.equal((await call('admin', policy, { autoSwitch: true })).data.accountList.skipFreePlan, true);
+  assert.equal((await call('admin', policy, { skipFreePlan: false })).data.accountList.skipFreePlan, false);
   assert.equal((await call('admin', route, { accountId: 'default', enabled: 'false' })).status, 400);
   for (const patch of [{ maxConcurrent: 0 }, { maxConcurrent: '3' }, { priority: -1 }, { maxConcurrent: 1.5 }]) {
     assert.equal((await call('admin', route, { accountId: 'default', ...patch })).status, 400);

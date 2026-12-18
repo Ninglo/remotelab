@@ -23,7 +23,8 @@ export async function handleCodexAuthRoutes({
   if (pathname === '/api/codex-auth/accounts/policy' && req.method === 'POST') {
     try {
       const body = JSON.parse(await readBody(req, 4096) || '{}');
-      writeJson(res, 200, { accountList: await authManager.setAccountPolicy(body.autoSwitch, body.balanceSessions, body.routingAccountIds) });
+      writeJson(res, 200, { accountList: await authManager.setAccountPolicy(
+        body.autoSwitch, body.balanceSessions, body.routingAccountIds, body.skipFreePlan) });
     } catch { writeJson(res, 400, { error: 'Invalid Codex account policy' }); }
     return true;
   }

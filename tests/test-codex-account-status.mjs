@@ -49,6 +49,11 @@ try {
   assert.equal(normalizeResetCredits({rateLimitResetCredits:{availableCount:-1}}),null);
   assert.deepEqual(normalizeResetCredits({rateLimitResetCredits:{availableCount:0,credits:[]}}),{availableCount:0,credits:[]});
   assert.doesNotMatch(JSON.stringify(first), /SECRET|id_token|access_token|refresh_token|PRIVATE_CARD_ID/);
+  await provider({ account: { type: 'chatgpt', planType: 'prolite' },
+    limits: { rateLimitsByLimitId: { codex: { planType: 'free' } } } });
+  const downgrade = await query({ includeRateLimits: true });
+  assert.equal(downgrade.account.planType, 'free');
+  assert.equal(downgrade.usage.status, 'unavailable');
   await provider({ account: { type: 'chatgpt', email: 'different@example.com' } });
   assert.equal((await query()).account.name, '', 'never combine names from different accounts');
   await provider({ error: true });

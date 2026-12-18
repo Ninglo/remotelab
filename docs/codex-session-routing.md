@@ -206,6 +206,26 @@ Removal uses `/api/codex-auth/accounts/remove`. Per-account mutations run under 
 metadata lock, so stale browsers cannot overwrite another account's setting.
 Personal bindings retain their independent ownership and fallback policy.
 
+To skip Free accounts, ask the instance administrator to set
+`POST /api/codex-auth/accounts/policy` with `{"skipFreePlan":true}`. The setting
+is instance-local, off by default and independent of automatic retry. Confirm
+`accountList.skipFreePlan` via `GET /api/codex-auth/accounts` or the public
+account list header. Set the same field to `false` to revert.
+
+With this policy, public ChatGPT subscriptions on **Free** are paused even with
+remaining quota or an existing Session binding. The account list shows the
+plan separately from quota and marks the pause. No login is removed and no
+running execution is interrupted. Monitoring continues: a confirmed paid
+plan restores eligibility subject to the existing manual settings, quota and
+concurrency limits. Removed entries stay removed. If only Free subscriptions
+remain, allocation reports that no paid public account is available instead
+of starting a model request. Personal and group bindings are unchanged.
+
+The monitor reads the plan from Codex account and rate-limit responses.
+For a busy account with a failed quota read, a Free indication in the current
+login can pause only the matching subscription. Missing quota alone does not
+mean Free. A missing plan does not lift a Free pause for the same login.
+
 Each row also has **Concurrency limit** (positive integer; blank means unlimited)
 and **Priority** (non-negative integer; lower goes first), plus a Save button.
 The defaults are unlimited and priority 10. The same routing endpoint accepts
@@ -235,7 +255,7 @@ No account's manual limit is automatically raised or lowered after a rate-limit 
 - Each new execution considers priority again, including a recurring automation
   whose Session previously used a lower-priority account. Native threads continue
   across authorization changes. Active executions are not moved. Disabled,
-  removed, signed-out, cooling, exhausted, changed-identity or full bindings are
+  removed, Free, signed-out, cooling, exhausted, changed-identity or full bindings are
   skipped. Low positive or unknown quota is still eligible. Occupancy measures
   independent active executions, not tokens or historical conversations.
 - Duplicate known subscription identities count once, including their live load,

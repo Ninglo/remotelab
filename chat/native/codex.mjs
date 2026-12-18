@@ -1,6 +1,6 @@
 import { codexRuleRecoveryHook } from '../codex-rule-recovery.mjs';
 import { buildCodexArgs, codexErrorMessage } from '../adapters/codex.mjs';
-import { normalizeLimits, normalizeResetCredits } from '../../lib/codex-account-status.mjs';
+import { limitsPlanType, normalizeLimits, normalizeResetCredits } from '../../lib/codex-account-status.mjs';
 import { clampReasoningEffort } from '../../lib/reasoning-effort-policy.mjs';
 import { normalizeCodexModelId } from '../../lib/legacy-micro-agent.mjs';
 import { nativeQuestionAnswers } from '../native-user-questions.mjs';
@@ -110,7 +110,9 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
   const observeUsage = result => {
     if (!options.observeCodexUsage) return;
     const buckets = normalizeLimits(result);
-    if (buckets.length) onEvent({ type: 'remotelab.codex_usage', usage: { status: 'ready', buckets,
+    const planType = limitsPlanType(result);
+    if (buckets.length || planType) onEvent({ type: 'remotelab.codex_usage', usage: {
+      status: buckets.length ? 'ready' : 'unavailable', buckets, ...(planType ? { planType } : {}),
       ...(Object.hasOwn(result || {}, 'rateLimitResetCredits') ? { resetCredits: normalizeResetCredits(result) } : {}) } });
   };
   const readUsage = async () => {
@@ -120,7 +122,8 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
     // reads share this RPC without joining the model-input acknowledgement tail.
     usagePending ||= request('account/rateLimits/read', {}).then(result => {
       const buckets = normalizeLimits(result);
-      return { status: buckets.length ? 'ready' : 'unavailable', buckets, resetCredits: normalizeResetCredits(result) };
+      return { status: buckets.length ? 'ready' : 'unavailable', buckets,
+        planType: limitsPlanType(result), resetCredits: normalizeResetCredits(result) };
     }).finally(() => { usagePending = null; });
     return usagePending;
   };

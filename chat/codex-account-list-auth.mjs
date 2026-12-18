@@ -74,7 +74,9 @@ export function createCodexAccountListAuthManager({ createManager, pool = codexA
       return account.usage || { status: 'unavailable', buckets: [], accountRevision: '' };
     },
     async listAccounts({ refresh = false } = {}) { return pool.list({ refresh, command: await resolveCommand() }); },
-    async setAccountPolicy(autoSwitch, balanceSessions, routingAccountIds) { return pool.policy(autoSwitch, balanceSessions, routingAccountIds); },
+    async setAccountPolicy(autoSwitch, balanceSessions, routingAccountIds, skipFreePlan) {
+      return pool.policy(autoSwitch, balanceSessions, routingAccountIds, skipFreePlan);
+    },
     async setAccountRouting(accountId, enabled, allocation = {}) {
       return pool.setRoutingSettings(accountId, { ...(enabled !== undefined ? { enabled } : {}), ...allocation });
     },

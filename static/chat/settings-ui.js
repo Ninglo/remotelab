@@ -656,8 +656,9 @@ function getCodexAuthCopy() {
     concurrency: "并发上限", unlimited: "不限", priority: "优先级（数字越小越优先）", saveAllocation: "保存分流设置",
     allocationInvalid: "并发上限须为正整数或留空不限，优先级须为非负整数",
     occupied: "当前占用", waiting: "等待账号名额", readyAccounts: "可分配订阅",
+    skipFreePlan: "自动跳过 Free 账号",
     routingStates: { ready: "可接新任务", at_capacity: "并发已满", occupancy_unknown: "占用状态无法确认", rate_limited: "限流冷却", quota_exhausted: "额度耗尽",
-      signed_out: "未登录", disabled_or_credentials: "停用或授权异常", identity_changed: "登录身份已改变" },
+      signed_out: "未登录", disabled_or_credentials: "停用或授权异常", identity_changed: "登录身份已改变", free_plan: "Free 套餐，自动暂停分流" },
     autoSwitch: "执行中账号耗尽或限流后自动换号续接",
     balanceSessions: "新 Session 按负载分配账号，正常续聊沿用账号",
     select: "切换", current: "当前", signIn: "登录", reauthorize: "重新登录", unknownQuota: "额度待查询",
@@ -705,8 +706,9 @@ function getCodexAuthCopy() {
     concurrency: "Concurrency limit", unlimited: "Unlimited", priority: "Priority (lower first)", saveAllocation: "Save routing settings",
     allocationInvalid: "Concurrency must be a positive integer or blank for unlimited; priority must be a non-negative integer",
     occupied: "Active executions", waiting: "Waiting for an account", readyAccounts: "Assignable subscriptions",
+    skipFreePlan: "Skip Free accounts automatically",
     routingStates: { ready: "Ready", at_capacity: "Concurrency full", occupancy_unknown: "Occupancy unconfirmed", rate_limited: "Cooling down", quota_exhausted: "Quota exhausted",
-      signed_out: "Signed out", disabled_or_credentials: "Disabled or credential issue", identity_changed: "Login identity changed" },
+      signed_out: "Signed out", disabled_or_credentials: "Disabled or credential issue", identity_changed: "Login identity changed", free_plan: "Free plan — routing automatically paused" },
     autoSwitch: "Automatically continue failed work on another account after exhaustion or rate limits",
     balanceSessions: "Balance new Sessions across accounts; prefer the same account for healthy turns",
     select: "Switch", current: "Current", signIn: "Sign in", unknownQuota: "Usage not checked",
@@ -920,6 +922,7 @@ function renderCodexSavedAccounts() {
   if (note) {
     const ready = new Set((data.accounts || []).filter(a => selected(a) && a.routingState === "ready").map(a => a.identityId || a.id)).size;
     note.textContent = `${copy.readyAccounts}: ${ready} · ${copy.waiting}: ${data.waitingCount || 0}`
+      + (data.skipFreePlan ? ` · ${copy.skipFreePlan}` : "")
       + (!anyEnabled ? ` · ${copy.routingEmpty}` : data.autoSwitch ? "" : ` · ${copy.routingNoFailover}`);
     note.hidden = false;
   }
@@ -937,16 +940,19 @@ function renderCodexSavedAccounts() {
     const bucket = account.usage?.buckets?.find(item => item.id === "codex");
     const remaining = [bucket?.primary, bucket?.secondary].filter(Boolean)
       .filter(item => Number.isFinite(item.remainingPercent)).map(item => item.remainingPercent);
-    usage.textContent = account.availability === "unknown" || !remaining.length
-      ? copy.unknownQuota : `${account.account?.planType || "Codex"} · ${copy.remaining} ${Math.min(...remaining)}%`;
+    const quota = account.availability === "unknown" || !remaining.length
+      ? copy.unknownQuota : `${copy.remaining} ${Math.min(...remaining)}%`;
+    usage.textContent = `${account.account?.planType || "Codex"} · ${quota}`;
     const enabled = selected(account);
     const needsLogin = !account.account || !!account.credentialIssue;
     const status = document.createElement("div"); status.className = "settings-app-empty";
-    status.textContent = `${enabled ? copy.routingOn : copy.routingOff}${needsLogin ? ` · ${account.credentialIssue || copy.routingLoginRequired} · ${copy.loginHint}` : ""}`;
+    const autoPaused = account.routingState === "free_plan";
+    status.textContent = enabled && autoPaused ? copy.routingStates.free_plan
+      : `${enabled ? copy.routingOn : copy.routingOff}${needsLogin ? ` · ${account.credentialIssue || copy.routingLoginRequired} · ${copy.loginHint}` : ""}`;
     row.append(name, usage, status);
     const allocationStatus = document.createElement("div"); allocationStatus.className = "settings-app-empty";
     allocationStatus.textContent = `${copy.occupied}: ${account.activeExecutions || 0} / ${account.maxConcurrent ?? copy.unlimited}`
-      + ` · ${copy.routingStates[account.routingState] || ""}`;
+      + (enabled && autoPaused ? "" : ` · ${copy.routingStates[account.routingState] || ""}`);
     const allocationForm = document.createElement("form"); allocationForm.className = "settings-codex-allocation";
     const limitLabel = document.createElement("label"); limitLabel.textContent = copy.concurrency;
     const limit = document.createElement("input"); limit.type = "number"; limit.min = "1"; limit.step = "1";

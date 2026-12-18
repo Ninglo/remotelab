@@ -58,12 +58,14 @@ assert.match(node('settingsCodexAuthUsage').textContent, /temporarily unavailabl
 assert.doesNotMatch(node('settingsCodexAuthUsage').textContent, /75%/);
 context.accountList = { activeId: 'a', autoSwitch: true, balanceSessions: true, routingAccountIds: ['a', 'b'], accounts: [
   { id: 'a', label: '<script>alert(1)</script>', active: true, account, availability: 'available', usage: quota },
-  { id: 'b', label: '备用', account, availability: 'unknown' },
+  { id: 'b', label: '备用', account: { ...account, planType: 'free' }, availability: 'unknown', routingState: 'free_plan' },
   { id: 'c', label: '待登录', account: null, availability: 'unknown' },
 ] };
 run('codexAuthState.accountList = accountList; renderCodexSavedAccounts()');
 const rows = node('settingsCodexAccountList').children;
 assert.equal(rows.length, 3);
+assert.match(rows[1].children[1].textContent, /free.*Usage not checked/);
+assert.match(rows[1].children[2].textContent, /automatically paused/);
 assert.ok(rows[0].children[0].textContent.includes('<script>'), 'saved labels remain literal text');
 const button = (row, action) => row.children.find(child => child.dataset.codexAccountAction === action);
 assert.equal(button(rows[0], 'enable').disabled, true);

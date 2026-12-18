@@ -78,6 +78,8 @@ for (const [options, method, model] of [
   const h = harness({ observeCodexUsage: true }); await h.start();
   h.notify('account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } });
   const usage = h.events.find(event => event.type === 'remotelab.codex_usage');
+  h.notify('account/rateLimits/updated', { rateLimits: { planType: 'free' } });
+  assert.equal(h.events.at(-1).usage.planType, 'free');
   assert.equal(usage.usage.buckets[0].primary.remainingPercent, 75);
   assert.ok(!JSON.stringify(usage).includes('threadId'), 'quota publishes only public fields');
   h.driver.close();
@@ -95,9 +97,10 @@ for (const [options, method, model] of [
   await tick(); h.reply('turn/steer', { turnId: 'turn-1' }); await steer;
   h.notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
   assert.equal(h.settled.length, 1, 'pending quota read cannot postpone model settlement');
-  h.reply('account/rateLimits/read', { rateLimits: { primary: { usedPercent: 91, windowDurationMins: 300 } },
+  h.reply('account/rateLimits/read', { rateLimits: { planType: 'promax', primary: { usedPercent: 91, windowDurationMins: 300 } },
     rateLimitResetCredits: { availableCount: 2, credits: [] } });
   assert.equal((await one).buckets[0].primary.remainingPercent, 9);
+  assert.equal((await one).planType, 'promax');
   assert.equal((await one).resetCredits.availableCount, 2);
   assert.deepEqual(await two, await one);
   h.driver.close();
