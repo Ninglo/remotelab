@@ -5,9 +5,10 @@
 ## Index 能看到什么
 
 - 正文来自已绑定 Index 身份的普通 SG 账号，包含新旧会话。Codex 读取 `~/.codex` 和 `~/.codex-sg` 下的 `sessions`、`archived_sessions`。Claude 读取 `~/.claudemuka/sessions/projects` 下的主会话 JSONL。辅助进程以源账号 UID 读取，跳过符号链接、硬链接及非本人文件。重复线程取最新原始文件。Codex 同时间优先归档和明文。
-- 反重力（Antigravity）读取 `~/.gemini/{antigravity,antigravity-cli,antigravity-hub}/brain/<UUID>/.system_generated/logs/transcript.jsonl`。跨目录同一 UUID 只收一次。只取用户明确输入和助手的可见回复，去掉编辑器附加信息，跳过无用户提问的子任务。只核对 `conversations/` 下的文件名以发现缺失的日志，不读二进制库。Index 自己的运行记录沿用原权限。
-- 反重力日志可能只保留长文本的首尾。同步器依据源端的 `truncated_fields` 标记，在快照的 `sourceCuts` 里只记截短消息的角色和时间。完整用户请求之后仅编辑器附加信息截短时不计。按天统计时用消息时间，跨日续聊不重复归因。命中截短会话仍返回 `sourceTruncated=true`。若源端补齐，下一轮根据文件变动重新核对。导入不能还原源日志缺失的文字。
-- 同步回执中 `sources.antigravity`、`agyIndexed` 和 `agyTruncated` 分别是发现、可检索和源端截短的会话数。已有会话库却缺少明文记录时检查 `agy-missing-transcript`。
+- 反重力（Antigravity）读取 `~/.gemini/{antigravity,antigravity-cli,antigravity-hub}/brain/<UUID>/.system_generated/logs/transcript.jsonl`。跨目录同一 UUID 只收一次。只取用户明确输入和助手的可见回复，去掉编辑器附加信息，跳过无用户提问的子任务。Index 自己的运行记录沿用原权限。
+- 只有明文日志选中的已完成用户输入、助手可见回复带有明确的正文截短标记时，辅助进程才在原绑定和源账号 UID 下只读核对同一产品的 `conversations/<UUID>.db`。无需登录云账号。只按会话和步骤读取对应消息，核对类型、完成状态、格式、两份可见文字、首尾及缺失字节数。补齐后重新执行原权限、敏感内容和隐藏段检查。完整请求之外只有编辑器附加信息截短时不计。
+- 只使用已写回主库的 SQLite 数据，不改源库，不读日志外的其他步骤，不把二进制、工具结果或推理过程写入快照。库迟到、格式未知、校验不通过时保留安全片段及缺口。主库更新后再次检查。跨日按 `sourceCuts` 中的角色和消息时间统计尚未补齐的缺口，仍有缺口的会话会返回 `sourceTruncated=true`。
+- 同步回执中 `sources.antigravity`、`agyIndexed` 和 `agyTruncated` 分别是发现、可检索和仍截短的会话数。`agyRecoveredMessages` 按当前快照累计已核实还原的消息，复用缓存不重计。已有会话库却缺少明文记录时检查 `agy-missing-transcript`。
 - 正文只取 user 和 assistant 消息的文字。排除工具调用与输出、附件、内部事件、配置目录、凭据文件和识别为凭据的文字。Codex 标题按线程索引、会话元数据、首条用户消息的顺序取得。快照写入 `$REMOTELAB_CONFIG_DIR/sg-codex-content`，目录权限为 0700，文件权限为 0600。
 - 排除服务账号和 HR 工作目录。已授权来源的标题、路径和消息正文不再按业务词表筛选。升级前复核来源绑定、公司共享范围与群登记。新同步程序会按投影版本重新核对旧索引，首次运行需预留完整解析和落盘空间。
 - Codex 的未压缩归档 JSONL 默认按行流式读取，单文件上限 2 GiB。实测超过 1 GiB 的归档抽取正文仅约 2 MiB。其他源文件和解压后大小仍限 512 MiB，单行限 32 MiB，单线程抽取文本限 16 MiB。读取上限变化会重新检查此前跳过的归档。追加时校验已消费前缀的 SHA-256，压缩文件变化时重新读取。活跃会话尾行尚未写全时保留已完成的行并报缺口。

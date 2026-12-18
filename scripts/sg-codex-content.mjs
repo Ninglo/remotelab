@@ -22,7 +22,8 @@ const emptyState = () => ({ schema: 1, accounts: {}, files: {} });
 const snapshotFile = (root, account, id) => join(root, account, `${id}.json`);
 const iso = timestamp => Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toISOString() : '';
 const reportFor = account => ({ account, threads: 0, parsed: 0, skipped: 0, indexed: 0, excluded: 0,
-  sources: { codex: 0, claudemuka: 0, antigravity: 0 }, agyIndexed: 0, agyTruncated: 0, gaps: [], bytesSource: 0, bytesText: 0, bytesParsed: 0, bytesStored: 0 });
+  sources: { codex: 0, claudemuka: 0, antigravity: 0 }, agyIndexed: 0, agyTruncated: 0, agyRecoveredMessages: 0,
+  gaps: [], bytesSource: 0, bytesText: 0, bytesParsed: 0, bytesStored: 0 });
 const snapshotStamp = info => `${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`;
 
 async function systemSource(account, binding, home) {
@@ -120,7 +121,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         let prior = previous.files[frame.path];
         if (prior?.bindingId !== binding.id || prior?.threadId !== frame.threadId || prior?.titleHash !== titleHash
             || prior?.projectionVersion !== SG_CODEX_PROJECTION_VERSION || prior?.maxBytes !== frame.readLimit
-            || (prior?.truncated && !prior.hasCutDetails)) prior = null;
+            || (prior?.truncated && !prior.hasCutDetails)
+            || ((prior?.truncated || prior?.recovered) && prior.dbStamp !== frame.dbStamp)) prior = null;
         if (prior?.recordHash && prior.stamp === frame.stamp) {
           const info = await lstat(snapshotFile(root, account, frame.threadId), { bigint: true }).catch(() => null);
           if (!info?.isFile() || snapshotStamp(info) !== prior.snapshotStamp) prior = null;
@@ -172,6 +174,10 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
               resumable: frame.resumable, seenMeta: frame.seenMeta, snapshotStamp: persisted, recordHash,
               bytesText, bytesStored: Buffer.byteLength(serialized), latest, explicitTitle });
             if (row.truncated) Object.assign(entry, { truncated: true, hasCutDetails: true });
+            if (isAgyThread(source.threadId)) {
+              entry.dbStamp = source.dbStamp;
+              entry.recovered = frame.recovered + (frame.append ? prior.recovered || 0 : 0);
+            }
             if (!frame.complete) entry.gap = 'pending-partial-line';
             report.parsed++;
           } else if (projection) {
@@ -184,6 +190,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
           records[source.threadId] = entry.recordHash;
           report.indexed++;
           if (isAgyThread(source.threadId)) report.agyIndexed++;
+          report.agyRecoveredMessages += entry.recovered || 0;
           if (entry.truncated) report.agyTruncated++;
           report.bytesText += entry.bytesText;
           report.bytesStored += entry.bytesStored;

@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 import pwd
 import re
+import sqlite3
 import stat
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 ROLLOUT = re.compile(r'rollout-(?:.*?-)?(' + UUID + r')(?:_' + UUID + r')?\.jsonl(?:\.zst)?')
@@ -240,17 +241,25 @@ def string(value):
 
 
 def agy_inventory(home, uid):
-    # The same ID may move between CLI and desktop. Only read the transcript,
-    # never the binary conversations store, attachments or auxiliary files.
+    # The transcript alone selects conversations and visible steps. The local
+    # database is an optional source for the missing middle of a marked step.
     picked, gaps, saved = {}, set(), set()
     for product in ('antigravity', 'antigravity-cli', 'antigravity-hub'):
         root = ('.gemini', product)
+        db_stamps = {}
         try:
             with beneath(home, (*root, 'conversations'), DIR, uid) as db:
                 for name in os.listdir(db):
                     match = re.fullmatch('(' + UUID + r')\.(?:db|pb)', name)
                     if match:
                         saved.add(match[1])
+                        if name.endswith('.db'):
+                            try:
+                                info = os.stat(name, dir_fd=db, follow_symlinks=False)
+                                if info.st_uid == uid and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                    db_stamps[match[1]] = file_stamp(info)['stamp']
+                            except OSError:
+                                pass  # Optional. Keep the transcript's cut marker.
         except FileNotFoundError:
             pass
         except (OSError, Gap):
@@ -267,7 +276,7 @@ def agy_inventory(home, uid):
                             stamp = file_stamp(os.fstat(transcript))
                             if native not in picked or picked[native]['mtimeMs'] < stamp['mtimeMs']:
                                 picked[native] = dict(path=(*prefix, *tail), threadId='agy:' + native,
-                                                      archived=False, indexTitle='', **stamp)
+                                                      archived=False, indexTitle='', dbStamp=db_stamps.get(native, ''), **stamp)
                     except FileNotFoundError:
                         continue
                     except (OSError, Gap):
@@ -343,7 +352,107 @@ def agy_cut_role(row):
     return 'user'
 
 
-def record_lines(source, candidate, prior, limit, compressed):
+def proto_number(data, pos):
+    value = 0
+    for shift in range(0, 70, 7):
+        if pos >= len(data):
+            break
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, pos
+    raise ValueError('invalid varint')
+
+
+def proto_strings(data, wanted):
+    """Read only the specified singular bytes fields of one protobuf message."""
+    result, pos = {}, 0
+    while pos < len(data):
+        tag, pos = proto_number(data, pos)
+        key, kind = tag >> 3, tag & 7
+        if not key or (key in wanted and (kind != 2 or key in result)):
+            raise ValueError('unexpected field')
+        if kind == 0:
+            _, pos = proto_number(data, pos)
+        elif kind == 2:
+            size, pos = proto_number(data, pos)
+            if key in wanted:
+                result[key] = data[pos:pos+size]
+            pos += size
+        elif kind in (1, 5):
+            pos += 8 if kind == 1 else 4
+        else:
+            raise ValueError('unsupported wire type')
+        if pos > len(data):
+            raise ValueError('short field')
+    return result
+
+
+def agy_visible_payload(payload, role):
+    # Version 0 stores the displayed text twice. Require both representations
+    # to agree. Never search the blob for text or flatten adjacent fields.
+    if role == 'assistant':
+        fields = proto_strings(proto_strings(payload, {20})[20], {1, 8})
+        if fields[1] == fields[8]:
+            return fields[1]
+    elif role == 'user':
+        fields = proto_strings(proto_strings(payload, {19})[19], {2, 3})
+        if fields[2] == proto_strings(fields[3], {1})[1]:
+            return fields[2]
+    raise ValueError('inconsistent visible text')
+
+
+def agy_restore(home, uid, candidate, row, role):
+    step = row.get('step_index')
+    if not candidate.get('dbStamp') or type(step) is not int or not 0 <= step < 2**63:
+        return None
+    raw = string(row.get('content')).encode()
+    parts = re.split(rb'\n<truncated ([1-9][0-9]{0,7}) bytes>\n', raw)
+    if len(parts) != 3 or min(len(parts[0]), len(parts[2])) < 32:
+        return None
+    head, missing, tail = parts
+    native = candidate['threadId'][4:]
+    path = (*candidate['path'][:2], 'conversations', native + '.db')
+    try:
+        with beneath(home, path, FILE, uid) as fd:
+            if file_stamp(os.fstat(fd))['stamp'] != candidate['dbStamp']:
+                return None
+            # Never create a journal or attach a live WAL. Once checkpointed,
+            # the database stamp changes and unfilled cuts get another pass.
+            uri = f'file:/proc/self/fd/{fd}?mode=ro&immutable=1'
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                db.execute('PRAGMA trusted_schema=OFF')
+                db.execute('PRAGMA query_only=ON')
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_LINE)
+                db.set_progress_handler(lambda: 1, 100000)
+                if db.execute("SELECT count(*) FROM sqlite_schema WHERE type='table' "
+                              "AND name IN ('trajectory_meta','steps') AND sql LIKE 'CREATE TABLE%'").fetchone() != (2,):
+                    return None
+                if db.execute('SELECT cascade_id FROM trajectory_meta LIMIT 2').fetchall() != [(native,)]:
+                    return None
+                found = db.execute('SELECT step_payload FROM steps WHERE idx=? AND step_type=? '
+                                   'AND status=3 AND step_format=0 LIMIT 2', (step, 15 if role == 'assistant' else 14)).fetchall()
+            if len(found) != 1 or file_stamp(os.fstat(fd))['stamp'] != candidate['dbStamp']:
+                return None
+            payload = found[0][0]
+            if not isinstance(payload, bytes):
+                return None
+            visible = agy_visible_payload(memoryview(payload), role).tobytes()
+            if role == 'user' and head.startswith(b'<USER_REQUEST>\n'):
+                _, closing_tag, extra = tail.partition(b'\n</USER_REQUEST>')
+                if not closing_tag:
+                    return None
+                visible = b'<USER_REQUEST>\n' + visible + closing_tag + extra
+            if (len(visible) == len(head) + int(missing) + len(tail) and len(visible) <= MAX_TEXT
+                    and visible.startswith(head) and visible.endswith(tail)):
+                return visible.decode('utf-8')
+    except (OSError, sqlite3.Error, Gap, KeyError, ValueError):
+        pass  # No verified replacement: retain sourceCuts and the safe fragment.
+    return None
+
+
+def record_lines(source, candidate, prior, limit, compressed, home, uid):
     offset, digest, append = 0, hashlib.sha256(), False
     if prior and not compressed and prior['inode'] == candidate['inode'] and 0 < prior['bytesConsumed'] < candidate['size']:
         digest = prefix_digest(source, prior['bytesConsumed'])
@@ -359,6 +468,7 @@ def record_lines(source, candidate, prior, limit, compressed):
     end = limit if compressed else candidate['size']
     agy = candidate['threadId'].startswith('agy:')
     cuts = []
+    recovered = 0
     claude = candidate['threadId'].startswith('claudemuka:')
     native_id = candidate['threadId'].removeprefix('claudemuka:')
     while offset < end:
@@ -392,10 +502,20 @@ def record_lines(source, candidate, prior, limit, compressed):
             timestamp = string(row.get('created_at'))
             if protected_cwd(string(row.get('cwd'))) or re.search(r'/(?:data/)?home/hr(?:/|\b)', string(row.get('content'))):
                 raise Restricted()
+            cut = agy_cut_role(row)
+            full = None
+            if cut and (cut == 'user' or seen_meta):
+                full = agy_restore(home, uid, candidate, row, cut)
+                if full is not None:
+                    if re.search(r'/(?:data/)?home/hr(?:/|\b)', full):
+                        raise Restricted()
+                    row['content'] = full
+                    cut = ''
             role, text = agy_message(row)
+            if role and full is not None:
+                recovered += 1
             if role == 'user' and text:
                 seen_meta = True
-            cut = agy_cut_role(row)
             if cut and (cut == 'user' or seen_meta):
                 cuts.append(dict(role=cut, timestamp=timestamp))
             if not seen_meta:
@@ -439,7 +559,8 @@ def record_lines(source, candidate, prior, limit, compressed):
             segments.append(dict(role=role, timestamp=timestamp, text=text))
     if compressed and offset == end and source.read(1):
         raise Gap('rollout-too-large')
-    return dict(append=append, complete=complete, sourceCuts=cuts, segments=segments, metadata=dict(metadata, timestamp=latest),
+    return dict(append=append, complete=complete, sourceCuts=cuts, recovered=recovered,
+                segments=segments, metadata=dict(metadata, timestamp=latest),
                 bytesConsumed=offset, prefixHash=digest.hexdigest(), bytesParsed=offset-start,
                 resumable=not compressed and terminated, seenMeta=seen_meta)
 
@@ -453,7 +574,7 @@ def read_candidate(home, uid, candidate, prior, limit):
             raise Gap('rollout-changed')
         compressed = candidate['path'][-1].endswith('.zst')
         with stream(file, compressed) as source:
-            result = record_lines(source, candidate, prior, limit, compressed)
+            result = record_lines(source, candidate, prior, limit, compressed, home, uid)
         last = os.fstat(fd)
         # Parse a fixed prefix of a live file. Growth is checked against its
         # full digest on the next pass; replacement or truncation can be retried.

@@ -397,6 +397,111 @@ test('company search requires a signed-in Person or verified source and an inter
   assert.deepEqual(await idsFor(needle, webOptions), []);
 });
 
+const agyFixture = async t => {
+  const f = await fixture(t);
+  const root = join(f.home, '.gemini/antigravity');
+  const log = join(root, 'brain', ids[0], '.system_generated/logs/transcript.jsonl');
+  const db = join(root, 'conversations', ids[0] + '.db');
+  await mkdir(dirname(log), { recursive: true });
+  await mkdir(dirname(db), { recursive: true });
+  const id = 'agy:' + ids[0];
+  const head = '头'.repeat(680), tail = '尾'.repeat(680);
+  const line = (step, middle, user = false) => {
+    const short = head + '\n<truncated ' + Buffer.byteLength(middle) + ' bytes>\n' + tail;
+    return JSON.stringify({ step_index: step, type: user ? 'USER_INPUT' : 'PLANNER_RESPONSE',
+      source: user ? 'USER_EXPLICIT' : 'MODEL', status: 'DONE', created_at: timestamp,
+      content: user ? '<USER_REQUEST>\n' + short + '\n</USER_REQUEST><ADDITIONAL_METADATA>not-visible' : short,
+      truncated_fields: ['content'] }) + '\n';
+  };
+  const start = JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'start', created_at: timestamp }) + '\n';
+  function database(steps, uuid = ids[0]) {
+    const source = String.raw`
+import json, sqlite3, sys
+def varint(n):
+    return bytes([n]) if n < 128 else bytes([128 | (n & 127)]) + varint(n >> 7)
+def field(k,v):
+    return varint(k*8+2) + varint(len(v)) + v
+db = sqlite3.connect(sys.argv[1])
+db.executescript('DROP TABLE IF EXISTS trajectory_meta; DROP TABLE IF EXISTS steps; CREATE TABLE trajectory_meta(cascade_id TEXT); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB);')
+db.execute('INSERT INTO trajectory_meta VALUES (?)',(sys.argv[2],))
+data=json.load(sys.stdin)
+for step in data['steps']:
+    text=(step.get('head',data['head'])+step['middle']+data['tail']).encode()
+    second=text if not step.get('ambiguous') else b'not-a-match'
+    private=field(10,b'INTERNAL_THOUGHT')
+    body=field(19,field(2,text)+field(3,field(1,second))) if step.get('user') else field(20,field(1,text)+private+field(8,second))
+    payload=b'\x80' if step.get('broken') else b'\x08\x0f'+private+body
+    db.execute('INSERT INTO steps VALUES (?,?,?,?,?)',(step['idx'],step.get('type',14 if step.get('user') else 15),3,step.get('format',0),payload))
+db.commit()
+db.close()
+`;
+    execFileSync('/usr/bin/python3', ['-I','-B','-c',source,db,uuid], { input: JSON.stringify({ head, tail, steps }) });
+  }
+  return { ...f, log, db, id, line, start, database, head, tail };
+};
+
+test('SG restores exact Unicode message text after a late checkpoint and preserves incremental coverage', async t => {
+  const f = await agyFixture(t);
+  const steps = [{ idx: 1, user: true, middle: '提问' }, { idx: 2, middle: '原始回复' }, { idx: 3, middle: 'new answer' }];
+  await writeFile(f.log, f.line(1, steps[0].middle, true) + f.line(2, steps[1].middle));
+  const before = await f.run();
+  assert.equal(before.agyTruncated, 1);
+  f.database(steps);
+  const dbBefore = await readFile(f.db);
+  const restored = await f.run();
+  assert.deepEqual([restored.agyRecoveredMessages, restored.agyTruncated, restored.gaps], [2, 0, []]);
+  assert.deepEqual((await f.snapshot(f.id)).segments.map(s => s.text), steps.slice(0, 2).map(s => f.head + s.middle + f.tail));
+  assert.equal((await f.snapshot(f.id)).complete, true);
+  assert.equal((await f.run()).bytesParsed, 0);
+  const next = f.line(3, steps[2].middle);
+  await appendFile(f.log, next);
+  const appended = await f.run();
+  assert.equal(appended.bytesParsed, Buffer.byteLength(next));
+  assert.equal(appended.agyRecoveredMessages, 3);
+  assert.deepEqual(await readFile(f.db), dbBefore);
+  assert.doesNotMatch(JSON.stringify(await f.snapshot(f.id)), /INTERNAL_THOUGHT|not-visible|truncated/);
+  f.database(steps, ids[1]);
+  const wrong = await f.run();
+  assert.deepEqual([wrong.agyRecoveredMessages, wrong.agyTruncated], [0, 1]);
+  assert.equal((await f.snapshot(f.id)).sourceCuts.length, 3);
+});
+
+test('SG preserves the cut on unsupported, ambiguous, missing or untrusted native steps', async t => {
+  const f = await agyFixture(t);
+  const variants = [{ head: 'X'.repeat(Buffer.byteLength(f.head)) }, { ambiguous: true }, { broken: true },
+    { type: 132 }, { format: 1 }, { middle: 'length mismatch' }];
+  const steps = variants.map((v,i) => ({ idx: i + 1, middle: 'body', ...v }));
+  await writeFile(f.log, f.start + steps.map(s => f.line(s.idx, 'body')).join('') + f.line(42, 'body'));
+  f.database(steps);
+  const result = await f.run();
+  assert.equal(result.agyRecoveredMessages, 0);
+  assert.equal((await f.snapshot(f.id)).sourceCuts.length, steps.length + 1);
+  await rm(f.db);
+  const other = join(f.dir, 'external.db');
+  f.database([{ idx: 1, middle: 'body' }]);
+  await writeFile(other, await readFile(f.db));
+  await rm(f.db);
+  await symlink(other, f.db);
+  assert.equal((await f.run()).agyRecoveredMessages, 0);
+  assert.equal((await f.snapshot(f.id)).complete, false);
+});
+
+test('native restoration applies the original hidden, credential and workspace exclusions', async t => {
+  const f = await agyFixture(t);
+  const steps = [{ idx: 1, middle: '<hide>PRIVATE_MIDDLE</hide>ok' }, { idx: 2, middle: ' password=blockedCandidate ' }];
+  f.database(steps);
+  await writeFile(f.log, f.start + steps.map(s => f.line(s.idx, s.middle)).join(''));
+  await f.run();
+  const row = await f.snapshot(f.id);
+  assert.deepEqual(row.segments.map(s => s.text), ['start', f.head + 'ok' + f.tail]);
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE_MIDDLE|blockedCandidate|INTERNAL_THOUGHT/);
+  const blocked = { idx: 3, middle: ' /data/home/hr/private ' };
+  f.database([...steps, blocked]);
+  await appendFile(f.log, f.line(3, blocked.middle));
+  assert.equal((await f.run()).excluded, 1);
+  await assert.rejects(f.snapshot(f.id), { code: 'ENOENT' });
+});
+
 test('SG Antigravity keeps cut timestamps by role across append, rebuild and a legacy manifest', async t => {
   const f = await fixture(t);
   const file = join(f.home, '.gemini/antigravity/brain', ids[0], '.system_generated/logs/transcript.jsonl');
