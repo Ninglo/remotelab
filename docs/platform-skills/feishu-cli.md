@@ -255,3 +255,28 @@ for supported receipts, direct SDK registration, explicit bindings and failures.
 `accessPolicy.roles.recruitingInternOpenIds` is separate from HR, collaborators, and interviewers. The lists must not overlap. A provider-authenticated intern may use the private restricted candidate query route; commands, callbacks and general RemoteLab execution remain unavailable. The backend maps the signed app/tenant/open ID to a website recruiting identity and checks current candidate responsibility before reading any material. Website admission alone does not enable assistant access.
 
 Outbound replies retain their original authenticated sender and exact private target. They re-query the backend at delivery, so reassignment or removal of the role prevents stale candidate content from being sent. Interns do not receive arbitrary attachments or generic outbox messages. Calendar OAuth is a separate per-person connection; never substitute another person's token.
+
+## Review several proposals in one Feishu conversation
+
+Ask the agent to review related findings together, post the evidence in one thread,
+and offer separate selections and one approval of all pending changes. Include
+the intended group, original authorized requester and outcome checks. The report
+producer owns analysis, delivery, topic binding and result verification. A
+decision only submits the selected proposals to that same Session. Approvers
+can open the thread to change the plan before approving it.
+
+The optional review-batch handler uses the existing choice inbox. It is inactive
+without a per-connector `review-batches/policy.json` in the connector storage
+directory with appId, sourceRouteId, tenantKey, chatId and owner (open ID).
+Use `reviewKey` on the complete plan, including owner, resolved thread and root
+message, sessionId, version and expiresAt. Save the immutable
+`<key>.plan.json`, activate that key with `current.json` and render with
+`buildReviewCard` only after verifying the original message and Session binding.
+The active key is scoped to this producer. A replacement invalidates older
+controls. Only the connector writes `<key>.decisions.json`. Each request has
+a stable ID across provider retries. Overlapping selections are rejected and
+prerequisites must be included or previously verified. The producer records
+per-item status and evidence in `<key>.outcomes.json` and refreshes the card.
+Retain these small records under the producer's retention policy. Removing the
+policy disables new clicks without removing receipts or cancelling admitted work.
+Test with `node scripts/run-with-clean-instance-env.mjs node tests/test-feishu-review-batches.mjs`.

@@ -3,14 +3,16 @@ import { canonicalJson } from '../../lib/durable-records.mjs';
 import { feishuReadRetryPolicy } from '../../lib/feishu-retry-policy.mjs';
 import { handleNativeQuestionCardAction } from './native-question-cards.mjs';
 import { handleDemoStageCardAction } from './demo-stage-cards.mjs';
+import { reviewAction, handleReviewAction } from './review-batches.mjs';
 
-const handlers = new Map([['native-question', handleNativeQuestionCardAction], ['demo-stage', handleDemoStageCardAction]]);
+const handlers = new Map([['review-batch', handleReviewAction], ['native-question', handleNativeQuestionCardAction], ['demo-stage', handleDemoStageCardAction]]);
 const digest = value => createHash('sha256').update(canonicalJson(value)).digest('hex');
 const str = x => typeof x === 'string' ? x : '';
 const toast = (content, type = 'error') => ({ toast: { type, content } });
 const log = (kind, fields) => console.log(`[feishu-choice-card] ${kind}`, JSON.stringify(fields));
 
 export function feishuChoiceNamespace(raw) {
+  if (reviewAction(raw)) return 'review-batch';
   let value = (raw?.event || raw)?.action?.value;
   if (typeof value === 'string') {
     try { value = JSON.parse(value); } catch { return ''; }
@@ -24,7 +26,9 @@ function replayEvent(raw, value) {
   const e = raw.event || raw;
   const id = e.operator?.operator_id;
   const fields = e.action?.form_value;
-  const action = { value: value.namespace === 'demo-stage'
+  const action = { value: value.namespace === 'review-batch'
+    ? { namespace: value.namespace, key: value.key, ids: value.ids }
+    : value.namespace === 'demo-stage'
     ? { namespace: value.namespace, key: value.key, option: value.option }
     : { namespace: value.namespace, sessionId: value.sessionId, runId: value.runId,
       questionId: value.questionId, ...(Number.isInteger(value.option) ? { option: value.option } : {}) } };
