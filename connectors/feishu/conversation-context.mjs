@@ -212,6 +212,15 @@ function fitCharacterBudget(messages, maxCharacters) {
   return { messages: selected.reverse(), truncated };
 }
 
+// Inbound Feishu context uses group/topic. Delivery addresses use main/thread.
+// Keep the stored source vocabulary and compare only within the group policy.
+export function feishuGroupKind(source) {
+  if (source?.chatType !== 'group') return '';
+  if (['topic', 'thread'].includes(source.conversationKind)) return 'thread';
+  if (['group', 'main'].includes(source.conversationKind) && !buildFeishuTopicId(source)) return 'main';
+  return '';
+}
+
 // Apply the group window before delivery receipts are computed. This also
 // bounds historical frozen Requests without modifying their original archive.
 export function boundFeishuGroupContext(source, { lightMainline = false } = {}) {
@@ -219,7 +228,7 @@ export function boundFeishuGroupContext(source, { lightMainline = false } = {}) 
   if (!context?.messages || ['p2p', 'private'].includes(source.chatType)) return source;
   const now = parseFeishuMessageTime(source.createTime);
   const topicId = buildFeishuTopicId(source);
-  const light = lightMainline && !topicId && source.conversationKind === 'main';
+  const light = lightMainline && feishuGroupKind(source) === 'main';
   const recent = context.messages.map(message => ({ ...message,
     timestamp: parseFeishuMessageTime(message.timestamp || message.time),
   })).filter(message => !now || !message.timestamp || (message.timestamp <= now

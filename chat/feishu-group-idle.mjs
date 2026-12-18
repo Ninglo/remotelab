@@ -3,6 +3,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { claimOnce, readRecord, writeDurableJson } from '../lib/durable-records.mjs';
 import { CODEX_MODEL_CATALOG } from '../lib/codex-model-catalog.mjs';
 import { stripHiddenBlocks } from '../lib/reply-selection.mjs';
+import { feishuGroupKind } from '../connectors/feishu/conversation-context.mjs';
 import { prepareSessionContinuationBody } from './session-continuation.mjs';
 
 const idleMs = 10 * 60_000;
@@ -11,14 +12,13 @@ const jobId = id => /^run_[a-f0-9]{24}$/.test(id);
 const modelWindow = model => Math.floor((CODEX_MODEL_CATALOG.find(m => m.id === model)?.contextWindow || 0) * .95);
 const smallWindow = modelWindow('gpt-6.3-astra');
 const scope = (source, route) => Boolean(route && source?.connector === 'feishu'
-  && source.sourceRouteId === route && source.chatType === 'group' && source.chatId
-  && ['main', 'thread'].includes(source.conversationKind));
+  && source.sourceRouteId === route && source.chatId && feishuGroupKind(source));
 const targetOf = manifest => ({ ...manifest?.sourceDelivery?.target,
   connector: manifest?.sourceDelivery?.connector, sourceRouteId: manifest?.sourceDelivery?.sourceRouteId });
 const topic = t => t.threadId || t.topicId || t.rootId;
-const sameTarget = (a, b) => a.chatId === b.chatId && a.conversationKind === b.conversationKind
+const sameTarget = (a, b) => a.chatId === b.chatId && feishuGroupKind(a) === feishuGroupKind(b)
   && a.sourceRouteId === b.sourceRouteId && (!a.tenantKey || !b.tenantKey || a.tenantKey === b.tenantKey)
-  && (a.conversationKind === 'main' || (topic(a) && topic(a) === topic(b)));
+  && (feishuGroupKind(a) === 'main' || (topic(a) && topic(a) === topic(b)));
 const validHead = (session, run) => run?.state === 'completed' && run.tool === 'codex'
   && run.sessionId === session.id && run.codexThreadId && run.codexThreadId === session.codexThreadId
   && run.contextInputTokens > 0 && run.contextWindowTokens > 0 && !run.internalOperation;
@@ -78,7 +78,7 @@ export function createGroupIdle({ configDir, runDir, getRun, getManifest, getSes
       if (!validHead(session, run) || !enabled(target) || manifest.sessionId !== id || manifest.id !== runId
         || manifest.inputMode !== 'native' || manifest.codexAccountPolicy?.personalAccountId
         || manifest.codexAccountPolicy?.groupAccountIds?.length || run.codexAccount?.scope !== 'shared'
-        || !capacity(run, target.conversationKind, session.model).due || !current(session, task)) return;
+        || !capacity(run, feishuGroupKind(target), session.model).due || !current(session, task)) return;
       const start = now();
       const record = { runId, sessionId: id, source:run.codexThreadId, start };
       if (!await claimOnce(receipt(runId), { ...record, state:'started' })) return;
@@ -131,7 +131,7 @@ export function createGroupIdle({ configDir, runDir, getRun, getManifest, getSes
   }
   function afterRun(session, run, manifest) {
     if (!session || !enabled(targetOf(manifest)) || !validHead(session,run)
-        || session.groupCodexHead !== run.id || !capacity(run, targetOf(manifest).conversationKind, session.model).due) return;
+        || session.groupCodexHead !== run.id || !capacity(run, feishuGroupKind(targetOf(manifest)), session.model).due) return;
     const due = Math.max(now(), (Date.parse(run.completedAt) || now()) + delay);
     void schedule({ sessionId:session.id, runId:run.id, due }).catch(report);
   }
@@ -168,7 +168,8 @@ export function createGroupIdle({ configDir, runDir, getRun, getManifest, getSes
     if (!jobId(prior)) return null;
     const run = await getRun(prior);
     if (!validHead(session,run)) return null;
-    const budget = capacity(run, source.conversationKind, model);
+    const kind = feishuGroupKind(source);
+    const budget = capacity(run, kind, model);
     if (!budget.due) return null;
     const manifest = await getManifest(prior);
     const target = targetOf(manifest);
@@ -178,7 +179,7 @@ export function createGroupIdle({ configDir, runDir, getRun, getManifest, getSes
         && session.groupCodexHead === prior && ready.sessionId === session.id && ready.runId === prior
         && ready.source === run.codexThreadId && ready.threadId && ready.threadId !== ready.source
         && !(ready.contextTokens >= budget.target * .90)) return { threadId:ready.threadId, prior };
-    if (source.conversationKind !== 'main' || !budget.pressure) return null;
+    if (kind !== 'main' || !budget.pressure) return null;
     const handoff = groupHandoff(session,await history(session.id,{...tail,bodyTypes:['message']}),source,prior);
     return handoff ? { handoff, prior } : null;
   }

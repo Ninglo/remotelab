@@ -8,8 +8,14 @@ setIsolatedTestHome(root);
 const { createGroupIdle, capacity, groupHandoff } = await import('../chat/feishu-group-idle.mjs');
 const { projectFeishuContext } = await import('../chat/feishu-context-dedup.mjs');
 const policy = join(root,'feishu-group-context.json');
+const { buildFeishuConversationKind } = await import('../connectors/feishu/index.mjs');
 const source = { connector:'feishu', chatId:'same-group', chatType:'group', sourceRouteId:'fixture', conversationKind:'main' };
 const target = { ...source };
+source.conversationKind = buildFeishuConversationKind(source);
+assert.equal(source.conversationKind,'group');
+const inboundTopic = { ...source, threadId:'topic', topicId:'topic' };
+inboundTopic.conversationKind = buildFeishuConversationKind(inboundTopic);
+assert.equal(inboundTopic.conversationKind,'topic');
 const run = { id:'run_'+'2'.repeat(24), state:'completed', contextWindowTokens:475000, contextInputTokens:261984,
   sessionId:'s', tool:'codex', model:'gpt-6.1-sol', codexThreadId:'original', codexAccount:{scope:'shared'} };
 const session = { id:'s', tool:'codex', model:run.model, codexThreadId:'original', groupCodexHead:run.id,
@@ -41,7 +47,9 @@ try {
   await writeFile(policy, JSON.stringify({version:1,enabled:true,sourceRouteId:'fixture'}));
   const test = launch(), c = createGroupIdle(test.mock);
   await c.start();
-  assert(c.enabled(source));
+  assert(c.enabled(source) && c.enabled(target) && c.enabled(inboundTopic));
+  assert(!c.enabled({...source, threadId:'unexpected'}));
+  assert(!c.enabled({...source, conversationKind:'document_comment'}));
   for (const override of [{sourceRouteId:'outside'}, {chatType:'p2p'}, {connector:'web'}]) {
     assert(!c.enabled({...source,...override}));
   }
@@ -52,6 +60,8 @@ try {
   assert.equal(bounded.messages.length,30); assert.equal(bounded.messages[0].messageId,'69');
   assert(bounded.truncated); assert.equal(entries.length,99);
   assert.equal((await context({conversationKind:'thread',threadId:'topic'})).messages.length,99);
+  assert.equal((await context(inboundTopic)).messages.length,99);
+  assert.equal((await context(target)).messages.length,30);
   const big=await context({conversationContext:{messages:[{messageId:'big',text:'大'.repeat(20000)}]}});
   assert(big.truncated && big.messages[0].text.length<=8000);
   assert.deepEqual(capacity(run,'main',model),{target:258400,due:true,pressure:true});
@@ -94,7 +104,7 @@ try {
     await ctl.start();
     if (scenario==='topic') {
       target.conversationKind='thread';target.threadId='topic';session.model=model;
-      assert.equal(await ctl.select(session,target,model,snapshot),null,'never reset an independent topic');
+      assert.equal(await ctl.select(session,inboundTopic,model,snapshot),null,'never reset an independent topic');
     }
     if (scenario==='topic') await ctl.modelChanged(session);
     else ctl.afterRun(session,run,manifest);
@@ -113,6 +123,11 @@ try {
     await result;
     if (scenario==='busy' || scenario==='personal') await assert.rejects(status(),{code:'ENOENT'});
     else assert.equal(await status(),scenario==='abort'?'preempted':scenario==='topic'?'ready':'failed');
+    if (scenario==='topic') {
+      assert.equal((await ctl.select(session,inboundTopic,model,snapshot)).threadId,'copy');
+      assert.equal(await ctl.select(session,{...inboundTopic,threadId:'other',topicId:'other'},model,snapshot),null);
+      assert.equal(await ctl.select(session,source,model,snapshot),null);
+    }
     run.codexAccount.scope='shared';session.groupCodexHead=run.id;ctl.stop();
   }
   console.log('Group idle: scope, 30/8k projection, switch, restart, claims, preemption, stale copies, failure and topics passed');

@@ -47,7 +47,9 @@ deterministic and adds no model call, background worker or per-group index.
 Enable one route in the core's `CONFIG_DIR/feishu-group-context.json` using
 `{"version":1,"enabled":true,"sourceRouteId":"<bot route>"}`. Omit the file or
 set `enabled` to false to disable it. Reload the core after changes. The source
-snapshot stays intact. For ordinary mainlines, at most 30 recent messages and
+snapshot stays intact. The group policy matches inbound `group` and `topic`
+against delivery `main` and `thread` respectively. Matching still requires
+the same route, chat and (for topics) topic identity. For ordinary mainlines, at most 30 recent messages and
 approximately 8,000 characters enter deduplication. The 24-hour and four-hour
 limits still apply. Topics keep the default 100-message and 48,000-character
 budget. Private chat, announcements and linked-project selection are unchanged.
