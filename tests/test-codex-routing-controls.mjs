@@ -17,10 +17,12 @@ const people = ['admin', 'member'].map((id, i) => ({ id, name: id, handle: id,
 await writeFile(join(config, 'auth.json'), JSON.stringify({ version: 2, primaryPersonId: 'admin',
   administratorPersonIds: ['admin'], people, serviceToken: 'f'.repeat(64) }));
 const { codexAccounts: pool } = await import('../lib/codex-accounts.mjs');
+assert.equal(pool.defaultHome, join(home, '.codex'));
 const backup = await pool.add('Backup');
 for (const account of (await pool.read()).accounts) {
+  assert.ok(account.home.startsWith(home + '/'), 'Routing fixtures must stay in the disposable test home');
   await mkdir(account.home, { recursive: true });
-  await writeFile(join(account.home, 'auth.json'), '{"tokens":{}}');
+  await writeFile(join(account.home, 'auth.json'), '{"tokens":{}}', { flag: 'wx', mode: 0o600 });
 }
 await pool.mutate(data => {
   data.autoSwitch = true; data.balanceSessions = true;

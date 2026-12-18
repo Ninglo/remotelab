@@ -23,6 +23,8 @@ export function setIsolatedTestHome(home) {
 
   process.env.HOME = resolve(normalizedHome);
   for (const key of INHERITED_INSTANCE_ENV_KEYS) delete process.env[key];
+  process.env.REMOTELAB_MACHINE_CODEX_HOME = join(process.env.HOME, '.codex');
+  process.env.CODEX_HOME = process.env.REMOTELAB_MACHINE_CODEX_HOME;
   process.env.REMOTELAB_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
 }
 
