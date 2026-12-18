@@ -29,6 +29,7 @@ Object.assign(process.env, {
   CHAT_PORT: String(port), SECURE_COOKIES: '0', REMOTELAB_PROJECT_ROOT: process.cwd(),
   REMOTELAB_CHAT_BASE_URL: base, REMOTELAB_PUBLIC_BASE_URL: 'https://fixture.test',
   REMOTELAB_MEMORY_WRITEBACK: 'off', REMOTELAB_MEMORY_DIR: join(home, 'memory'), REMOTELAB_WORK_ROOT_DIR: home,
+  REMOTELAB_PLANNED_CODEX_EXECUTION: '1', REMOTELAB_CLAUDE_CODEX_TASK_HANDOFF: '1',
   PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
   SSH_CONNECTION: 'inherited-fixture', XDG_CONFIG_HOME: join(home, 'inherited'),
   REMOTELAB_USER_SHELL_ENV_B64: Buffer.from(JSON.stringify({ shell: '/bin/sh', mode: 'test', env: {} })).toString('base64'),
@@ -49,6 +50,7 @@ await writeFile(join(bin, 'agy'), `#!/usr/bin/env node
 const send = data => console.log(JSON.stringify(data));
 if (process.argv[2] === 'models') {
   console.log('gemini-4-carbon-high  Carbon (High)\\ngemini-4-carbon-low  Carbon (Low)');
+  console.log('gemini-4-neon-xhigh  Neon (XHigh)\\ngemini-4-hydrogen-xhigh  Hydrogen (XHigh)');
 } else {
   const host = process.env.HOME === ${JSON.stringify(home)};
   if (host && (process.env.SSH_CONNECTION || process.env.XDG_CONFIG_HOME !== process.env.HOME + '/.config')) throw Error('Wrong host store');
@@ -96,6 +98,12 @@ async function send(messageId, messageText) {
   });
   const manifest = JSON.parse(await readFile(join(config, 'chat-runs', receipt.runId, 'manifest.json')));
   assert.doesNotMatch(manifest.prompt, new RegExp(revision));
+  const run = JSON.parse(await readFile(join(config, 'chat-runs', receipt.runId, 'status.json')));
+  assert.equal(run.tool, 'antigravity');
+  assert.equal(run.executionRole, 'direct');
+  assert.match(manifest.prompt, /Antigravity direct mode/);
+  assert.doesNotMatch(manifest.prompt, /session-spawn|Claude direct mode|internal Codex child/);
+  assert.equal(record.codexExecutions, undefined);
   return { record, manifest };
 }
 try {
@@ -109,6 +117,16 @@ try {
   const second = await send('second', 'continue');
   assert.equal(second.manifest.options.antigravityConversationId, 'host-thread');
   assert.equal(second.manifest.antigravityBindingRevision, first.manifest.antigravityBindingRevision);
+  const attempt = await fetch(base + '/api/sessions/' + sessionId + '/delegate', {
+    method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceRunId: second.record.runId, tool: 'codex', internal: true, task: 'stale handoff' }),
+  });
+  assert.equal(attempt.status, 400);
+  assert.match((await attempt.json()).error, /不能派发子会话/);
+  for (const shortcut of ['agy-n', 'agy-h']) {
+    const next = await send(shortcut, '/' + shortcut + ' test');
+    assert.equal(next.record.result.state, 'completed');
+  }
   assert.match(await send('generic', '/harness antigravity'), /个人绑定优先/);
   const limited = await send('limited', 'test personal');
   assert.equal(limited.manifest.antigravityBindingRevision, revision);

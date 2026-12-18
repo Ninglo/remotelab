@@ -21,9 +21,10 @@ test('fast is bound to this authenticated Claude request, never an in-flight pla
   }
   checkDelegationRole({executionRole:'planner'});
 });
-test('opt-in only for full local planners and explicit execution children',()=>{
+test('only Claude plans Codex execution, local Antigravity takes the whole task',()=>{
+  assert.equal(executionRole(claude,{}, {},true),'planner');
+  assert.equal(executionRole(agy,{}, {},true),'direct');
   for (const tool of [claude,agy]) {
-    assert.equal(executionRole(tool,{}, {},true),'planner');
     assert.equal(executionRole(tool,{}, {},false),'');
     assert.equal(executionRole(tool,{delegatedFromSessionId:'x'}, {},true),'');
     assert.equal(executionRole(tool,{},{internalOperation:'context_compaction'},true),'');
@@ -37,9 +38,16 @@ test('opt-in only for full local planners and explicit execution children',()=>{
   assert.match(roleInstructions.planner,/--internal --wait/);
   assert.match(roleInstructions.planner,/Do not hand physical/);
 });
-test('only internal Codex work from a matching planner uses High, even when the parent uses another tier', () => {
+test('Antigravity cannot dispatch an executor, including from a pre-upgrade planner', () => {
+  for (const role of [executionRole(agy, {}, {}, true), 'planner']) {
+    const run = { sessionId: 'here', tool: agy.id, executionRole: role };
+    assert.equal(plannedCodexRuntime(run, 'here', { tool: 'codex', internal: true }), null);
+    assert.throws(() => checkDelegationRole(run), /不能派发/);
+  }
+});
+test('only internal Codex work from a matching Claude planner uses High, even when the parent uses another tier', () => {
   const payload = { tool: 'codex', internal: true, effort: 'medium' };
-  for (const tool of [claude, agy]) {
+  for (const tool of [claude, { ...claude, id: 'claude' }]) {
     const run = { sessionId: 'here', tool: tool.id, effort: 'xhigh', executionRole: executionRole(tool, {}, {}, true) };
     const child = plannedCodexRuntime(run, 'here', payload);
     assert.deepEqual(child, { tool: 'codex', model: 'gpt-6.3-astra', effort: 'high', thinking: false });
@@ -106,6 +114,14 @@ test('late or failed execution wakes the original planner exactly once, with rev
     assert.equal(opts.codexReview.parentRunId,'p');
     assert.equal(canForwardNativeRequest({key:'a',options:opts},{key:'b',options:{}}),false);
   }
+});
+test('Antigravity still receives results accepted before the switch to direct execution', async () => {
+  const { c, calls, deps, runs } = scenario();
+  runs.p.tool = agy.id;
+  deps.sessionFor = async () => ({ tool: agy.id });
+  await completeCodexExecution(c, deps);
+  assert.equal(calls.length, 1);
+  assert.equal(executionRole(agy, {}, calls[0][3], true), 'review');
 });
 test('no duplicate response after synchronous completion, cancellation, changed request, actor or route',async()=>{
   for (const change of [

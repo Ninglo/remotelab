@@ -111,8 +111,10 @@ a task or requiring authentication.
 - Explicit synchronous/internal orchestration remains available via `--wait`
   and `--internal --final-only`, but is separate from visible manual delegation.
 
-An instance can enable [plan-led execution](../feishu-bot-setup.md) for local
-Antigravity and Claude Code. The private Codex executor uses High reasoning.
+An instance can enable [plan-led execution](../feishu-bot-setup.md) for Claude
+Code. With that policy, local Antigravity handles ordinary tasks and follow-ups
+directly. Do not spawn a child for these turns. The Core rejects delegation.
+For Claude plans, the private Codex executor uses High reasoning.
 The planner supplies the chosen steps, targets, evidence and acceptance checks.
 The executor verifies those steps and returns any decision to the planner
 without exploring alternatives. If the waiting command disconnects after

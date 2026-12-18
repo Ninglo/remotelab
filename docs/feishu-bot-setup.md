@@ -584,6 +584,9 @@ Use `/agy-h <task>`, `/agy-c <task>`, or `/agy-n <task>` for standard Antigravit
 SG. They select Gemini Hydrogen XHigh, Carbon High, or Neon XHigh respectively.
 All three use the SG host CLI login for the task and follow-ups, including when a
 personal login is bound. The Gemini branch of `/compare` follows `/agy-c`.
+In ordinary conversations, Antigravity plans, executes, verifies and replies in
+the same conversation. This includes follow-ups in existing topics. No extra
+command is needed to keep the work with Antigravity.
 A paused, removed or missing host login stops the request. Use `/status` to check
 the selection. Use `/harness antigravity` to switch back to personal-first
 [account selection](personal-antigravity.md#sg-shared-login-for-feishu).
@@ -628,15 +631,18 @@ The Core rejects Session delegation from direct Runs. Instructions also tell
 Claude to avoid native subagents and external worker CLIs. This does not sandbox
 the shell. Device procedures, existing safeguards and authorization still apply.
 
-To enable plan-led execution, ask the operator to set
+To enable plan-led execution for Claude Code, ask the operator to set
 `REMOTELAB_PLANNED_CODEX_EXECUTION=1` on the selected Core, reload the Core
-and Feishu connector, and check the next new Run's `executionRole`. The rule
-applies to normal conversations with Claude Code or local Antigravity, including
-resumed conversations. It excludes the separate US text transport, maintenance,
-automations and existing work plans. It takes precedence over the older Claude
-handoff setting for eligible turns. Remove the new setting and reload to revert.
+and check the next new Run's `executionRole`. For ordinary new and resumed
+conversations, Claude Code gets `planner` unless explicitly in direct mode.
+Local Antigravity gets `direct` in both Feishu and Web. The Core rejects new
+delegation from these Antigravity runs, including older planners still running
+during an upgrade. Previously accepted children can still return results.
+The separate US transport, maintenance, automations and existing work plans
+are outside this policy. This setting takes precedence over the older Claude
+handoff setting for eligible turns. Unset it and reload to disable the policy.
 
-The parent decides the plan, constraints and acceptance checks. Simple questions
+The Claude parent decides the plan, constraints and acceptance checks. Simple questions
 stay with the parent. Live robot operation stays with Claude. For other execution,
 the parent passes the chosen approach, targets, evidence, scope and acceptance
 checks to an internal Codex child. The Core selects the product default Codex
