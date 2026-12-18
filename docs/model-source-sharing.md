@@ -98,9 +98,9 @@ by earlier servers. Zero blocks even the first request. Check the per-person
 `overrides` for both fields. An explicit message cap still applies to that person.
 
 Verify with an isolated ledger. A request below the token budget can start after
-the former message limit. At the budget, new requests are rejected until the next
-local day in the configured time zone. Existing usage, site limits and in-flight
-runs are unchanged. See the [Feishu quota display](feishu-web-topics.md).
+the former message limit. By default, new requests at the budget are rejected
+until the next local day in the configured time zone. Existing usage, site limits
+and in-flight runs are unchanged. See the [Feishu quota display](feishu-web-topics.md).
 
 ### Private alerts for rejected Claude requests
 
@@ -108,8 +108,9 @@ Ask the operator to notify one verified Feishu recipient when a request is
 blocked by an exhausted personal budget. The existing admission check sends
 one direct message per person, quota day, limit type and limit value. Raising
 the cap allows a new alert if the higher cap blocks another request. Viewing
-a balance or completing a run does not send anything. This needs no schedule
-or model call. Background work, site limits and zero-access rules are excluded.
+a balance never sends anything. By default, completing a run also sends nothing.
+This needs no schedule or model call. Background work, site limits and zero-access
+rules are excluded.
 
 To opt in, set `personalDenialNotice` in the instance's private quota file.
 Its `personId`, `identityId` and `profile` must refer to the same verified
@@ -122,3 +123,30 @@ each person and recipient pair retains only its latest quota day. Check
 `sending` or `unconfirmed` receipts against the Bot history before manual
 recovery. A delivery failure preserves the rejection and never causes a
 second automatic send for that threshold.
+
+### Automatic Claude daily token increases
+
+To opt in, first verify the private recipient above. Set `autoRaiseTokens` to
+`true` in the same file for `claude-topic-pilot` with `Asia/Shanghai`.
+This applies only to other authorized people. The server checks attributed
+foreground usage on ledger writes, on startup and at admission.
+
+- Reaching 1,000,000 or 2,000,000 tokens raises the person's daily limit by
+  1,000,000. A single large run can cross both steps. The member and the
+  designated recipient each receive a private notice of the resulting limit.
+  Midnight resets usage. The new limit remains in the person's override.
+- At 3,000,000 or an exhausted higher manual limit, new requests stay blocked.
+  Only the designated recipient receives the approval request, once per person,
+  limit and Beijing day. Wait for an explicit decision specifying the member
+  and new daily limit before making a manual change. No automatic approval
+  follows from a reply, timeout or repeated attempt.
+- Other limits below 3,000,000, including zero, stay unchanged. Message limits,
+  the site budget and source membership remain independent.
+
+Manual edits must take the `usage-quota.json` file lock, reread current settings
+and merge only the intended fields. Each increase and its notification intents
+commit together. Check per-recipient receipts in `usage-quota/changes/auto-*.json`.
+A failed readback with a message ID is retried by ID. Unconfirmed sends without
+an ID use a stable idempotency key for a bounded retry. Verify Bot history before
+manual recovery. Set `autoRaiseTokens` to `false` to stop automatic changes
+without undoing existing grants.

@@ -10,7 +10,7 @@ import { setIsolatedTestHome } from './isolate-test-environment.mjs';
 const tempHome = await mkdtemp(join(tmpdir(), 'remotelab-usage-quota-'));
 setIsolatedTestHome(tempHome);
 process.env.TZ = 'Etc/UTC';
-const { loadQuotaConfig, recordRunPerson, enforceUsageQuota, getPersonalUsageQuota } = await import('../lib/usage-quota-gate.mjs');
+const { loadQuotaConfig, reconcileClaudeQuota, recordRunPerson, enforceUsageQuota, getPersonalUsageQuota } = await import('../lib/usage-quota-gate.mjs');
 
 const tool = 'claude-topic-pilot';
 const personId = 'person_alice';
@@ -527,6 +527,136 @@ try {
     const retry = fakeDelivery();
     await deny(root, retry.noticeIO);
     assert.equal(retry.calls.length, 0);
+  });
+  const M = 1_000_000;
+  async function automatic(extra = {}, members = [personId, otherPerson]) {
+    const root = await fixture({ ...noticeConfig, perPersonDailyTokens: M, autoRaiseTokens: true, ...extra });
+    await mkdir(join(root, 'model-source-sharing'));
+    await writeFile(join(root, 'model-source-sharing', tool + '.json'), JSON.stringify({
+      id: tool, enabled: true, scope: 'group', memberPersonIds: members, ownerPersonId: null, revision: 1,
+    }));
+    const { calls, noticeIO } = fakeDelivery();
+    const auth = noticeIO.auth;
+    noticeIO.auth = async () => {
+      const document = await auth();
+      for (const p of document.people.slice(0, 2)) {
+        p.identities = [{ id: 'identity_' + p.name, kind: 'feishu', realm: target.profile, subjectId: 'ou_' + p.name }];
+      }
+      return document;
+    };
+    await record('test', personId, root);
+    const options = { root, now, noticeIO };
+    const balance = async (at = now) => (await getPersonalUsageQuota(personId, [tool], { root, now: at })).tokens;
+    const send = () => calls.filter(c => c.includes('+messages-send'));
+    const admit = (id = personId) => enforceUsageQuota({ tool, personId: id }, options);
+    const commit = row => reconcileClaudeQuota(row, options);
+    return { root, calls, send, balance, noticeIO, admit, commit };
+  }
+  const param = (args, key) => args[args.indexOf(key) + 1];
+  const users = send => send().map(c => param(c, '--user-id'));
+  await run('exact thresholds promote persistently and privately, then request owner review once', async () => {
+    const { root, send, noticeIO, balance, admit, commit } = await automatic({
+      overrides: { [personId]: { perPersonDailyMessages: 100 }, [otherPerson]: { perPersonDailyTokens: 0 } },
+    });
+    const first = usage('test', M, { ts: new Date(+now - 1).toISOString() });
+    await ledger(root, [first]);
+    assert.equal((await balance()).limit, M);
+    assert.equal(send().length, 0);
+    await commit(first); // Reaching the threshold without another submission
+    assert.deepEqual(await balance(), { used: M, limit: 2*M, remaining: M });
+    assert.deepEqual(users(send), ['ou_Alice', 'ou_receiver']);
+    assert.match(param(send()[1], '--text'), /Alice.*100 万.*200 万/);
+    const tomorrow = new Date('2026-12-08T16:00:00.000Z');
+    assert.deepEqual(await balance(tomorrow), { used: 0, limit: 2*M, remaining: 2*M });
+    await ledger(root, [{ ...first, totalTokens: 2*M }]);
+    await Promise.all([admit(), admit(), commit(first), commit()]);
+    assert.deepEqual(users(send), ['ou_Alice', 'ou_receiver', 'ou_Alice', 'ou_receiver']);
+    assert.deepEqual((await loadQuotaConfig(root)).overrides, {
+      [personId]: { perPersonDailyTokens: 3*M, perPersonDailyMessages: 100 },
+      [otherPerson]: { perPersonDailyTokens: 0 },
+    });
+    await ledger(root, [{ ...first, totalTokens: 3*M }]);
+    await Promise.all([commit(first), deny(root, noticeIO), deny(root, noticeIO)]);
+    await commit();
+    assert.deepEqual(users(send).slice(4), ['ou_receiver']);
+    assert.match(param(send()[4], '--text'), /Alice.*确认[\s\S]*400 万/);
+    assert.ok(send().every(c => param(c, '--profile') === target.profile && !c.includes('--chat-id')));
+    assert.deepEqual(await balance(tomorrow), { used: 0, limit: 3*M, remaining: 3*M });
+    await enforceUsageQuota({ tool, personId }, { root, now: tomorrow, noticeIO });
+    assert.equal(send().length, 5);
+  });
+  await run('an overshoot grants at most 3M and only the owner gets the separate review', async () => {
+    const { root, send, balance, noticeIO, commit } = await automatic();
+    await ledger(root, [usage('test', 3*M + 1)]);
+    await commit();
+    await deny(root, noticeIO);
+    assert.equal((await balance()).limit, 3*M);
+    assert.deepEqual(users(send), ['ou_Alice', 'ou_receiver', 'ou_receiver']);
+    assert.match(param(send()[0], '--text'), /100 万.*300 万.*需确认/);
+    assert.match(param(send()[2], '--text'), /3,000,001/);
+  });
+  await run('simultaneous grants keep both users and ignore background, unbound and other tools', async () => {
+    const { root, send, admit, commit } = await automatic();
+    await record('other', otherPerson, root);
+    const ignored = [usage('test', M, { operationGroup: 'background' }), usage('test', M, { tool: 'codex' }), usage('unknown', M)];
+    await ledger(root, ignored);
+    await commit();
+    assert.equal(send().length, 0);
+    await ledger(root, [...ignored, usage('other', 2*M), usage('test', M)]);
+    await Promise.all([admit(), admit(otherPerson), commit()]);
+    assert.deepEqual((await loadQuotaConfig(root)).overrides, {
+      [personId]: { perPersonDailyTokens: 2*M }, [otherPerson]: { perPersonDailyTokens: 3*M },
+    });
+    assert.deepEqual(users(send).sort(), ['ou_Alice', 'ou_Bob', 'ou_receiver', 'ou_receiver']);
+  });
+  await run('no promotion when opted out, removed, blocked, nonstandard or owner', async () => {
+    for (const [extra, members] of [[{ autoRaiseTokens: false }], [{}, [otherPerson]],
+      [{ perPersonDailyTokens: 0 }], [{ perPersonDailyTokens: 500000 }], [{}, [target.personId, personId]]]) {
+      const { root, send, commit } = await automatic(extra, members);
+      if (members?.includes(target.personId)) await record('test', target.personId, root);
+      await ledger(root, [usage('test', M)]);
+      await commit();
+      assert.deepEqual((await loadQuotaConfig(root)).overrides, {});
+      assert.equal(send().length, 0);
+    }
+  });
+  await run('a manual higher quota needs fresh approval when exhausted and never increases itself', async () => {
+    const { root, send, commit, balance, noticeIO } = await automatic({ overrides: { [personId]: { perPersonDailyTokens: 4*M } } });
+    await ledger(root, [usage('test', 4*M)]);
+    await commit();
+    await deny(root, noticeIO);
+    assert.deepEqual(users(send), ['ou_receiver']);
+    assert.match(param(send()[0], '--text'), /500 万/);
+    assert.equal((await balance()).limit, 4*M);
+  });
+  await run('site and explicit message limits still apply after a token grant', async () => {
+    for (const extra of [{ totalDailyTokens: M }, { perPersonDailyMessages: 1 }]) {
+      const { root, noticeIO, balance } = await automatic(extra);
+      await ledger(root, [usage('test', M)]);
+      await deny(root, noticeIO);
+      assert.equal((await balance()).limit, 2*M);
+    }
+  });
+  await run('recover a failed member readback without another send or increase', async () => {
+    const { root, noticeIO, send, balance, commit, calls } = await automatic();
+    const invoke = noticeIO.invoke;
+    noticeIO.invoke = async (...args) => {
+      const result = await invoke(...args);
+      if (calls.length === 2) throw Error('readback unavailable');
+      return result;
+    };
+    await ledger(root, [usage('test', M)]);
+    await commit();
+    assert.equal((await balance()).limit, 2*M);
+    assert.match(param(send()[1], '--text'), /未确认送达/);
+    await commit();
+    await commit();
+    assert.deepEqual(users(send), ['ou_Alice', 'ou_receiver']);
+    assert.equal(calls.length, 5);
+    const event = (await loadQuotaConfig(root)).autoRaiseEvents[0];
+    const state = JSON.parse(await readFile(join(root, 'usage-quota', 'changes', 'auto-' + event.id + '.json')));
+    assert.equal(state.memberReceipt.status, 'confirmed');
+    assert.equal(state.ownerReceipt.status, 'confirmed');
   });
   console.log(`usage-quota-gate: ${cases} cases passed`);
 } finally {

@@ -511,9 +511,16 @@ export function buildDetachedUsageLedgerRecord({
   };
 }
 
+function reconcileClaude(record) {
+  import('../lib/usage-quota-gate.mjs')
+    .then(({ reconcileClaudeQuota }) => reconcileClaudeQuota(record))
+    .catch(error => console.error('[usage-quota] Ledger reconciliation failed:', error.code || error.message));
+}
+
 export async function initUsageLedger() {
   try {
     await ensureDir(USAGE_LEDGER_DIR);
+    reconcileClaude();
   } catch (error) {
     disableLogging(error);
   }
@@ -524,7 +531,9 @@ export function appendUsageLedgerRecord(record) {
   if (!normalized) return false;
   const stream = ensureStream(new Date(normalized.timestampMs));
   if (!stream) return false;
-  stream.write(`${JSON.stringify(record)}\n`);
+  const onWritten = record.tool === 'claude-topic-pilot' && record.operationGroup !== 'background'
+    ? error => { if (!error) reconcileClaude(record); } : undefined;
+  stream.write(`${JSON.stringify(record)}\n`, onWritten);
   return true;
 }
 
