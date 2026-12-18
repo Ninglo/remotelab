@@ -147,7 +147,7 @@ async function project(sessionId, source, { identity, requestId = '', initialDel
 export async function projectFeishuContext(sessionId, source, options, deps) {
   try {
     source = await hydrateSourceContext(sessionId, source);
-    source = boundFeishuGroupContext(source);
+    source = boundFeishuGroupContext(source, { lightMainline: options?.lightMainline });
     return await project(sessionId, source, options, deps);
   }
   catch (error) {

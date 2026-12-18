@@ -359,7 +359,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
       }
     } catch (error) { onError(error); }
   }
-  function start(prompt) {
+  function initialize(prompt, compactCopy = false) {
     if (initialization) return Promise.reject(new Error('Codex driver already started'));
     initialization = inputOperation(async () => {
       await request('initialize', { clientInfo: { name: 'remotelab', version: '1.0.0' } });
@@ -384,7 +384,9 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
         recoveryConfig = { 'hooks.state': hookState, 'features.hooks': true, ...hookConfig };
       }
       const resumeId = configuredOptions.threadId;
-      const result = await request(resumeId ? 'thread/resume' : 'thread/start', {
+      if (compactCopy && !resumeId) throw new Error('Missing source thread for compaction');
+      const method = compactCopy ? 'thread/fork' : resumeId ? 'thread/resume' : 'thread/start';
+      const result = await request(method, {
         approvalPolicy: 'never', sandbox,
         ...(recoveryConfig ? { config: recoveryConfig } : {}),
         // We only need the id; Codex still restores its full model context.
@@ -395,6 +397,11 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
       });
       threadId = result?.thread?.id;
       if (!threadId) throw new Error('Codex thread initialization did not return a thread id');
+      if (compactCopy) {
+        if (threadId === resumeId) throw new Error('Compaction requires an independent thread');
+        await request('thread/compact/start', { threadId });
+        return { threadId };
+      }
       announceThread(threadId);
       const effectivePrompt = buildCodexArgs(prompt, configuredOptions).at(-1);
       return startTurn({ id: options.requestId || options.inputId, text: effectivePrompt });
@@ -402,7 +409,7 @@ export function createCodexDriver({ send, onEvent = () => {}, onSettled = () => 
     return initialization;
   }
   return {
-    args, start, handle, readUsage,
+    args, start: prompt => initialize(prompt), compactCopy: () => initialize(null, true), handle, readUsage,
     submit(input) {
       if (!initialization) return Promise.reject(new Error('Codex driver has not started'));
       return inputOperation(async () => {

@@ -18,6 +18,8 @@ import { findActiveFeishuThreadExecution, threadContinuationExpired, validateFei
 import { captureInflightTrial, inflightTrialPrompt } from './inflight-trial.mjs';
 import { normalizeSessionCollection, canCollectAutomationSession } from '../lib/session-collection.mjs';
 import { projectFeishuContext, feishuResumeIdentity } from './feishu-context-dedup.mjs';
+import { createGroupIdle } from './feishu-group-idle.mjs';
+import { prepareIdleCopy } from './codex-idle-copy.mjs';
 import { hasFeishuInputReplyContract } from '../lib/feishu-response-decision.mjs';
 import { sessionRuntimeRevision } from '../lib/session-runtime-revision.mjs';
 import { resolveMessageReplyPolicy, messageReplyPrompt } from './message-reply-settings.mjs';
@@ -1582,7 +1584,9 @@ async function buildPromptPackage(sessionId, session, text, previousTool, effect
   let continuationContext = '';
   const modelContextSlots = [];
 
-  if (!hasResume && options.skipSessionContinuation !== true) {
+  if (!hasResume && options.groupHandoff && !options.internalOperation) {
+    continuationContext = options.groupHandoff;
+  } else if (!hasResume && options.skipSessionContinuation !== true) {
     const contextHead = await getContextHead(sessionId);
     const prepared = await getOrPrepareForkContext(
       sessionId,
@@ -1968,6 +1972,15 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
 
   const finalizedMeta = await mutateSessionMeta(sessionId, (session) => {
     let changed = false;
+    if (run.tool === 'codex' && (!session.activeRunId || session.activeRunId === run.id)) {
+      if (manifest.groupContextPolicy && run.state === 'completed') {
+        session.groupCodexHead = run.id;
+        changed = true;
+      } else if (session.groupCodexHead) {
+        delete session.groupCodexHead;
+        changed = true;
+      }
+    }
     if (session.activeRunId === run.id) {
       delete session.activeRunId;
       changed = true;
@@ -2026,6 +2039,7 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
   }
 
   scheduleDetachedRunPostFinalization(sessionId, finalizedRun, manifest, fullNormalizedEvents);
+  groupIdle.afterRun(finalizedMeta.meta, finalizedRun, manifest);
   scheduleQueuedFollowUpDispatch(sessionId);
 
   return { historyChanged, sessionChanged };
@@ -2196,6 +2210,7 @@ async function syncDetachedRun(sessionId, runId) {
 export async function startDetachedRunObservers() {
   await ensureRequestSchema(CONFIG_DIR);
   await requestRuntime.recover({ wait: false });
+  await groupIdle.start().catch(groupIdle.report);
   await recoverWorkKickoffs();
   await recoverExecutionPlans();
   await recoverAutomationHooks({ getRun, getManifest: getRunManifest, observe: observeDetachedRun, updateRun });
@@ -3448,10 +3463,14 @@ export async function updateSessionRuntimePreferences(id, patch = {}, { expected
     return enrichSessionMeta(result.meta);
   }
 
+  if (currentSession?.model !== result.meta.model) void groupIdle.modelChanged(result.meta).catch(groupIdle.report);
   broadcastSessionInvalidation(id);
   return enrichSessionMeta(result.meta);
 }
 
+const groupIdle = createGroupIdle({ configDir:CONFIG_DIR, runDir, getRun, getManifest:getRunManifest,
+  getSession:findSessionMeta, history:loadHistory, busy:id => requestRuntime.active(id).length > 0,
+  compact:prepareIdleCopy });
 const deliveryIssueObserver = createSourceDeliveryIssueObserver();
 async function recordWorkInputAndDeliver(session, record) {
   const routingDecision = syncDecisionText(record);
@@ -3553,6 +3572,7 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
     const execution = await getRun(manifest.id);
     const orderedInitial = ['codex-session-start', 'claude-session-start'].includes(manifest.ruleContextDelivery?.recovery);
     const projection = await projectFeishuContext(record.sessionId, record.options.sourceContext, {
+      lightMainline: groupIdle.enabled(record.options.sourceContext),
       identity: feishuResumeIdentity(execution || {}), requestId: record.requestId,
       initialDelivery: orderedInitial ? manifest.feishuContextDelivery : null,
     });
@@ -3853,6 +3873,7 @@ export async function submitHttpMessage(sessionId, text, images, options = {}, {
     ? buildSessionEntryDeliveries(session, await getHistorySnapshot(sessionId, { metadataOnly: true }), { ...options, sourceDelivery: deliveryPlan, ...runtimeSelection })
     : [];
   const { record, duplicate } = await requestRuntime.accept({ sessionId, requestId: options.requestId, text: text?.trim(), images: savedImages, options, runtimeSelection, initialDeliveries, deliveryPlan, boundConversation: Boolean(session.conversation) });
+  if (!duplicate) groupIdle.cancel(sessionId);
   await observeFeatureAdmission(record);
   await observeKnowledgeAdmission(record).catch(error => console.warn('[knowledge-pilot] admission: ' + error.message));
   await recordWorkInputAndDeliver(session, record);
@@ -4000,6 +4021,7 @@ async function prepareRequestRun(record) {
 }
 
 async function prepareRequestRunOnce(record) {
+  groupIdle.cancel(record.sessionId);
   const preparationTimingsMs = {};
   let stageStarted = performance.now();
   const markPreparedStage = name => {
@@ -4111,6 +4133,12 @@ async function prepareRequestRunOnce(record) {
           ? 'pi-json'
           : effectiveTool === 'antigravity' ? 'antigravity-stream-json' : null);
 
+  const groupPolicy = effectiveTool === 'codex' && effectiveRuntimeFamily === 'codex-json'
+    && !options.internalOperation && groupIdle.enabled(options.sourceContext);
+  const selection = groupPolicy && !options.freshThread && !options.skipSessionContinuation
+    ? await groupIdle.select(session, options.sourceContext, options.model, snapshot, record.acceptedAt).catch(groupIdle.report) : null;
+  if (selection?.threadId) session = { ...session, codexThreadId:selection.threadId };
+  if (selection?.handoff) options.freshThread = true;
   const {
     claudeSessionId: persistedClaudeSessionId,
     codexThreadId: persistedCodexThreadId,
@@ -4126,6 +4154,7 @@ async function prepareRequestRunOnce(record) {
 
   markPreparedStage('runtimeAndHistory');
   const contextProjection = await projectFeishuContext(sessionId, options.sourceContext, {
+    lightMainline: groupIdle.enabled(options.sourceContext),
     identity: freshProviderSession ? null : feishuResumeIdentity({ codexThreadId: persistedCodexThreadId,
       claudeSessionId: persistedClaudeSessionId, antigravityConversationId: persistedAntigravityConversationId }), requestId,
   });
@@ -4180,7 +4209,7 @@ async function prepareRequestRunOnce(record) {
     previousTool,
     effectiveTool,
     snapshot,
-    { ...contextOptions, requestId, developerInstructions, systemPrefix,
+    { ...contextOptions, requestId, developerInstructions, systemPrefix, groupHandoff:selection?.handoff,
       directExecution: role === 'direct' || role === 'review' },
     deliveredSlots,
   );
@@ -4226,6 +4255,8 @@ async function prepareRequestRunOnce(record) {
       prompt: promptPackage.prompt,
       managerTurnContext,
       ruleContextDelivery: ruleProjection.receipt,
+      ...(groupPolicy ? { groupContextPolicy: { mode:selection?.threadId ? 'idle-copy'
+        : selection?.handoff ? 'bounded-continuation' : 'normal', prior:selection?.prior } } : {}),
       feishuContextDelivery: effectiveToolDefinition?.promptMode === 'bare-user' ? null : contextProjection.receipt,
       modelContext: promptPackage.modelContext,
       modelContextSlots: promptPackage.modelContextSlots,
@@ -4650,6 +4681,7 @@ export async function delegateSession(sessionId, payload = {}) {
 }
 
 export async function drainRequestRuntime() {
+  groupIdle.stop();
   deliveryIssueObserver.stop();
   requestRuntime.stop();
   await requestRuntime.idle();

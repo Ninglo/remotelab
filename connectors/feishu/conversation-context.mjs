@@ -214,18 +214,19 @@ function fitCharacterBudget(messages, maxCharacters) {
 
 // Apply the group window before delivery receipts are computed. This also
 // bounds historical frozen Requests without modifying their original archive.
-export function boundFeishuGroupContext(source) {
+export function boundFeishuGroupContext(source, { lightMainline = false } = {}) {
   const context = source?.conversationContext;
   if (!context?.messages || ['p2p', 'private'].includes(source.chatType)) return source;
   const now = parseFeishuMessageTime(source.createTime);
   const topicId = buildFeishuTopicId(source);
+  const light = lightMainline && !topicId && source.conversationKind === 'main';
   const recent = context.messages.map(message => ({ ...message,
     timestamp: parseFeishuMessageTime(message.timestamp || message.time),
   })).filter(message => !now || !message.timestamp || (message.timestamp <= now
     && (topicId || message.timestamp >= now - FEISHU_CONTEXT_MAX_AGE_MS)))
-    .sort((a, b) => a.timestamp - b.timestamp).slice(-FEISHU_CONTEXT_MAX_MESSAGES);
+    .sort((a, b) => a.timestamp - b.timestamp).slice(-(light ? 30 : FEISHU_CONTEXT_MAX_MESSAGES));
   const active = topicId ? recent : keepCurrentActivity(recent, FEISHU_CONTEXT_ACTIVITY_GAP_MS, now);
-  const fitted = fitCharacterBudget(active, FEISHU_CONTEXT_MAX_CHARACTERS);
+  const fitted = fitCharacterBudget(active, light ? 8000 : FEISHU_CONTEXT_MAX_CHARACTERS);
   const { pending, coverage, ...metadata } = context;
   return { ...source, conversationContext: { ...metadata, messages: fitted.messages,
     truncated: context.truncated === true || fitted.truncated || fitted.messages.length < context.messages.length,

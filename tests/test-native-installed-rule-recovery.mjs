@@ -81,6 +81,22 @@ test('installed Codex restores current scoped RemoteLab rules before inference a
   assert.match(last,/MUST_KEEP_FINAL_CAVEAT_791/,stderr.join('\n'));
   assert.ok(last.includes('RemoteLab context restored after native compaction'), 'missing hook body; '+stderr.join('\n'));
   assert.equal(bodies.length,3,'the recovery hook itself adds no model call');
+  const { compactNativeCopy } = await import('../chat/codex-idle-copy.mjs');
+  const forkOptions = { model:'gpt-5.4', disableApps:true, ruleRecoverySessionId:'fixture-session', threadId:first.threadId };
+  const copy = await compactNativeCopy({ command:binary, cwd:home, env, options:forkOptions, signal:AbortSignal.timeout(15000) });
+  assert.notEqual(copy.threadId, first.threadId);
+  assert.equal(bodies.length,4,'only a compaction request, no synthetic user turn');
+  const resumed = Promise.withResolvers();
+  const resume = createCodexDriver({cwd:home, options:{...forkOptions,threadId:copy.threadId},
+    send:message=>reader.stdin.write(JSON.stringify(message)+'\n'), onSettled:resumed.resolve, onError:resumed.reject});
+  const reader=spawn(binary,resume.args,{cwd:home,env,stdio:['pipe','pipe','ignore']});
+  createInterface({input:reader.stdout}).on('line',line=>resume.handle(JSON.parse(line)));
+  try {
+    assert.equal((await resume.start('After idle compaction.')).threadId,copy.threadId);
+    assert.equal((await resumed.promise).status,'completed');
+    assert.match(JSON.stringify(bodies.at(-1).input),/SUMMARY_WITHOUT_REMOTELAB_RULES_4/);
+    assert.match(JSON.stringify(bodies.at(-1).input),/MUST_KEEP_FINAL_CAVEAT_791/);
+  } finally { resume.close();reader.stdin.end();await once(reader,'close'); }
   const delta = await projectRuleContext('fixture-session', [
     {id:'strict_start_check', title:'Personal', content:'MUST_KEEP_FINAL_CAVEAT_791'},
     {id:'project_memory', title:'Project background', content:'PROJECT_BRIEF_COMPLETE_TAIL_914'},

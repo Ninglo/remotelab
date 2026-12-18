@@ -26,7 +26,7 @@ current user message can still proceed. Retries use the frozen source, not a new
 history fetch. Provider permissions, retention, deleted messages and unavailable
 attachments still constrain what can actually be retrieved.
 
-Preparation applies the same group window to historical frozen Requests, then
+By default, preparation applies the same group window to historical frozen Requests, then
 fits the latest messages into a 48,000-character text budget before computing
 receipt-based deduplication. An oversized latest message is an explicitly marked
 excerpt; its original remains in the source snapshot. Group overflow does not
@@ -37,6 +37,47 @@ archives remain for large immutable source snapshots and compatibility with
 previously accepted Requests; they do not create model reading tasks. Existing
 native Session history and accepted Request snapshots are retained. This selection is
 deterministic and adds no model call, background worker or per-group index.
+
+### Optional Feishu group context policy
+
+> Enable idle compaction for the specified Feishu bot on this instance. Verify the
+> group projection, a model change, an interrupted copy and restart recovery in
+> isolation. Preserve historical evidence, personal credentials and other bots.
+
+Enable one route in the core's `CONFIG_DIR/feishu-group-context.json` using
+`{"version":1,"enabled":true,"sourceRouteId":"<bot route>"}`. Omit the file or
+set `enabled` to false to disable it. Reload the core after changes. The source
+snapshot stays intact. For ordinary mainlines, at most 30 recent messages and
+approximately 8,000 characters enter deduplication. The 24-hour and four-hour
+limits still apply. Topics keep the default 100-message and 48,000-character
+budget. Private chat, announcements and linked-project selection are unchanged.
+
+For eligible native Codex group turns, the core schedules a copy 10 minutes
+after completion once usage reaches 70% of the effective window. Mainlines
+also reserve room for switching to Astra (258,400 effective tokens). A model
+preference change rechecks the budget. Predictions use 95% of the catalog
+window when switching to a known model. Active turns use observed capacity.
+Idle requests use spare shared account capacity and can incur model usage.
+Personal and group-specific account policies are excluded. Each source run
+gets at most one attempt, limited to four minutes. No synthetic message or
+external delivery is created.
+
+Only pending timers live in `group-idle-pending/`. Recovery drops work overdue
+by more than a day. The original run directory keeps `idle-copy.json` under
+the same retention as the run. A started receipt with no result after a crash
+is never retried. Native forks follow the provider's thread retention. A new
+input preempts work. Only an already completed copy matching the latest run,
+group and original thread can be selected. The normal turn records its choice
+in `manifest.groupContextPolicy.mode` and updates the resume ID through the
+existing runner. Disabling the policy leaves any already adopted thread intact.
+
+At 90% of the target window without a usable copy, the mainline can start a
+fresh native thread in the same Session with the work summary and up to 12
+recent messages from the last 64 events, omitting tool logs. Earlier evidence
+remains available on demand. Topics and cases without usable handoff evidence
+retain native continuity and can still require foreground compaction. Check
+`tests/test-feishu-group-idle.mjs` and the installed Codex loopback fixture
+`tests/test-native-installed-rule-recovery.mjs` before rollout.
 
 The Session history index retains the last 80 Feishu inputs and delivered content
 sequence numbers. New appends, batches and interrupted-write recovery update the
