@@ -17,7 +17,8 @@ from pathlib import Path
 r = runpy.run_path(sys.argv[1])
 with r['opened'](None, sys.argv[2], r['DIR'], os.getuid()) as fd:
     options = r['receive']()
-    r['collect'](fd, Path(sys.argv[2]), os.getuid(), options['maxBytes'], options.get('claudemukaOnly', False))
+    r['collect'](fd, Path(sys.argv[2]), os.getuid(), options['maxBytes'], options.get('claudemukaOnly', False),
+                 int(sys.argv[3]) if len(sys.argv) == 4 else None)
 `;
 
 async function fixture(t, overrides = {}) {
@@ -29,8 +30,9 @@ async function fixture(t, overrides = {}) {
   await mkdir(join(home, '.codex-sg', 'archived_sessions'), { recursive: true });
   await writeFile(lockFile, '', { mode: 0o640 });
   const loadBindings = async () => ({ employee: { uid: 1200, personId: 'person-owner' }, unbound: { uid: 1201 } });
-  const openSource = (_account, _binding, sourceHome) => spawn('/usr/bin/python3',
-    ['-I', '-B', '-u', '-c', begin, reader, sourceHome], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const openSource = (_account, _binding, sourceHome, archiveLimit) => spawn('/usr/bin/python3',
+    ['-I', '-B', '-u', '-c', begin, reader, sourceHome, ...(archiveLimit ? [String(archiveLimit)] : [])],
+    { stdio: ['pipe', 'pipe', 'ignore'] });
   const options = { account, root, lockFile, loadBindings, openSource, homeFor: () => home, ...overrides };
   return {
     dir, home, root, options, run: opts => syncSgCodexContent({ ...options, ...opts }).then(rows => rows[0]),
@@ -118,6 +120,26 @@ test('reports oversized, corrupt and symlinked rollouts without accepting outsid
   ]);
   assert.equal(row.parsed, 0);
   await assert.rejects(f.snapshot(ids[2]), { code: 'ENOENT' });
+});
+
+test('a larger plain archive budget rechecks cached gaps without relaxing live or compressed limits', async t => {
+  const f = await fixture(t, { maxBytes: 4096 });
+  const body = event('response_item', { type: 'custom_tool_call_output', output: 'x'.repeat(5000) })
+    + message('user', 'archived input') + message('assistant', 'archived reply');
+  await writeFile(f.rollout(ids[0], true), body);
+  await writeFile(f.rollout(ids[1]), body);
+  await writeFile(f.rollout(ids[2], true) + '.zst', execFileSync('/usr/bin/zstd', ['-q', '-c'], { input: body }));
+  await writeFile(f.rollout(ids[3], true), body.repeat(2));
+  assert.equal((await f.run()).gaps.length, 4);
+  const options = { openSource: (...args) => f.options.openSource(...args, 8192) };
+  const dry = await f.run({ ...options, dryRun: true });
+  assert.equal(dry.bytesParsed, Buffer.byteLength(body));
+  assert.deepEqual(dry.gaps.map(g => g.threadId), ids.slice(1, 4));
+  assert.deepEqual(await f.run(options), dry);
+  const snapshot = await f.snapshot(ids[0]);
+  assert.equal(snapshot.complete, true);
+  assert.deepEqual(snapshot.segments.map(s => s.text), ['archived input', 'archived reply']);
+  assert.equal((await f.run(options)).bytesParsed, 0);
 });
 
 test('non-bound and HR accounts never launch the reader and a failed UID is visible as a gap', async t => {
@@ -373,6 +395,38 @@ test('company search requires a signed-in Person or verified source and an inter
   restricted = true;
   assert.equal((await search('depthgap', webOptions)).teamKnowledge, undefined);
   assert.deepEqual(await idsFor(needle, webOptions), []);
+});
+
+test('SG Antigravity keeps cut timestamps by role across append, rebuild and a legacy manifest', async t => {
+  const f = await fixture(t);
+  const file = join(f.home, '.gemini/antigravity/brain', ids[0], '.system_generated/logs/transcript.jsonl');
+  const line = (type, source, content, created_at, extra) =>
+    JSON.stringify({ type, source, content, created_at, truncated_fields: ['content'], ...extra }) + '\n';
+  const user = text => line('USER_INPUT', 'USER_EXPLICIT', text, timestamp);
+  const second = '2026-01-02T00:00:00.000Z';
+  const initial = user('<USER_REQUEST>ok</USER_REQUEST><ADDITIONAL_METADATA><truncated 850 bytes></ADDITIONAL_METADATA>')
+    + line('PLANNER_RESPONSE', 'MODEL', 'internal', timestamp, { tool_calls: [{}] });
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, initial);
+  assert.equal((await f.run()).agyTruncated, 0);
+  await appendFile(file, user('<USER_REQUEST>head<truncated 450 bytes>tail</USER_REQUEST>'));
+  await f.run();
+  await appendFile(file, line('PLANNER_RESPONSE', 'MODEL', 'part', second));
+  await f.run();
+  const id = 'agy:' + ids[0];
+  const snap = await f.snapshot(id);
+  assert.deepEqual(snap.sourceCuts, [{ role: 'user', timestamp }, { role: 'assistant', timestamp: second }]);
+  assert.equal(snap.complete, false);
+  const statePath = join(f.root, 'state.json');
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  delete state.files[file].hasCutDetails;
+  await writeFile(statePath, JSON.stringify(state));
+  assert.equal((await f.run()).parsed, 1);
+  assert.deepEqual(await f.snapshot(id), snap);
+  assert.equal((await f.run()).parsed, 0);
+  await writeFile(file, initial);
+  assert.equal((await f.run()).agyTruncated, 0);
+  assert.equal((await f.snapshot(id)).complete, true);
 });
 
 test('SG Antigravity indexes the visible conversation only, handles updates and keeps grants namespaced', async t => {

@@ -79,9 +79,11 @@ function merge(frame, result, base, account, prior) {
   const title = [...stripHiddenBlocks(candidateTitle)].slice(0, 240).join('') || '未命名会话';
   const cwd = result.metadata.cwd ?? base?.cwd ?? '';
   const latest = [iso(result.metadata.timestamp), base ? prior.latest : ''].sort().at(-1);
+  const sourceCuts = [...(base?.sourceCuts || []), ...result.sourceCuts.map(({ role, timestamp }) =>
+    ({ role, timestamp: iso(timestamp) }))];
   const row = { schema: 1, source: sgThreadSource(frame.threadId), account, threadId: frame.threadId, title, cwd,
     updatedAt: latest || new Date(frame.mtimeMs).toISOString(), archived: frame.archived,
-    complete: result.complete && !result.truncated, ...(result.truncated && { truncated: true }), segments };
+    complete: result.complete && !sourceCuts.length, ...(sourceCuts.length && { truncated: true, sourceCuts }), segments };
   return { row, bytesText, latest, explicitTitle: Boolean(explicitTitle) };
 }
 
@@ -117,7 +119,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         const titleHash = digest(frame.indexTitle);
         let prior = previous.files[frame.path];
         if (prior?.bindingId !== binding.id || prior?.threadId !== frame.threadId || prior?.titleHash !== titleHash
-            || prior?.projectionVersion !== SG_CODEX_PROJECTION_VERSION || prior?.maxBytes !== maxBytes) prior = null;
+            || prior?.projectionVersion !== SG_CODEX_PROJECTION_VERSION || prior?.maxBytes !== frame.readLimit
+            || (prior?.truncated && !prior.hasCutDetails)) prior = null;
         if (prior?.recordHash && prior.stamp === frame.stamp) {
           const info = await lstat(snapshotFile(root, account, frame.threadId), { bigint: true }).catch(() => null);
           if (!info?.isFile() || snapshotStamp(info) !== prior.snapshotStamp) prior = null;
@@ -127,7 +130,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
           ? await storedSnapshot(root, account, frame, prior) : null;
         pending = { frame, prior, base, titleHash, skip };
         await send(skip ? { skip: true } : { prior: base ? {
-          inode: prior.inode, prefixHash: prior.prefixHash, bytesConsumed: prior.bytesConsumed, seenMeta: prior.seenMeta, truncated: prior.truncated,
+          inode: prior.inode, prefixHash: prior.prefixHash, bytesConsumed: prior.bytesConsumed, seenMeta: prior.seenMeta,
         } : null });
       } else if (frame.kind === 'end' && !pending && seenScan && observed === report.threads) {
         ended = true;
@@ -136,7 +139,8 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
         const { frame: source, prior, base, titleHash, skip } = pending;
         pending = null;
         let entry = { size: source.size, mtimeMs: source.mtimeMs, inode: source.inode, stamp: source.stamp,
-          bytesConsumed: 0, threadId: source.threadId, bindingId: binding.id, titleHash, projectionVersion: SG_CODEX_PROJECTION_VERSION, maxBytes };
+          bytesConsumed: 0, threadId: source.threadId, bindingId: binding.id, titleHash,
+          projectionVersion: SG_CODEX_PROJECTION_VERSION, maxBytes: source.readLimit };
         if (frame.kind === 'skipped') {
           if (!skip) throw new Error('INVALID_SOURCE_FRAME');
           entry = prior;
@@ -167,7 +171,7 @@ async function collectAccount({ root, account, binding, previous, dryRun, maxByt
             Object.assign(entry, { bytesConsumed: frame.bytesConsumed, prefixHash: frame.prefixHash,
               resumable: frame.resumable, seenMeta: frame.seenMeta, snapshotStamp: persisted, recordHash,
               bytesText, bytesStored: Buffer.byteLength(serialized), latest, explicitTitle });
-            if (row.truncated) entry.truncated = true;
+            if (row.truncated) Object.assign(entry, { truncated: true, hasCutDetails: true });
             if (!frame.complete) entry.gap = 'pending-partial-line';
             report.parsed++;
           } else if (projection) {

@@ -25,6 +25,8 @@ TRAVERSE = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 MAX_LINE = 32 * 1024 * 1024
 MAX_TEXT = 16 * 1024 * 1024
+MAX_FILE = 512 * 1024 * 1024
+MAX_PLAIN_ARCHIVE = 2 * 1024 * 1024 * 1024
 BLOCK = 256 * 1024
 
 
@@ -321,6 +323,26 @@ def protected_cwd(cwd):
     return any(path == root or path.startswith(root + '/') for root in ('/home/hr', '/data/home/hr'))
 
 
+def agy_cut_role(row):
+    fields = row.get('truncated_fields') or []
+    if not isinstance(fields, list):
+        raise Gap('invalid-message')
+    if 'content' not in fields or row.get('status', 'DONE') != 'DONE' or row.get('tool_calls'):
+        return ''
+    if row.get('type') == 'PLANNER_RESPONSE' and row.get('source') == 'MODEL':
+        return 'assistant'
+    if row.get('type') != 'USER_INPUT' or row.get('source') != 'USER_EXPLICIT':
+        return ''
+    # The writer can shorten just the IDE envelope after a complete request.
+    # Treat a missing closing tag or an ambiguous marker as a real source cut.
+    content = string(row.get('content')).strip()
+    body, end, extra = content.partition('</USER_REQUEST>')
+    if (end and body.startswith('<USER_REQUEST>') and extra.lstrip().startswith('<ADDITIONAL_METADATA>')
+            and '<truncated ' not in body and re.search(r'<truncated \d+ bytes>', extra)):
+        return ''
+    return 'user'
+
+
 def record_lines(source, candidate, prior, limit, compressed):
     offset, digest, append = 0, hashlib.sha256(), False
     if prior and not compressed and prior['inode'] == candidate['inode'] and 0 < prior['bytesConsumed'] < candidate['size']:
@@ -336,7 +358,7 @@ def record_lines(source, candidate, prior, limit, compressed):
     metadata, latest, terminated = {}, '', True
     end = limit if compressed else candidate['size']
     agy = candidate['threadId'].startswith('agy:')
-    truncated = bool(agy and append and prior.get('truncated'))
+    cuts = []
     claude = candidate['threadId'].startswith('claudemuka:')
     native_id = candidate['threadId'].removeprefix('claudemuka:')
     while offset < end:
@@ -371,13 +393,11 @@ def record_lines(source, candidate, prior, limit, compressed):
             if protected_cwd(string(row.get('cwd'))) or re.search(r'/(?:data/)?home/hr(?:/|\b)', string(row.get('content'))):
                 raise Restricted()
             role, text = agy_message(row)
-            fields = row.get('truncated_fields') or []
-            if not isinstance(fields, list):
-                raise Gap('invalid-message')
-            if row.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE') and 'content' in fields:
-                truncated = True
             if role == 'user' and text:
                 seen_meta = True
+            cut = agy_cut_role(row)
+            if cut and (cut == 'user' or seen_meta):
+                cuts.append(dict(role=cut, timestamp=timestamp))
             if not seen_meta:
                 continue
         elif claude:
@@ -419,7 +439,7 @@ def record_lines(source, candidate, prior, limit, compressed):
             segments.append(dict(role=role, timestamp=timestamp, text=text))
     if compressed and offset == end and source.read(1):
         raise Gap('rollout-too-large')
-    return dict(append=append, complete=complete, truncated=truncated, segments=segments, metadata=dict(metadata, timestamp=latest),
+    return dict(append=append, complete=complete, sourceCuts=cuts, segments=segments, metadata=dict(metadata, timestamp=latest),
                 bytesConsumed=offset, prefixHash=digest.hexdigest(), bytesParsed=offset-start,
                 resumable=not compressed and terminated, seenMeta=seen_meta)
 
@@ -442,7 +462,7 @@ def read_candidate(home, uid, candidate, prior, limit):
         return result
 
 
-def collect(home, home_path, uid, limit, claudemuka_only=False):
+def collect(home, home_path, uid, limit, claudemuka_only=False, archive_limit=None):
     candidates, gaps = claude_inventory(home, uid)
     if not claudemuka_only:
         codex, codex_gaps = codex_inventory(home, uid, limit)
@@ -454,13 +474,17 @@ def collect(home, home_path, uid, limit, claudemuka_only=False):
         absolute = str(home_path.joinpath(*candidate['path']))
         if Path(os.path.abspath(absolute)) != Path(absolute) or not Path(absolute).is_relative_to(home_path):
             raise Gap('unsafe-path')
-        emit('candidate', **{**candidate, 'path': absolute})
+        # Only uncompressed Codex archives have a known fixed end and no
+        # decompression risk. Keep the live, compressed and title limits intact.
+        plain_archive = candidate['archived'] and candidate['path'][-1].endswith('.jsonl')
+        read_limit = archive_limit if plain_archive and archive_limit is not None else limit
+        emit('candidate', **{**candidate, 'path': absolute, 'readLimit': read_limit})
         request = receive()
         if request.get('skip') is True:
             emit('skipped')
             continue
         try:
-            result = read_candidate(home, uid, candidate, request.get('prior'), limit)
+            result = read_candidate(home, uid, candidate, request.get('prior'), read_limit)
             emit('record', **result)
         except Restricted:
             emit('restricted')
@@ -483,12 +507,13 @@ def main():
         raise ValueError('source UID required')
     options = receive()
     limit = options['maxBytes']
-    if type(limit) is not int or not 0 < limit <= 512 * 1024 * 1024:
+    if type(limit) is not int or not 0 < limit <= MAX_FILE:
         raise ValueError('invalid read limit')
     # /data/home is searchable by ordinary accounts but cannot be listed.
     with opened(None, '/', TRAVERSE) as root, opened(root, 'data', TRAVERSE) as data:
         with opened(data, 'home', TRAVERSE) as parent, opened(parent, account.pw_name, DIR, uid) as home:
-            collect(home, path, uid, limit, options.get('claudemukaOnly') is True)
+            collect(home, path, uid, limit, options.get('claudemukaOnly') is True,
+                    MAX_PLAIN_ARCHIVE if limit == MAX_FILE else limit)
 
 
 if __name__ == '__main__':
