@@ -635,9 +635,10 @@ To enable plan-led execution for Claude Code, ask the operator to set
 `REMOTELAB_PLANNED_CODEX_EXECUTION=1` on the selected Core, reload the Core
 and check the next new Run's `executionRole`. For ordinary new and resumed
 conversations, Claude Code gets `planner` unless explicitly in direct mode.
-Local Antigravity gets `direct` in both Feishu and Web. The Core rejects new
-delegation from these Antigravity runs, including older planners still running
-during an upgrade. Previously accepted children can still return results.
+Local Antigravity runs directly in its own conversation without an injected
+execution-role restriction in Feishu or Web. The Core still rejects new
+delegation from older Antigravity planners that may still be running during an
+upgrade, while previously accepted children can still return results.
 The separate US transport, maintenance, automations and existing work plans
 are outside this policy. This setting takes precedence over the older Claude
 handoff setting for eligible turns. Unset it and reload to disable the policy.

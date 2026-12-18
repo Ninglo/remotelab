@@ -112,8 +112,8 @@ a task or requiring authentication.
   and `--internal --final-only`, but is separate from visible manual delegation.
 
 An instance can enable [plan-led execution](../feishu-bot-setup.md) for Claude
-Code. With that policy, local Antigravity handles ordinary tasks and follow-ups
-directly. Do not spawn a child for these turns. The Core rejects delegation.
+Code. Local Antigravity is outside that planner policy and handles tasks
+directly without per-turn role injection.
 For Claude plans, the private Codex executor uses High reasoning.
 The planner supplies the chosen steps, targets, evidence and acceptance checks.
 The executor verifies those steps and returns any decision to the planner

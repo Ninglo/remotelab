@@ -100,9 +100,8 @@ async function send(messageId, messageText) {
   assert.doesNotMatch(manifest.prompt, new RegExp(revision));
   const run = JSON.parse(await readFile(join(config, 'chat-runs', receipt.runId, 'status.json')));
   assert.equal(run.tool, 'antigravity');
-  assert.equal(run.executionRole, 'direct');
-  assert.match(manifest.prompt, /Antigravity direct mode/);
-  assert.doesNotMatch(manifest.prompt, /session-spawn|Claude direct mode|internal Codex child/);
+  assert.equal(run.executionRole, undefined);
+  assert.doesNotMatch(manifest.prompt, /Execution role for this request|Antigravity direct mode|Claude direct mode|internal Codex child|\/claude fast/);
   assert.equal(record.codexExecutions, undefined);
   return { record, manifest };
 }
@@ -117,9 +116,14 @@ try {
   const second = await send('second', 'continue');
   assert.equal(second.manifest.options.antigravityConversationId, 'host-thread');
   assert.equal(second.manifest.antigravityBindingRevision, first.manifest.antigravityBindingRevision);
+  const staleRunDir = join(config, 'chat-runs', 'run_stale_agy_planner');
+  await mkdir(staleRunDir, { recursive: true });
+  await writeFile(join(staleRunDir, 'status.json'), JSON.stringify({
+    id: 'run_stale_agy_planner', storageVersion: 2, sessionId, state: 'accepted', tool: 'antigravity', executionRole: 'planner',
+  }));
   const attempt = await fetch(base + '/api/sessions/' + sessionId + '/delegate', {
     method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-    body: JSON.stringify({ sourceRunId: second.record.runId, tool: 'codex', internal: true, task: 'stale handoff' }),
+    body: JSON.stringify({ sourceRunId: 'run_stale_agy_planner', tool: 'codex', internal: true, task: 'stale handoff' }),
   });
   assert.equal(attempt.status, 400);
   assert.match((await attempt.json()).error, /不能派发子会话/);

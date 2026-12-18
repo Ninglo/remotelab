@@ -21,9 +21,11 @@ test('fast is bound to this authenticated Claude request, never an in-flight pla
   }
   checkDelegationRole({executionRole:'planner'});
 });
-test('only Claude plans Codex execution, local Antigravity takes the whole task',()=>{
+test('only Claude plans Codex execution, local Antigravity runs without role injection', async () => {
+  const mod = await import('../chat/planned-execution.mjs');
+  assert.equal('antigravityRoleInstructions' in mod, false);
   assert.equal(executionRole(claude,{}, {},true),'planner');
-  assert.equal(executionRole(agy,{}, {},true),'direct');
+  assert.equal(executionRole(agy,{}, {},true),'');
   for (const tool of [claude,agy]) {
     assert.equal(executionRole(tool,{}, {},false),'');
     assert.equal(executionRole(tool,{delegatedFromSessionId:'x'}, {},true),'');
@@ -34,16 +36,19 @@ test('only Claude plans Codex execution, local Antigravity takes the whole task'
   assert.equal(executionRole({...agy,id:'agy-us',promptMode:'bare-user'},{},{},true),'');
   assert.equal(executionRole(codex,{},{},true),'');
   assert.equal(executionRole(codex,{},{codexExecution:{parentRunId:'x'}},false),'executor');
+  assert.match(roleInstructions.direct,/Claude direct mode/);
   assert.match(roleInstructions.executor,/parent owns all strategy/);
   assert.match(roleInstructions.planner,/--internal --wait/);
   assert.match(roleInstructions.planner,/Do not hand physical/);
+  assert.doesNotMatch(JSON.stringify(roleInstructions),/Antigravity direct mode/);
 });
-test('Antigravity cannot dispatch an executor, including from a pre-upgrade planner', () => {
-  for (const role of [executionRole(agy, {}, {}, true), 'planner']) {
-    const run = { sessionId: 'here', tool: agy.id, executionRole: role };
-    assert.equal(plannedCodexRuntime(run, 'here', { tool: 'codex', internal: true }), null);
-    assert.throws(() => checkDelegationRole(run), /不能派发/);
-  }
+test('Antigravity does not use planned Codex executor routing, and pre-upgrade planners cannot dispatch', () => {
+  const normalRun = { sessionId: 'here', tool: agy.id, executionRole: executionRole(agy, {}, {}, true) };
+  assert.equal(plannedCodexRuntime(normalRun, 'here', { tool: 'codex', internal: true }), null);
+  checkDelegationRole(normalRun);
+  const stalePlanner = { sessionId: 'here', tool: agy.id, executionRole: 'planner' };
+  assert.equal(plannedCodexRuntime(stalePlanner, 'here', { tool: 'codex', internal: true }), null);
+  assert.throws(() => checkDelegationRole(stalePlanner), /不能派发/);
 });
 test('only internal Codex work from a matching Claude planner uses High, even when the parent uses another tier', () => {
   const payload = { tool: 'codex', internal: true, effort: 'medium' };

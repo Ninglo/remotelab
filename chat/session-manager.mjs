@@ -1,5 +1,5 @@
 import { setActiveSessionCheck } from '../lib/session-activity.mjs';
-import { antigravityRoleInstructions, checkDelegationRole, executionRole, plannedCodexRuntime, roleInstructions } from './planned-execution.mjs';
+import { checkDelegationRole, executionRole, plannedCodexRuntime, roleInstructions } from './planned-execution.mjs';
 import { completeCodexExecution } from './codex-execution-return.mjs';
 import { CLAUDE_CODEX_INSTRUCTIONS, CLAUDE_CODEX_WORKFLOW, usesClaudeCodexWorkflow } from './claude-codex-workflow.mjs';
 import { findIdentity, loadAuthDocument } from '../lib/auth-config.mjs';
@@ -4146,10 +4146,10 @@ async function prepareRequestRunOnce(record) {
     sourceContext: options.sourceContext,
   });
   const role = executionRole(effectiveToolDefinition, session, options, PLANNED_CODEX_EXECUTION);
-  // Antigravity receives only its assembled prompt. Include the role even on a resumed, delta-only turn.
-  const promptRole = role && effectiveRuntimeFamily === 'antigravity-stream-json';
+  // Local Antigravity runs directly without per-turn role injection; only a legacy codex-review turn carries review instructions.
+  const promptRole = role === 'review' && effectiveRuntimeFamily === 'antigravity-stream-json';
   const deliveredSlots = promptRole ? [...ruleProjection.slots, createModelContextSlot(
-    'planned_execution', 'Execution role for this request', antigravityRoleInstructions[role])] : ruleProjection.slots;
+    'planned_execution', 'Execution role for this request', roleInstructions.review)] : ruleProjection.slots;
   const managerTurnContext = renderModelContextSlots(deliveredSlots);
   markPreparedStage('ruleProjection');
   const autoQuick = options.autoRoutingReceipt?.decision?.tier === 'quick'
