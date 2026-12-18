@@ -101,3 +101,24 @@ Verify with an isolated ledger. A request below the token budget can start after
 the former message limit. At the budget, new requests are rejected until the next
 local day in the configured time zone. Existing usage, site limits and in-flight
 runs are unchanged. See the [Feishu quota display](feishu-web-topics.md).
+
+### Private alerts for rejected Claude requests
+
+Ask the operator to notify one verified Feishu recipient when a request is
+blocked by an exhausted personal budget. The existing admission check sends
+one direct message per person, quota day, limit type and limit value. Raising
+the cap allows a new alert if the higher cap blocks another request. Viewing
+a balance or completing a run does not send anything. This needs no schedule
+or model call. Background work, site limits and zero-access rules are excluded.
+
+To opt in, set `personalDenialNotice` in the instance's private quota file.
+Its `personId`, `identityId` and `profile` must refer to the same verified
+Feishu recipient and Bot realm. Confirm the Bot can send and read back a
+direct message. Remove the field to stop alerts. The recipient receives the
+person's name, date, usage and limit. This setting grants no access or quota.
+
+The gate records the attempt before sending. Under `usage-quota/notices/`
+each person and recipient pair retains only its latest quota day. Check
+`sending` or `unconfirmed` receipts against the Bot history before manual
+recovery. A delivery failure preserves the rejection and never causes a
+second automatic send for that threshold.

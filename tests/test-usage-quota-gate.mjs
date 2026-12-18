@@ -431,6 +431,103 @@ try {
     await ledger(root, [usage('run-x', 8000000)]);
     await rejectQuota(root, /全站额度/);
   });
+  const target = { personId: 'person_owner', identityId: 'identity_owner', profile: 'bot-test' };
+  const noticeConfig = { ...defaults, personalDenialNotice: target };
+  function fakeDelivery({ unavailable = false, wrongOwner = false } = {}) {
+    const calls = [];
+    const noticeIO = {
+      auth: async () => ({ people: [{ id: personId, name: 'Alice' }, { id: otherPerson, name: 'Bob' },
+        { id: wrongOwner ? 'person_unrelated' : target.personId, identities: [
+          { id: target.identityId, kind: 'feishu', realm: target.profile, subjectId: 'ou_receiver' },
+        ] }] }),
+      invoke: async (_, argv) => {
+        calls.push(argv);
+        if (unavailable) throw Error('no receipt');
+        const message = { message_id: 'om_received', msg_type: 'text' };
+        const response = argv.includes('+messages-send') ? message : { messages: [message] };
+        return { stdout: JSON.stringify({ ok: true, ...response }) };
+      },
+    };
+    return { calls, noticeIO };
+  }
+  const deny = (root, noticeIO, owner = personId, at = now) => assert.rejects(
+    enforceUsageQuota({ tool, personId: owner }, { root, now: at, noticeIO }),
+    { code: 'USAGE_QUOTA_EXCEEDED', statusCode: 429 });
+  await run('only a real personal denial sends a private message, once across concurrent attempts', async () => {
+    const root = await fixture(noticeConfig);
+    const { calls, noticeIO } = fakeDelivery();
+    await record('a', personId, root);
+    await record('b', otherPerson, root);
+    await ledger(root, [usage('a', 399999)]);
+    await enforceUsageQuota({ tool, personId }, { root, now, noticeIO });
+    await ledger(root, [usage('a', 400000), usage('b', 400003)]);
+    await enforceUsageQuota({ tool, personId, operationGroup: 'background' }, { root, now, noticeIO });
+    await enforceUsageQuota({ tool: 'codex', personId }, { root, now, noticeIO });
+    assert.equal((await getPersonalUsageQuota(personId, [tool], { root, now })).tokens.remaining, 0);
+    assert.equal(calls.length, 0);
+    await Promise.all(Array.from({ length: 6 }, () => deny(root, noticeIO)));
+    await deny(root, noticeIO);
+    assert.equal(calls.length, 2);
+    const [send, read] = calls;
+    const val = key => send[send.indexOf(key) + 1];
+    assert.equal(val('--profile'), target.profile);
+    assert.equal(val('--as'), 'bot');
+    assert.equal(val('--user-id'), 'ou_receiver');
+    assert.ok(!send.includes('--chat-id') && read.includes('+messages-mget'));
+    assert.match(val('--text'), /Alice.*拦截。\n2026-12-08 已用 400,000，上限 400,000 Token/);
+    await deny(root, noticeIO, otherPerson);
+    assert.equal(calls.length, 4);
+    assert.ok(calls[2].some(x => x.includes('Bob')));
+    await writeConfig(root, { ...noticeConfig, overrides: { [personId]: { perPersonDailyTokens: 500000 } } });
+    await enforceUsageQuota({ tool, personId }, { root, now, noticeIO });
+    await ledger(root, [usage('a', 500001)]);
+    await deny(root, noticeIO);
+    assert.equal(calls.length, 6);
+    assert.ok(calls[4].some(x => x.includes('500,001，上限 500,000')));
+  });
+  await run('the gate uses the same Shanghai day for metering and private notice deduplication', async () => {
+    const root = await fixture(noticeConfig);
+    const { calls, noticeIO } = fakeDelivery();
+    await record('night', personId, root, earlyNow);
+    await ledger(root, [usage('night', 410000, { ts: earlyNow.toISOString() })], previousFileDay);
+    await deny(root, noticeIO, personId, new Date(+earlyNow + 1000));
+    await deny(root, noticeIO);
+    assert.equal(calls.length, 2);
+    const tomorrow = new Date('2026-12-08T16:10:00Z');
+    await record('next', personId, root, tomorrow);
+    await ledger(root, [usage('next', 410000, { ts: tomorrow.toISOString() })]);
+    await deny(root, noticeIO, personId, new Date(+tomorrow + 1000));
+    assert.equal(calls.length, 4);
+    assert.ok(calls[2].some(x => x.includes('2026-12-09')));
+  });
+  await run('message override triggers a notice while site-only denial and zero access do not', async () => {
+    const root = await fixture({ ...noticeConfig, overrides: { [personId]: { perPersonDailyMessages: 1 },
+      [otherPerson]: { perPersonDailyTokens: 0 } } });
+    const { calls, noticeIO } = fakeDelivery();
+    await ledger(root, [usage('unowned', 8000000)]);
+    await deny(root, noticeIO);
+    await deny(root, noticeIO, otherPerson);
+    assert.equal(calls.length, 0);
+    await record('message', personId, root);
+    await ledger(root, [usage('message', 1)]);
+    await deny(root, noticeIO);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].some(x => x.includes('上限 1 条消息')));
+  });
+  await run('a mismatched recipient or unconfirmed send cannot bypass the limit or duplicate a DM', async () => {
+    const root = await fixture(noticeConfig);
+    await record('a', personId, root);
+    await ledger(root, [usage('a', 400000)]);
+    const mismatch = fakeDelivery({ wrongOwner: true });
+    await deny(root, mismatch.noticeIO);
+    assert.equal(mismatch.calls.length, 0);
+    const failed = fakeDelivery({ unavailable: true });
+    await deny(root, failed.noticeIO);
+    assert.equal(failed.calls.length, 1);
+    const retry = fakeDelivery();
+    await deny(root, retry.noticeIO);
+    assert.equal(retry.calls.length, 0);
+  });
   console.log(`usage-quota-gate: ${cases} cases passed`);
 } finally {
   mock.timers.reset();

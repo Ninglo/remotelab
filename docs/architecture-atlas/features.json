@@ -520,6 +520,9 @@
           "example": "在已绑定的 Codex 账号选择小组，勾选成员并确认；继续使用现有公用池的人不用改设置。",
           "sources": [
             "docs/model-source-sharing.md",
+            "lib/usage-quota-gate.mjs",
+            "lib/usage-quota-notice.mjs",
+            "tests/test-usage-quota-gate.mjs",
             "lib/model-source-scope.mjs",
             "lib/tools.mjs",
             "chat/router-control-routes.mjs",
