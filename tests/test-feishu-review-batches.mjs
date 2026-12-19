@@ -54,6 +54,18 @@ try {
   await save('current', { key });
   await save(key+'.plan', plan);
   const render = async () => buildReviewCard(await readReview(root,key)).body.elements;
+  const [brief, details] = await render();
+  assert.equal(brief.text.content, plan.summary);
+  assert.equal(details.tag, 'collapsible_panel');
+  assert.equal(details.expanded, false);
+  assert.equal(details.elements.length, plan.items.length);
+  for (const [index, item] of plan.items.entries()) {
+    const entry = details.elements[index];
+    assert.equal(entry.text.tag, 'plain_text');
+    for (const key of ['title', 'fact', 'change', 'scope', 'check']) assert(entry.text.content.includes(item[key]));
+  }
+  assert.match(details.elements[1].text.content, /需先完成第 1 项/);
+  assert.equal(buildReviewCard({ plan:{...plan,items:[]}, decisions:[], outcomes:{} }).body.elements.length, 2);
   const all = event({value:(await render()).at(-1).behaviors[0].value});
   assert.equal(feishuChoiceNamespace(all), 'review-batch');
   assert.equal(feishuChoiceNamespace(pick(['1'])), 'review-batch');
@@ -86,7 +98,8 @@ try {
   assert.doesNotMatch(submissions[1].text,/action3/);
   assert.equal((await render()).filter(el=>el.tag==='form').length,0);
   await save(key+'.outcomes',{'1':{status:'verified',evidence:'pass'}});
-  assert.match((await render())[1].rows[0].item,/已验证/);
+  assert.match((await render())[1].elements[0].text.content,/已验证/);
+  assert.match((await render())[1].header.title.content,/已验证/);
   assert.equal((await readRecord(join(root,key+'.decisions.json'))).length,2);
   await save('current',{key:'f'.repeat(32)});
   assert.equal((await accept(rest)).toast.type,'error');

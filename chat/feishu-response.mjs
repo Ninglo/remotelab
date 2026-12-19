@@ -22,6 +22,43 @@ const hasAnswerDelivery = input => input.deliveries?.some(isFinalAnswerDelivery)
 const hasUnassignedFinal = input => input.streamedFinalReplyIds?.some(
   id => !input.responseDecisionMessageIds?.includes(id));
 
+// The runtime's pending list includes both the root and steers. Read just
+// their current records: a reply or handoff can precede the next runtime tick.
+export async function feishuFollowUpPrompt(record, runId, pending, store = requests) {
+  const source = input => input.deliveryPlan || input.options?.sourceDelivery;
+  const origin = source(record);
+  const policy = record.options?.sourceContext?.feishuProactivity;
+  const current = '本条已接受的飞书输入 Request ID：' + record.requestId;
+  const userInput = input => {
+    const context = input.options?.sourceContext;
+    return hasFeishuInputReplyContract(input) && context?.connector === 'feishu'
+      && context.sender?.senderType === 'user' && !input.options.nativeQuestionId
+      && !input.options.internalOperation && !input.options.workReference && !input.options.deliveryOnly;
+  };
+  if (!userInput(record) || policy?.direct === false || !runId || origin?.connector !== 'feishu') return current;
+  const candidates = pending.filter(r => r.sessionId === record.sessionId && r.key !== record.key
+    && (r.nativeDispatchRunId || r.runId) === runId);
+  const rows = await Promise.all(candidates.map(r => store.get(r.key)));
+  const reserved = new Set(rows.find(r => r?.runId === runId)?.mainlineReplyPlans?.flatMap(p => p.requestIds));
+  const ids = new Set();
+  for (const input of rows) {
+    if (!input || input.sessionId !== record.sessionId || (input.nativeDispatchRunId || input.runId) !== runId
+        || !userInput(input) || (input.nativeDispatchRunId && !input.nativeReceipt?.accepted)
+        || input.releasedAt || input.result || input.mainlineReply || input.routingHandoff
+        || reserved.has(input.requestId) || hasAnswerDelivery(input) || hasUnassignedFinal(input)) continue;
+    const pilot = input.options.sourceContext.feishuProactivity;
+    if (pilot?.epoch !== policy?.epoch || pilot?.direct !== policy?.direct
+        || !sameGroup(origin, source(input)) || !sameConversation(origin, source(input))) continue;
+    ids.add(input.requestId);
+  }
+  ids.delete(record.requestId);
+  return [
+    current,
+    ...(ids.size ? ['本轮同一对话中还没有答复或移交记录的输入（按接收顺序）：' + JSON.stringify([...ids])] : []),
+    '逐条核对本条和先前的追问。相关补充接着原任务做，合并回答时在最终 feishu-response 的 requestIds 里列出这次实际回答的全部 ID，包括本条。独立问题分开答复，已移交或已答的不重复处理。沿用原回复位置和参与规则，不为登记另发消息。',
+  ].join('\n');
+}
+
 async function commitInputReply(input, reply, store = requests) {
   return store.mutate(input.key, current => {
     if (current.mainlineReply) {

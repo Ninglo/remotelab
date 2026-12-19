@@ -59,7 +59,7 @@ export function createRequestRuntime({ store, prepare, observe, reconcile, forwa
     if (waitForTicks) await Promise.all(ticks);
   };
   return {
-    active, refresh, tick,
+    active, pending, refresh, tick,
     async removeQueued(sessionId, requestId) {
       await load();
       // Compete only at the durable state transition, never behind preparation

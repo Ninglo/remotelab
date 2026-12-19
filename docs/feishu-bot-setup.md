@@ -77,7 +77,7 @@ Prefer one Feishu-console visit that covers app creation, permissions, event sub
 - Start with same-tenant private chat; do not start with cross-tenant distribution.
 - If the console warns `No connection detected`, let the AI bring the connector online first, then return and save persistent connection mode again.
 - If outbound later fails with Feishu error `99991672`, enable the exact IM send permission named in the error message.
-- Reply images must be no larger than 10 MB; other reply files must be no larger than 30 MB. Larger images are sent as ordinary files when they fit the 30 MB file limit.
+- Reply images must be no larger than 10 MB; other reply files must be no larger than 30 MB. Larger images are sent as ordinary files when they fit the 30 MB file limit. A file over 30 MB fails once, whether detected from metadata, the download stream or the final buffer. Temporary network failures during preparation still retry.
 - If you want the bot to add a quick “I’m looking” reaction before the real reply lands, also enable `发送、删除消息表情回复 (im:message.reactions:write_only)`.
 
 ## AI execution contract
@@ -1067,6 +1067,8 @@ reaction and coverage together. It does not require a later bookkeeping tool cal
 An unrelated, transferred or already answered input cannot be claimed. Omitting an
 input never means it was answered. Existing topics and already chosen destinations
 remain authoritative; reactions and deliberate silence do not choose a location.
+When a user adds a message during a run, the model sees the IDs of earlier accepted inputs still awaiting a reply in the same conversation. Already answered, handed-off and reference-only messages are excluded. The list is a reminder and cannot claim or resend a reply.
+
 Old `feishu-reply` and `feishu-reaction` prefixes are parsed by compatibility
 adapters, without replaying historical deliveries or changing group activation.
 

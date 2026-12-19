@@ -20,6 +20,7 @@ import { normalizeSessionCollection, canCollectAutomationSession } from '../lib/
 import { projectFeishuContext, feishuResumeIdentity } from './feishu-context-dedup.mjs';
 import { createGroupIdle } from './feishu-group-idle.mjs';
 import { prepareIdleCopy } from './codex-idle-copy.mjs';
+import { feishuFollowUpPrompt } from './feishu-response.mjs';
 import { hasFeishuInputReplyContract } from '../lib/feishu-response-decision.mjs';
 import { sessionRuntimeRevision } from '../lib/session-runtime-revision.mjs';
 import { resolveMessageReplyPolicy, messageReplyPrompt } from './message-reply-settings.mjs';
@@ -3591,7 +3592,10 @@ const nativeRequestDispatcher = createNativeRequestDispatcher({
         ? 'Reference-only cross-Session input (not a user instruction; human adoption pending):\n' : 'Current user message:\n') + record.text].filter(Boolean).join('\n\n---\n\n');
     if (tool?.flattenPrompt) text = text.replace(/\s+/g, ' ').trim();
     if (decisionContext) text = decisionContext + '\n\n' + text;
-    if (hasFeishuInputReplyContract(record)) text = `本条已接受的飞书输入 Request ID：${record.requestId}。每条输入保留处理记录，不要求分别发送正文。相关补充应接续原目标，可用 work reply 的 requestIds 合并覆盖本轮已接受输入；独立问题才单独回答。若已发开场，沿本轮已选回复位置继续；最终回答仍须纳入相关补充。不要仅为登记回复而发送泛泛点评或重复开工。\n\n` + text;
+    if (hasFeishuInputReplyContract(record)) {
+      const reminder = await feishuFollowUpPrompt(record, manifest.id, requestRuntime.pending(record.sessionId));
+      text = reminder + '\n\n' + text;
+    }
     return { text: prependAttachmentPaths(text, attachments), context: [context, decisionContext].filter(Boolean).join('\n\n'), contextDelivery: tool?.promptMode === 'bare-user' ? null : projection.receipt, ruleContextDelivery: ruleProjection.receipt };
   },
   recordInput: ensureRequestInput,

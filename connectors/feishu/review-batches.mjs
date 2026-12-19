@@ -54,17 +54,30 @@ export function buildReviewCard(review, { preparing = false } = {}) {
   const label = preparing ? '正在关联分析话题' : pending.length ? pending.length + ' 项待批准'
     : plan.items.length ? '进展' : '无待批准事项';
   const elements = [{ tag: 'div', text: plain(plan.summary) }];
-  if (plan.items.length) elements.push({
-    tag: 'table', page_size: Math.min(10, plan.items.length), row_height: 'auto', row_max_height: '500px',
-    header_style: { bold: true, background_style: 'grey' },
-    columns: [['item', '问题与现状', '37%'], ['change', '建议与验收', '63%']].map(([name, display_name, width]) =>
-      ({ name, display_name, width, data_type: 'text', vertical_align: 'top' })),
-    rows: plan.items.map(i => ({
-      item: i.id + '. ' + i.title + '\n' + i.fact + '\n' + stateOf(review, i.id),
-      change: i.change + '\n' + i.scope + (i.requires?.length ? ' · 依赖 ' + i.requires.join('、') : '')
-        + '\n验收时' + i.check + (review.outcomes[i.id] ? '\n' + review.outcomes[i.id].evidence : ''),
-    })),
-  });
+  if (plan.items.length) {
+    const counts = new Map();
+    for (const item of plan.items) {
+      const state = stateOf(review, item.id);
+      counts.set(state, (counts.get(state) || 0) + 1);
+    }
+    // Feishu does not allow a table in a panel. Keep each proposal, including
+    // its full approval scope, together in plain text above the controls.
+    const progress = [...counts].map(([state, count]) => count + ' 项' + state).join('，');
+    elements.push({
+      tag: 'collapsible_panel', expanded: false,
+      header: { title: plain('查看修改范围和进展 · ' + progress) },
+      elements: plan.items.map(i => {
+        const lines = [
+          i.id + '. ' + i.title + ' · ' + stateOf(review, i.id),
+          i.fact, i.change, i.scope,
+          i.requires?.length ? '需先完成第 ' + i.requires.join('、') + ' 项' : '',
+          '验收时' + i.check,
+          review.outcomes[i.id]?.evidence,
+        ];
+        return { tag: 'div', text: plain(lines.filter(Boolean).join('\n')) };
+      }),
+    });
+  }
   if (!preparing) {
     const url = 'https://applink.feishu.cn/client/thread/open?open_chat_id=' + plan.chatId + '&open_thread_id=' + plan.threadId;
     elements.push({ tag: 'button', text: plain('进入分析话题'), width: 'fill', type: pending.length ? 'default' : 'primary_filled',

@@ -87,6 +87,8 @@ try {
   await manager.submitHttpMessage(session.id, '补充链接，请一起考虑。', [], opts('response-link'));
   const extra = await until(async () => { const r = await requests.byRequest(session.id, 'response-link'); return r?.nativeReceipt?.accepted && r; });
   assert.equal(extra.nativeDispatchRunId, root.run.id);
+  assert.match(extra.nativeInput.text, /\["response-root"\]/);
+  assert.match(extra.nativeInput.text, /requestIds/);
   await writeFile(join(home, `${root.run.id}.release`), 'release');
   const result = await until(async () => { const r = await requests.byRunId(root.run.id); return r?.result && r; });
   const extraResult = await until(async () => { const r = await requests.byRequest(session.id, 'response-link'); return r?.result && r; });

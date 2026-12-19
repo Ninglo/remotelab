@@ -7,7 +7,7 @@ const home = await mkdtemp(join(tmpdir(), 'remotelab-feishu-response-'));
 setIsolatedTestHome(home);
 try {
   const { requests } = await import('../chat/requests.mjs');
-  const { publishFeishuResponse, recoverPilotReplies, pilotInputResult } = await import('../chat/feishu-response.mjs');
+  const { publishFeishuResponse, recoverPilotReplies, pilotInputResult, feishuFollowUpPrompt } = await import('../chat/feishu-response.mjs');
   const { publishNativeFeishuResponses } = await import('../chat/feishu-response-publication.mjs');
   const { publishLiveAssistantReplies } = await import('../chat/native-final-publication.mjs');
   const { buildReplyDeliveries } = await import('../lib/reply-deliveries.mjs');
@@ -24,6 +24,29 @@ try {
     return root ? requests.mutate(record.key, value => ({ ...value,
       nativeDispatchRunId: root.runId, nativeReceipt: { accepted: true } })) : record;
   };
+  // Reminders are scoped snapshots, never claims. Simulate a reply committed
+  // after dispatch and an input that still lacks its native acknowledgement.
+  {
+    const human = { ...options, sourceContext: { ...options.sourceContext, sender: { senderType: 'user' } } };
+    const item = (key, extra = {}) => ({ key, requestId: key, sessionId: 's', options: human,
+      deliveryPlan: plan, nativeDispatchRunId: 'run', nativeReceipt: { accepted: true }, ...extra });
+    const input = item('follow-now', { nativeDispatchRunId: null });
+    const open = item('follow-open');
+    const root = item('root', { runId: 'run', nativeDispatchRunId: null, mainlineReplyPlans: [{ requestIds: ['reserved'] }] });
+    const candidates = [root, open, open, item('other-run', {nativeDispatchRunId:'run2'}),
+      item('awaiting-ack', {nativeReceipt:null}), item('other-topic', {deliveryPlan:{...plan,target:{...plan.target,conversationKind:'thread',threadId:'t'}}}),
+      item('foreign', {deliveryPlan:{...plan,sourceRouteId:'different'}}), item('question', {options:{...human,nativeQuestionId:'q'}}),
+      item('ref', {options:{...human,workReference:true}}), item('done'), item('routed', {routingHandoff:{state:'submitted'}}),
+      item('reserved'), item('released', {releasedAt:'yesterday'}), input];
+    const store = { get: async key => key === 'done' ? item(key, {mainlineReply:{}}) : candidates.find(row=>row.key===key) };
+    const prompt = await feishuFollowUpPrompt(input, 'run', candidates, store);
+    assert.match(prompt, /follow-now/);
+    assert.match(prompt, /\["root","follow-open"\]/);
+    assert.doesNotMatch(prompt, /other-run|awaiting-ack|other-topic|foreign|question|ref"|done|routed|reserved|released/);
+    assert.equal(open.mainlineReply, undefined);
+    assert.doesNotMatch(await feishuFollowUpPrompt(item('listen', { options:{...human,sourceContext:{
+      ...human.sourceContext,feishuProactivity:{direct:false}}} }), 'run', candidates, store), /follow-open/);
+  }
   const envelope = (fields, text = '') => `<private>feishu-response:${JSON.stringify(fields)}</private>${text}`;
   const final = (id, content) => ({ type: 'message', role: 'assistant', phase: 'final', providerMessageId: id, seq: 10, content });
   const publish = (root, events) => publishNativeFeishuResponses(root, events,

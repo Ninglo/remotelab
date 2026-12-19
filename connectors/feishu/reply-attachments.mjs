@@ -72,11 +72,18 @@ async function fetchRemoteLabAttachmentResponse(runtime, attachment, ensureAuthC
   return response;
 }
 
+// The same bytes cannot pass on another attempt. Keep transient preparation
+// failures retryable and let the outbox isolate only this attachment.
+function fileLimitError(name, maxBytes) {
+  return Object.assign(new Error(`${name} exceeds Feishu's ${maxBytes / (1024 * 1024)} MB file limit`),
+    { definiteFailure: true });
+}
+
 async function readResponseBufferWithLimit(response, maxBytes) {
   const declaredSize = Number.parseInt(response.headers.get('content-length') || '', 10);
   if (Number.isInteger(declaredSize) && declaredSize > maxBytes) {
     await response.body?.cancel?.().catch(() => {});
-    throw new Error(`Attachment exceeds Feishu's ${Math.floor(maxBytes / (1024 * 1024))} MB file limit`);
+    throw fileLimitError('Attachment', maxBytes);
   }
 
   const chunks = [];
@@ -86,7 +93,7 @@ async function readResponseBufferWithLimit(response, maxBytes) {
     sizeBytes += buffer.length;
     if (sizeBytes > maxBytes) {
       await response.body?.cancel?.().catch(() => {});
-      throw new Error(`Attachment exceeds Feishu's ${Math.floor(maxBytes / (1024 * 1024))} MB file limit`);
+      throw fileLimitError('Attachment', maxBytes);
     }
     chunks.push(buffer);
   }
@@ -125,7 +132,7 @@ export async function loadRemoteLabReplyAttachment(runtime, attachment, {
   } else {
     const statedSize = Number.parseInt(String(attachment?.sizeBytes || ''), 10);
     if (Number.isInteger(statedSize) && statedSize > MAX_FEISHU_OUTBOUND_FILE_BYTES) {
-      throw new Error(`${resolveFeishuAttachmentFilename(attachment)} exceeds Feishu's 30 MB file limit`);
+      throw fileLimitError(resolveFeishuAttachmentFilename(attachment), MAX_FEISHU_OUTBOUND_FILE_BYTES);
     }
     const timeout = Math.min(30_000, Math.max(1, Math.floor(Number(runtime.config?.apiTimeoutMs) || 30_000)));
     const response = await fetchRemoteLabAttachmentResponse(runtime, attachment, ensureAuthCookie, AbortSignal.timeout(timeout));
@@ -135,7 +142,7 @@ export async function loadRemoteLabReplyAttachment(runtime, attachment, {
     throw new Error(`${resolveFeishuAttachmentFilename(attachment)} is empty`);
   }
   if (buffer.length > MAX_FEISHU_OUTBOUND_FILE_BYTES) {
-    throw new Error(`${resolveFeishuAttachmentFilename(attachment)} exceeds Feishu's 30 MB file limit`);
+    throw fileLimitError(resolveFeishuAttachmentFilename(attachment), MAX_FEISHU_OUTBOUND_FILE_BYTES);
   }
   return {
     buffer,

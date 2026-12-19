@@ -8,7 +8,8 @@ const home = await mkdtemp(join(tmpdir(), 'remotelab-feishu-delivery-errors-'));
 setIsolatedTestHome(home);
 const outbox = await import('../chat/source-deliveries.mjs');
 const { processSourceDeliveryOnce } = await import('../scripts/feishu-connector.mjs');
-const { sendFeishuAttachment } = await import('../connectors/feishu/reply-attachments.mjs');
+const { classifyFeishuDeliveryError } = await import('../connectors/feishu/delivery-errors.mjs');
+const { sendFeishuAttachment, loadRemoteLabReplyAttachment, MAX_FEISHU_OUTBOUND_FILE_BYTES: limit } = await import('../connectors/feishu/reply-attachments.mjs');
 const apiError = (status, data) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
 const requestRemoteLab = async (path, { body = {} } = {}) => {
   if (path.endsWith('/claim')) return { response: { ok: true }, json: { claim: await outbox.claimSourceDelivery(body) } };
@@ -51,6 +52,34 @@ try {
     assert.equal(sends, expected !== 'pending' ? 3 : 1, 'failed and uncertain originals are isolated; a notice and later reply proceed');
     if (expected !== 'pending') assert.deepEqual(messageTypes, ['text', 'post'], 'failure notice uses simple text independently of rich post formatting');
   }
+
+  // Local rejections never enter the remote upload or replay an earlier text part.
+  const oversizePlan = { connector: 'feishu', sourceRouteId: 'oversize', target: { chatId: 'files', messageId: 'origin' } };
+  const fileRuntime = { config: { sourceRouteId: 'oversize', storageDir: join(home, 'oversize'), chatBaseUrl: 'http://localhost' } };
+  const oversize = { originalName: 'report.pdf', assetId: 'a', sizeBytes: limit + 1 };
+  const job = await outbox.enqueueSourceDelivery({ sessionId: 'size', responseId: 'file',
+    attachments: [oversize], sourceDelivery: oversizePlan });
+  await assert.rejects(processSourceDeliveryOnce(fileRuntime, { requestRemoteLab, sendFeishuAttachment }), /30 MB/);
+  const rejected = await outbox.getSourceDelivery(job.id);
+  assert.equal(rejected.state, 'delivery_failed');
+  assert.equal(rejected.attempts, 1);
+  const buffer = Buffer.alloc(limit);
+  assert.equal((await loadRemoteLabReplyAttachment(fileRuntime, { buffer })).buffer.length, limit);
+  const permanent = err => {
+    const classified = classifyFeishuDeliveryError(err);
+    return err.deliveryPhase === 'prepare' && classified.definiteFailure && !classified.safeToRetry && /30 MB/.test(classified.error);
+  };
+  await assert.rejects(sendFeishuAttachment(fileRuntime, {}, { buffer: Buffer.alloc(limit + 1) }), permanent);
+  const realFetch = globalThis.fetch;
+  try {
+    for (const response of [
+      new Response('small', { headers: { 'content-length': String(limit + 1) } }),
+      new Response(new ReadableStream({ start(controller) { controller.enqueue(buffer); controller.enqueue(Buffer.alloc(1)); controller.close(); } })),
+    ]) {
+      globalThis.fetch = async () => response;
+      await assert.rejects(sendFeishuAttachment(fileRuntime, {}, { assetId: 'a' }, '', { ensureAuthCookie: async () => 'mock' }), permanent);
+    }
+  } finally { globalThis.fetch = realFetch; }
 
   // Upload failure is before the message send; no user-visible send is ambiguous.
   const plan = { connector: 'feishu', sourceRouteId: 'upload-failure', target: { chatId: 'upload-chat', messageId: 'anchor', threadId: 'topic' } };

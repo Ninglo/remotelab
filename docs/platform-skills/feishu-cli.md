@@ -272,7 +272,10 @@ Use `reviewKey` on the complete plan, including owner, resolved thread and root
 message, sessionId, version and expiresAt. Save the immutable
 `<key>.plan.json`, activate that key with `current.json` and render with
 `buildReviewCard` only after verifying the original message and Session binding.
-The active key is scoped to this producer. A replacement invalidates older
+The card leads with the plain-language summary. Expand the panel above the
+approval controls for each action, its scope, dependencies, verification and
+outcome. The header shows progress even when collapsed. The thread retains the
+analysis and discussion. The active key is scoped to this producer. A replacement invalidates older
 controls. Only the connector writes `<key>.decisions.json`. Each request has
 a stable ID across provider retries. Overlapping selections are rejected and
 prerequisites must be included or previously verified. The producer records
