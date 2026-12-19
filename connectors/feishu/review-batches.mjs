@@ -35,10 +35,26 @@ export function reviewAction(raw) {
 
 export async function readReview(root, key) {
   if (typeof key !== 'string' || !revision.test(key)) throw Error('Invalid review revision');
-  const [plan, decisions, outcomes] = await Promise.all(['plan', 'decisions', 'outcomes'].map(field =>
+  const [plan, decisions, outcomes, display] = await Promise.all(['plan', 'decisions', 'outcomes', 'display'].map(field =>
     readRecord(join(root, key + '.' + field + '.json'))));
   if (!plan || reviewKey(plan) !== key) throw Error('Missing or inconsistent review plan');
-  return { key, plan, decisions: decisions ?? [], outcomes: outcomes ?? {} };
+  // A presentation edit may only narrow a revision's selectable set. It can
+  // neither replace a proposal nor create a decision or verification receipt.
+  if (display != null) {
+    const ids = display.handledIds;
+    if (display.key !== key || typeof display.summary !== 'string' || !display.summary.trim()
+        || display.summary.length > 240 || !Array.isArray(ids) || new Set(ids).size !== ids.length
+        || ids.some(id => !plan.items.some(item => item.id === id))
+        || plan.items.some(item => !ids.includes(item.id) && item.requires?.some(dep => ids.includes(dep)))) {
+      throw Error('Invalid review presentation');
+    }
+  }
+  return { key, plan, decisions: decisions ?? [], outcomes: outcomes ?? {}, ...(display ? { display } : {}) };
+}
+
+function visibleItems({ plan, decisions, display }) {
+  return display ? plan.items.filter(item => !display.handledIds.includes(item.id)
+    || decisions.some(d => d.ids.includes(item.id))) : plan.items;
 }
 
 function stateOf(review, id) {
@@ -50,13 +66,14 @@ function stateOf(review, id) {
 
 export function buildReviewCard(review, { preparing = false } = {}) {
   const { plan, key } = review;
-  const pending = plan.items.filter(i => stateOf(review, i.id) === '待批准');
+  const items = visibleItems(review);
+  const pending = items.filter(i => stateOf(review, i.id) === '待批准');
   const label = preparing ? '正在关联分析话题' : pending.length ? pending.length + ' 项待批准'
     : plan.items.length ? '进展' : '无待批准事项';
-  const elements = [{ tag: 'div', text: plain(plan.summary) }];
-  if (plan.items.length) {
+  const elements = [{ tag: 'div', text: plain(review.display?.summary ?? plan.summary) }];
+  if (items.length) {
     const counts = new Map();
-    for (const item of plan.items) {
+    for (const item of items) {
       const state = stateOf(review, item.id);
       counts.set(state, (counts.get(state) || 0) + 1);
     }
@@ -66,7 +83,7 @@ export function buildReviewCard(review, { preparing = false } = {}) {
     elements.push({
       tag: 'collapsible_panel', expanded: false,
       header: { title: plain('查看修改范围和进展 · ' + progress) },
-      elements: plan.items.map(i => {
+      elements: items.map(i => {
         const lines = [
           i.id + '. ' + i.title + ' · ' + stateOf(review, i.id),
           i.fact, i.change, i.scope,
@@ -109,7 +126,7 @@ async function live(root, key) {
 function selected(review, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > review.plan.items.length ||
       new Set(ids).size !== ids.length || !ids.every(id => typeof id === 'string')) return null;
-  const items = review.plan.items.filter(i => ids.includes(i.id));
+  const items = visibleItems(review).filter(i => ids.includes(i.id));
   return items.length === ids.length ? items : null;
 }
 
@@ -139,6 +156,7 @@ export async function handleReviewAction(runtime, raw, { authorize, enqueue, req
   const ids = items.map(i => i.id);
   const requestId = 'feishu-review:' + key + ':' + hash(ids);
   function check(r) {
+    if (!selected(r, ids)) return stale();
     const other = r.decisions.some(d => d.requestId !== requestId && d.ids.some(id => ids.includes(id)));
     if (other) return toast('所选项目已部分提交，请按最新卡片选择剩余项。');
     if (items.some(i => i.requires?.some(id => !ids.includes(id) && stateOf(r, id) !== '已验证'))) {

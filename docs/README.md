@@ -11,7 +11,7 @@ The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-d
 
 [Prompt review](monitoring.md#prompt-安全审阅) checks the local login before running a batch. It can skip an unusable login in the same account pool before submitting any content.
 
-[Batch review cards](platform-skills/feishu-cli.md#review-several-proposals-in-one-feishu-conversation) let the designated reviewer discuss one analysis, select independent changes, or approve all remaining proposals in that thread. Read the short summary first and expand the card for the full scope and verification of each change.
+[Batch review cards](platform-skills/feishu-cli.md#review-several-proposals-in-one-feishu-conversation) let the designated reviewer discuss one analysis, select independent changes, or approve all remaining proposals in that thread. Expand the short summary for scope and verification. The selection and approve-all controls exclude items already handled outside the card when the reviewer has asked to remove them.
 
 The Feishu guide covers [reply keys and directory lookups](feishu-bot-setup.md#reply-keys-and-directory-lookups) and [attachment timeouts](feishu-bot-setup.md#attachment-timeouts), including when a single file can retry safely and when the operator must check the actual conversation.
 

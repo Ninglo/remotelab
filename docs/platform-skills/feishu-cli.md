@@ -275,7 +275,16 @@ message, sessionId, version and expiresAt. Save the immutable
 The card leads with the plain-language summary. Expand the panel above the
 approval controls for each action, its scope, dependencies, verification and
 outcome. The header shows progress even when collapsed. The thread retains the
-analysis and discussion. The active key is scoped to this producer. A replacement invalidates older
+analysis and discussion. For a reviewer-authorized wording edit on a live card, the producer may keep a
+revision-specific `<key>.display.json` with `key`, a plain `summary` and
+`handledIds` for work completed separately. Verify the original owner, thread,
+delivery, and separate work evidence first. Keep the original plan intact.
+Preserve every remaining ID. Never remove a pending prerequisite. Refreshes
+retain the summary and exclude those IDs from selections and stale clicks.
+Prior decisions and results stay visible. Store the edit receipt with the
+producer. Changes to the proposed actions require a new revision.
+
+The active key is scoped to this producer. A replacement invalidates older
 controls. Only the connector writes `<key>.decisions.json`. Each request has
 a stable ID across provider retries. Overlapping selections are rejected and
 prerequisites must be included or previously verified. The producer records

@@ -77,6 +77,22 @@ try {
   }
   for(const ids of [[],['2'],['4'],['1','1'],[1]]) assert.equal((await accept(pick(ids))).toast.type,'error');
   assert.equal(entries.length,0);
+  const display = { key, summary: '已处理一项', handledIds: ['3'] };
+  await save(key+'.display', display);
+  const reduced = await render();
+  assert.equal(reduced[0].text.content,display.summary);
+  assert.equal(reduced[1].elements.length,2);
+  assert.deepEqual(reduced.at(-1).behaviors[0].value.ids,['1','2']);
+  assert.deepEqual(reduced.find(el=>el.tag==='form').elements[0].options.map(o=>o.value),['1','2']);
+  assert.equal((await accept(all)).toast.type,'error');
+  assert.equal((await accept(pick(['3']))).toast.type,'error');
+  assert.equal(entries.length,0);
+  assert.equal(reviewKey((await readReview(root,key)).plan),key);
+  for (const handledIds of [['1'], ['bogus'], ['2','2']]) {
+    await save(key+'.display',{...display,handledIds});
+    await assert.rejects(render(),/Invalid review presentation/);
+  }
+  await rm(join(root,key+'.display.json'));
   assert.equal((await accept(pick(['3']))).toast.type,'info');
   assert.doesNotMatch(JSON.stringify(entries),/DO_NOT_STORE/);
   permit=false;assert((await run(entries[0])).blocked);permit=true;
@@ -92,9 +108,11 @@ try {
   assert.equal((await accept(all)).toast.type,'error');
   const rest=event({value:patches.at(-1).body.elements.at(-1).behaviors[0].value});
   assert.deepEqual(rest.event.action.value.ids,['1','2']);
+  await save(key+'.display',{...display,handledIds:[]});
   await accept(rest);await accept(pick(['1','2']));
   await Promise.all([run(entries[2]),run(entries[3])]);
   assert.equal(submissions.length,2);
+  assert.equal(patches.at(-1).body.elements[0].text.content,display.summary);
   assert.doesNotMatch(submissions[1].text,/action3/);
   assert.equal((await render()).filter(el=>el.tag==='form').length,0);
   await save(key+'.outcomes',{'1':{status:'verified',evidence:'pass'}});
