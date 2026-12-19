@@ -370,8 +370,8 @@ function normalizeAccessPolicy(value, options = {}) {
   const defaultAllowedSendersPath = options.defaultAllowedSendersPath || join(baseDir, DEFAULT_ALLOWED_SENDERS_FILENAME);
   const groupIds = value?.allowedGroupChatIds;
   if (value?.workbenchDepartments !== undefined && (value.workbenchDepartments !== true || mode !== 'whitelist'
-      || groupIds?.length || value.guestQa || Object.values(normalizeAllowedSenders(value.allowedSenders)).some(ids => ids.length))) {
-    throw Error('workbenchDepartments requires an exclusive whitelist without group or individual overrides');
+      || value.guestQa || Object.values(normalizeAllowedSenders(value.allowedSenders)).some(ids => ids.length))) {
+    throw Error('workbenchDepartments requires an exclusive whitelist without guest or individual overrides');
   }
   const guestQa = normalizeFeishuGuestQa(value?.guestQa, mode);
   if (groupIds !== undefined && (mode !== 'whitelist' || !Array.isArray(groupIds)
@@ -690,13 +690,19 @@ async function updateKnownSenders(pathname, summary) {
 }
 
 async function isAllowedByPolicy(policy, summary) {
-  if (policy.workbenchDepartments) return policy.departmentGate?.allowsSender(summary) === true;
   if (policy.mode === 'roles') return ['hr', 'collaborator'].includes(feishuAccessRole(policy, summary));
   if (policy.mode !== 'whitelist') return true;
   const sender = summary.sender || {};
-  if (sender.senderType === 'user' && trimString(sender.openId)
-      && ['group', 'topic'].includes(summary.chatType) && !isFeishuDocumentCommentSummary(summary)
-      && isFeishuGroupOpenToMembers(policy, summary.chatId)) return true;
+  const openGroupMember = sender.senderType === 'user' && trimString(sender.openId)
+    && ['group', 'topic'].includes(summary.chatType) && !isFeishuDocumentCommentSummary(summary)
+    && isFeishuGroupOpenToMembers(policy, summary.chatId);
+  if (policy.workbenchDepartments) {
+    const gate = policy.departmentGate;
+    if (!gate) return false;
+    if (openGroupMember && gate.matchesRoute(summary)) return true;
+    return gate.allowsSender(summary) === true;
+  }
+  if (openGroupMember) return true;
   const allowed = await loadEffectiveAllowedSenders(policy);
   return (
     allowed.openIds.includes(sender.openId)

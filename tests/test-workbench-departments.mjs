@@ -39,10 +39,13 @@ try {
   assert.equal(await access.loadDepartmentPolicy(root), null);
   assert.equal(access.admittedActor({ personId: 'person_other' }), true);
   await write(admission, cfg);
-  for (const patch of [{ allowedGroupChatIds: ['oc_shared'] }, { allowedSenders: { tenantKeys: [tenantKey] } }, { mode: 'all' }]) {
+  for (const patch of [{ allowedSenders: { tenantKeys: [tenantKey] } }, { guestQa: { chatId: 'oc_shared', enabledAt: '2026-01-01' } }, { mode: 'all' }]) {
     await write(configPath, { ...config, accessPolicy: { ...config.accessPolicy, ...patch } });
     await assert.rejects(connector.loadConfig(configPath), /exclusive whitelist/);
   }
+  await write(configPath, { ...config, accessPolicy: { ...config.accessPolicy, allowedGroupChatIds: ['*'] } });
+  await assert.rejects(connector.loadConfig(configPath), /allowedGroupChatIds/);
+  await assert.rejects(access.loadDepartmentPolicy(root), /does not match/);
   await write(configPath, config);
   const alias = join(root, 'provider-alias.json');
   await link(configPath, alias);
@@ -177,6 +180,44 @@ try {
   }
   await access.startWorkbenchAdmission(root);
   assert.equal((await call('/api/sessions', { cookie: session })).status, 403);
+
+  // Explicit open-group exceptions admit human messages and cards only inside
+  // those exact chats, without opening DMs, other groups, doc comments or web.
+  await write(configPath, { ...config, accessPolicy: { ...config.accessPolicy, allowedGroupChatIds: ['oc_openwork'] } });
+  const groupPolicy = await access.loadDepartmentPolicy(root);
+  assert.equal(groupPolicy?.realm, realm);
+  const groupBot = await connector.loadConfig(configPath);
+  const workRoom = (openId, senderTenant = 'external', overrides = {}) => ({
+    appId, sourceRouteId: realm, chatType: 'group', chatId: 'oc_openwork',
+    sender: { senderType: 'user', openId, tenantKey: senderTenant }, ...overrides,
+  });
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext')), false,
+    'open-group admission stays fail-closed before department gate initializes');
+  await access.startConnectorAdmission(root, { config: groupBot, appClient: client });
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external')), true);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_other', tenantKey)), true);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', '', { chatType: 'topic' })), true);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external', { appId: 'cli_other' })), false);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external', { sourceRouteId: 'other' })), false);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external', { chatId: 'oc_shared' })), false);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external', { chatType: 'p2p' })), false);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, workRoom('ou_ext', 'external', { sourceKind: 'document_comment' })), false);
+  assert.equal(await connector.isAllowedByPolicy(groupBot.accessPolicy, {
+    ...workRoom('ou_bot', 'external'), sender: { senderType: 'app', openId: 'ou_bot', tenantKey: 'external' },
+  }), false);
+  const openCard = connector.withFeishuCardAccess(groupBot, async () => ({ toast: { type: 'success' } }));
+  assert.equal((await openCard({ header: { app_id: appId, tenant_key: tenantKey }, event: {
+    operator: { open_id: 'ou_ext', tenant_key: 'external' },
+    context: { open_chat_id: 'oc_openwork', open_message_id: 'om_choice' },
+  } })).toast.type, 'success');
+  assert.equal((await openCard({ header: { app_id: appId, tenant_key: tenantKey }, event: {
+    operator: { open_id: 'ou_ext', tenant_key: 'external' },
+    context: { open_chat_id: 'oc_shared', open_message_id: 'om_choice' },
+  } })).toast.type, 'error');
+  await access.startWorkbenchAdmission(root);
+  assert.equal((await call('/api/sessions', { cookie: old })).status, 403);
+  assert.equal((await call('/api/sessions', { cookie: retained })).status, 200);
+  console.log('PASS: explicit open-group exceptions stay isolated from DMs, other groups, doc comments and web workbench');
   console.log('PASS: individual directory verification, ordinary registration, exclusion and revocation');
   console.log('PASS: department union, paging, atomic refresh, stale denial, Feishu messages/cards, workbench login + existing sessions, product access');
 } finally {
