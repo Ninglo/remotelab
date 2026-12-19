@@ -17,11 +17,27 @@ import { REVIEW_MODEL, REVIEW_PROMPT } from './prompt-review-policy.mjs';
 export async function runIsolatedTextModel(payload, { timeoutMs = 180000, command: suppliedCommand,
   systemPrompt, usageOperation, decode = text => text, waitForCapacity = true } = {}) {
   if (!systemPrompt || !usageOperation) throw Error('Missing isolated model operation configuration');
-  const account = await codexAccounts.acquireForRun({ sessionId: '', model: REVIEW_MODEL, wait: waitForCapacity });
-  const started = Date.now(); let usage = null, actualModel = '', responseId = '', succeeded = false, dir;
+  const started = Date.now(); let usage = null, actualModel = '', responseId = '', succeeded = false, dir, account;
   try {
     dir = await mkdtemp(join(tmpdir(), 'remotelab-isolated-model-'));
-    await installPiCredentialFromDeviceLogin({ loginAuthFile: join(account.home, 'auth.json'), piAuthFile: join(dir, 'auth.json') });
+    // A local login check precedes spawning Pi. Exclude only that slot for
+    // this batch, never retry a provider call or alter another account's state.
+    const excludedAccountIds = [];
+    for (;;) {
+      account = await codexAccounts.acquireForRun({ sessionId: '', model: REVIEW_MODEL,
+        wait: waitForCapacity && !excludedAccountIds.length, excludedAccountIds: [...excludedAccountIds] });
+      try {
+        await installPiCredentialFromDeviceLogin({ loginAuthFile: join(account.home, 'auth.json'), piAuthFile: join(dir, 'auth.json') });
+        break;
+      } catch (error) {
+        if (usageOperation !== 'prompt_security_review' || error.code !== 'PI_LOGIN_UNUSABLE'
+            || !account.id || excludedAccountIds.includes(account.id)) throw error;
+        excludedAccountIds.push(account.id);
+        const invalid = account;
+        account = null;
+        await invalid.lease.release();
+      }
+    }
     await ensurePiModelBaseline(dir);
     const command = suppliedCommand || await resolveCommand('pi');
     const env = buildToolProcessEnv({ PI_CODING_AGENT_DIR: dir });
@@ -75,7 +91,7 @@ export async function runIsolatedTextModel(payload, { timeoutMs = 180000, comman
       if (record) appendUsageLedgerRecord(record);
     }
     try { if (dir) await rm(dir, { recursive: true, force: true }); }
-    finally { await account.lease.release(); }
+    finally { await account?.lease.release(); }
   }
 }
 

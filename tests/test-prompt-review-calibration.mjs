@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setIsolatedTestHome } from './isolate-test-environment.mjs';
@@ -62,12 +62,17 @@ test('calibration reuses screening, prioritizes old severe findings and retains 
   const config = { enabled: true, concurrency: 1, maxBatches: 1, batchItems: 40, batchChars: 180000 };
   await runPromptReview({ config, review: async rows => { seen = rows.map(r => r.id); throw Error('synthetic provider failure'); } });
   assert.deepEqual(seen, [severeId], 'ordinary screened segments are not billed for a full replay');
-  let saved = JSON.parse(await readFile(path, 'utf8'));
+  // Legacy JSON is only the import fixture. Inspect and advance the indexed
+  // retry used by the worker, leaving the original evidence untouched.
+  const { sqliteState } = await import('../lib/sqlite-state.mjs');
+  const index = args => sqliteState(join(root, 'index'), 'prompt-review', args);
+  const current = async () => (await index({ action: 'results', ids: [severeId] }))[0];
+  let saved = await current();
   assert.equal(saved.findings[0].severity, 'critical'); assert.equal(saved.calibration.attempts, 1);
   let view = await readPromptReview(); assert.equal(view.calibration.pending, 1); assert.equal(view.calibration.failed, 1); assert.equal(view.risks.critical, 1);
-  saved.calibration.retryAt = '2020-01-01T00:00:00Z'; await put(path, saved);
+  saved.calibration.retryAt = '2020-01-01T00:00:00Z'; await index({ action: 'import', results: [saved] });
   await runPromptReview({ config, review: async rows => ({ text: JSON.stringify({ results: rows.map(s => ({ id: s.id, findings: [], contextNotes: ['仅缺上下文，不是直接越权证据。'] })) }) }) });
-  saved = JSON.parse(await readFile(path, 'utf8'));
+  saved = await current();
   assert.equal(saved.reviewRuleHash, REVIEW_RULE_HASH); assert.equal(needsRiskCalibration(saved), false);
   assert.deepEqual(saved.previousReview.findings, old.findings); assert.equal(saved.previousReview.calibration.attempts, 1);
   view = await readPromptReview(); assert.equal(view.calibration.pending, 0); assert.equal(view.calibration.carriedForward, 1); assert.equal(view.calibration.contextOnly, 1);

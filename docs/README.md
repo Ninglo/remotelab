@@ -9,6 +9,8 @@ The deterministic daily disk collector (`scripts/disk-daily-check.mjs --output-d
 
 [Feishu reply latency](monitoring.md) explains slow admission and late or missing receipts. Use `remotelab response-time --request-id ID --session ID --json` for one message. The [temporary Demo check-in](feishu-bot-setup.md#temporary-franka-demo-check-in) covers scoped topic registration using an opening greeting or `/demo` and optional ordinary Agent continuation with a durable project round and topic-scoped native selection cards without device dispatch. A known Prompt waiting for scene confirmation retains the task and offers a recheck card in the same topic. The [Feishu action guide](platform-skills/feishu-cli.md) distinguishes receipt of selection-card clicks from their background processing and original-card updates.
 
+[Prompt review](monitoring.md#prompt-安全审阅) checks the local login before running a batch. It can skip an unusable login in the same account pool before submitting any content.
+
 [Batch review cards](platform-skills/feishu-cli.md#review-several-proposals-in-one-feishu-conversation) let the designated reviewer discuss one analysis, select independent changes, or approve all remaining proposals in that thread. Read the short summary first and expand the card for the full scope and verification of each change.
 
 The Feishu guide covers [reply keys and directory lookups](feishu-bot-setup.md#reply-keys-and-directory-lookups) and [attachment timeouts](feishu-bot-setup.md#attachment-timeouts), including when a single file can retry safely and when the operator must check the actual conversation.

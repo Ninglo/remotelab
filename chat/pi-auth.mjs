@@ -137,7 +137,7 @@ export async function installPiCredentialFromDeviceLogin({
   const accountId = trimString(loginAuth?.tokens?.account_id);
   const expires = decodeJwtExpiry(access);
   if (!access || !refresh || !accountId || expires <= Date.now()) {
-    throw new Error('Codex login did not produce a usable OpenAI credential');
+    throw Object.assign(new Error('Codex login did not produce a usable OpenAI credential'), { code: 'PI_LOGIN_UNUSABLE' });
   }
 
   const piAuth = await readJsonObject(piAuthFile, { missing: {} });
